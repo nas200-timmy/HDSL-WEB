@@ -58,7 +58,7 @@ public final class AgentLoop {
     /// its task or mutate commands pointlessly; give them a generous budget.
     private static final int MAX_POLL_CALLS = 20;
     private static final Set<String> POLLING_TOOLS = Set.of(
-            "TaskOutput", "TaskList", "panel_logs", "panel_status", "panel_self_check",
+            "TaskOutput", "TaskList", "WaitFor", "panel_logs", "panel_status", "panel_self_check",
             "panel_instances_list", "transcode_inspect");
     /// How many times the same file range may be re-read before the call is
     /// refused as a duplicate. More forgiving than [MAX_DUPLICATE_CALLS]:
@@ -89,7 +89,7 @@ public final class AgentLoop {
     /// every call looks read-only. (Read-only Bash, Read/Grep/Glob, FetchURL,
     /// WebSearch, panel queries and Agent all qualify for parallel execution.)
     private static final Set<String> SERIAL_ONLY_TOOLS = Set.of(
-            "TodoList", "AskUserQuestion", "ExitPlanMode", "CompactContext", "TaskStop", "SshSession");
+            "TodoList", "AskUserQuestion", "ExitPlanMode", "CompactContext", "TaskStop");
     /// Cap on one parallel batch: a model that asks for 20 reads at once still
     /// gets them, just in waves, so a single step cannot spawn unbounded
     /// processes or connections.
@@ -570,8 +570,11 @@ public final class AgentLoop {
                             break;
                         }
                         int end = i;
+                        java.util.Set<String> sshCardsInBatch = new java.util.HashSet<>();
                         while (end < calls.size() && end - i < MAX_PARALLEL_TOOLS
                                 && parallelizable(calls.get(end))) {
+                            String sshCard = sshBatchCard(calls.get(end));
+                            if (sshCard != null && !sshCardsInBatch.add(sshCard)) break;
                             end++;
                         }
                         if (end - i >= 2) {
@@ -678,6 +681,21 @@ public final class AgentLoop {
         }
     }
 
+    /// Returns the card whose ordering must be preserved inside one parallel batch,
+    /// or null for non-SSH calls and connection creation (which is always serial).
+    static @Nullable String sshBatchCard(ToolCall call) {
+        if (!"SshSession".equals(call.name())) return null;
+        try {
+            JsonObject args = JsonParser.parseString(call.argumentsJson()).getAsJsonObject();
+            String action = stringArgOf(args, "action");
+            if ("list".equals(action) || "connect".equals(action)) return null;
+            String card = stringArgOf(args, "sessionId");
+            return card == null || card.isBlank() ? "<missing-card>" : card;
+        } catch (RuntimeException e) {
+            return "<invalid-ssh-call>";
+        }
+    }
+
     /// Whether this call may run concurrently with the next one in the same
     /// model step: a known tool that is read-only under the current arguments
     /// and would be allowed by the gate without asking. Anything that mutates,
@@ -700,10 +718,10 @@ public final class AgentLoop {
             return false;
         }
         if ("SshSession".equals(call.name())) {
-            // SSH operations on DIFFERENT cards/servers are independent and run concurrently;
-            // same-card serialization is enforced in the batch scheduler and per-card locks.
+            // Different cards are independent. The batch builder stops before a second call
+            // targeting the same card, so same-card ordering never depends on lock timing.
             String act = args.has("action") && args.get("action").isJsonPrimitive() ? args.get("action").getAsString() : "";
-            if (act != null && act.equals("disconnect")) return false; // keep destructive disconnect serial & gated
+            if (act.equals("disconnect") || act.equals("connect")) return false;
             return gate.decide(tool, args) == Decision.ALLOW;
         }
         if (PermissionGate.isMutatingCall(tool, args)) {

@@ -4,6 +4,7 @@
 package org.jackhuang.hmcl.web.ssh;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -116,6 +117,57 @@ class SshHostManagerTest {
         assertTrue(finishedOk, "read polling must observe completion token");
 
         mgr.closeAll();
+    }
+
+    @Test
+    void outputConsumptionIsIncrementalAndLongOutputHasFullLog() throws Exception {
+        SshHostManager mgr = new SshHostManager(dataDir, null);
+        mgr.useBackendFactoryForTests(SshHostManagerTest::fakeLocalShellBackend);
+        JsonObject req = new JsonObject();
+        req.addProperty("host", "10.0.0.99");
+        req.addProperty("username", "root");
+        req.addProperty("password", "p");
+        String sid = mgr.connectFromUser(req).get("id").getAsString();
+        JsonObject running = JsonParser.parseString(mgr.exec(sid,
+                "printf 'tick-1\\n'; sleep 0.8; printf 'tick-2\\n'", 150)).getAsJsonObject();
+        assertEquals("still_running", running.get("status").getAsString());
+        StringBuilder seen = new StringBuilder(running.get("output").getAsString());
+        JsonObject done = null;
+        for (int i = 0; i < 40; i++) {
+            Thread.sleep(80);
+            JsonObject next = JsonParser.parseString(mgr.read(sid, 12000)).getAsJsonObject();
+            seen.append(next.get("output").getAsString());
+            if (next.get("finished").getAsBoolean()) { done = next; break; }
+        }
+        assertNotNull(done, "timed-out command must complete through read");
+        assertEquals(1, count(seen.toString(), "tick-1"), seen::toString);
+        assertEquals(1, count(seen.toString(), "tick-2"), seen::toString);
+        assertFalse(seen.toString().contains("__HDSL_END_"), seen::toString);
+
+        JsonObject large = JsonParser.parseString(mgr.exec(sid,
+                "printf 'BEGIN_'; head -c 30000 /dev/zero | tr '\\0' A; printf '_END\\n'", 10000)).getAsJsonObject();
+        assertTrue(large.get("truncated").getAsBoolean(), large::toString);
+        assertTrue(large.has("outputFile"), large::toString);
+        String full = Files.readString(Path.of(large.get("outputFile").getAsString()));
+        assertTrue(full.startsWith("BEGIN_A"));
+        assertTrue(full.endsWith("_END"));
+        assertTrue(full.length() >= 30000);
+        mgr.closeAll();
+    }
+
+    private static int count(String text, String needle) {
+        int n = 0, p = 0;
+        while ((p = text.indexOf(needle, p)) >= 0) { n++; p += needle.length(); }
+        return n;
+    }
+
+    @Test
+    void windowsInteractiveBatchUsesConsoleForSetP() {
+        String script = SshHostManager.windowsInteractiveScript("set /p answer=Input:\r\necho GOT:%answer%");
+        assertTrue(script.contains("set /p answer=Input:<CON"), script);
+        assertTrue(script.contains("echo GOT:%answer%"), script);
+        String already = SshHostManager.windowsInteractiveScript("set /p answer=Input:<CON");
+        assertEquals(1, already.split("<CON", -1).length - 1, already);
     }
 
     @Test

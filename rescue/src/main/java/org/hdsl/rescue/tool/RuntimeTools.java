@@ -545,6 +545,11 @@ public final class RuntimeTools {
             if (task.description != null) o.addProperty("description", task.description);
             if (task.agentId != null) o.addProperty("agentId", task.agentId);
             if (task.subagentType != null) o.addProperty("subagentType", task.subagentType);
+            o.addProperty("elapsedMs", Math.max(0, System.currentTimeMillis() - task.startedAt));
+            if (task.agentId != null) {
+                JsonObject progress = rt.subagentProgress(task.agentId);
+                if (progress != null) o.add("progress", progress);
+            }
             o.addProperty("exitCode", task.exitCode);
             String outputText;
             boolean complete;

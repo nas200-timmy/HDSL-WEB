@@ -49,6 +49,17 @@ public final class SessionRuntime {
     /// when the surface keeps no archive (the tool then reports it unavailable).
     private volatile @Nullable ContextArchive contextArchive;
     private volatile @Nullable ToolActivation toolActivation;
+    /// Host-owned live sub-agent transcript lookup for TaskOutput progress.
+    private volatile @Nullable java.util.function.Function<String, JsonObject> subagentProgress;
+
+    public void setSubagentProgress(@Nullable java.util.function.Function<String, JsonObject> progress) {
+        this.subagentProgress = progress;
+    }
+
+    public @Nullable JsonObject subagentProgress(String agentId) {
+        var progress = subagentProgress;
+        return progress == null ? null : progress.apply(agentId);
+    }
 
     /// Enables on-demand tool loading for this session; null keeps all tools visible.
     public void setToolActivation(@Nullable ToolActivation activation) {

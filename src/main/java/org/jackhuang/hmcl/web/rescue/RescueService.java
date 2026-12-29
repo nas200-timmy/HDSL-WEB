@@ -1674,6 +1674,10 @@ public final class RescueService {
             installTaskListener(session);
             session.runtime.setEventSink(ev -> broadcast(session, ev));
             session.runtime.setSubagents(request -> runSubagent(session, request));
+            session.runtime.setSubagentProgress(agentId -> {
+                JsonObject record = session.subagents.get(agentId);
+                return record == null ? null : subagentProgress(record);
+            });
             // The CompactContext tool: the model asks for compaction, the loop
             // calls this between tool rounds, so the rewrite lands at a step
             // boundary and the base pointer moves with it.
@@ -4310,6 +4314,7 @@ public final class RescueService {
                     if (thread != null) thread.interrupt();
                 });
         long startedAt = System.currentTimeMillis();
+        markSubagentActivity(record, "model", "等待模型响应");
         synchronized (record) {
             record.addProperty("status", "running");
             record.addProperty("prompt", request.prompt());
@@ -4470,18 +4475,21 @@ public final class RescueService {
                     : "计划模式关闭。") + "\n</system-reminder>"));
             LoopEvents events = new LoopEvents() {
                 @Override public void assistantText(String delta) {
+                    markSubagentActivity(record, "generating", "正在生成回复");
                     appendSubagentText(record, "text", delta, taskId);
                     JsonObject e = event("subagent_delta", "id", agentId);
                     e.addProperty("text", delta);
                     broadcast(parent, e);
                 }
                 @Override public void thinkingText(String delta) {
+                    markSubagentActivity(record, "thinking", "正在思考");
                     appendSubagentText(record, "thinking", delta, taskId);
                     JsonObject e = event("subagent_thinking", "id", agentId);
                     e.addProperty("text", delta);
                     broadcast(parent, e);
                 }
                 @Override public void toolCallRequested(ToolCall call) {
+                    markSubagentActivity(record, "tool", "正在执行工具 " + call.name());
                     JsonObject entry = new JsonObject();
                     entry.addProperty("kind", "tool");
                     entry.addProperty("id", call.id());
@@ -4506,6 +4514,7 @@ public final class RescueService {
                 }
                 @Override public void approvalRequested(Approval a) { broadcast(parent, approvalToJson(a, parentWs)); }
                 @Override public void toolExecuted(String callId, String name, String r, boolean err) {
+                    markSubagentActivity(record, "model", "工具 " + name + " 已返回，等待模型继续");
                     settleSubagentTool(record, callId, name, r, err);
                     JsonObject e = event("subagent_tool_result", "id", agentId);
                     e.addProperty("callId", callId == null ? "" : callId);
@@ -4589,6 +4598,41 @@ public final class RescueService {
         parent.runtime.tasks().finishAgent(taskId, status, formatted);
         broadcastTasks(parent);
         return formatted;
+    }
+
+    private static void markSubagentActivity(JsonObject record, String phase, String detail) {
+        synchronized (record) {
+            record.addProperty("phase", phase);
+            record.addProperty("phaseDetail", detail);
+            record.addProperty("lastActivityAt", System.currentTimeMillis());
+        }
+    }
+
+    private JsonObject subagentProgress(JsonObject record) {
+        synchronized (record) {
+            JsonObject out = new JsonObject();
+            out.addProperty("phase", record.has("phase") ? record.get("phase").getAsString() : "starting");
+            out.addProperty("detail", record.has("phaseDetail") ? record.get("phaseDetail").getAsString() : "正在启动");
+            long last = record.has("lastActivityAt") ? record.get("lastActivityAt").getAsLong()
+                    : record.has("startedAt") ? record.get("startedAt").getAsLong() : System.currentTimeMillis();
+            out.addProperty("lastActivityAt", last);
+            out.addProperty("idleMs", Math.max(0, System.currentTimeMillis() - last));
+            JsonArray entries = record.getAsJsonArray("entries");
+            if (entries.size() > 0) {
+                JsonElement lastEntry = entries.get(entries.size() - 1);
+                if (lastEntry.isJsonObject()) {
+                    JsonObject entry = lastEntry.getAsJsonObject();
+                    out.addProperty("lastEntryKind", entry.has("kind") ? entry.get("kind").getAsString() : "");
+                    if (entry.has("name")) out.addProperty("lastTool", entry.get("name").getAsString());
+                    if (entry.has("text")) {
+                        String text = entry.get("text").getAsString();
+                        out.addProperty("recentText", text.substring(Math.max(0, text.length() - 1200)));
+                    }
+                }
+            }
+            out.addProperty("entryCount", entries.size());
+            return out;
+        }
     }
 
     private static void settleSubagentTool(JsonObject record, @Nullable String callId, String name,

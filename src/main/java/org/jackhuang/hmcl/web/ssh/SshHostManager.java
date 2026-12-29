@@ -64,7 +64,8 @@ public final class SshHostManager implements SshSessionBridge {
         final String keyPathForRecord; // original or managed key path; null for password auth
         final @Nullable String label;
         final SshBackend.Connection conn;
-        final SshBackend.PersistentShell shell;
+        volatile SshBackend.PersistentShell shell;
+        volatile boolean shellRecreated;
         volatile String state = "ready"; // ready / closed_by_user / lost
         volatile @Nullable String currentCommand; // command currently running (for card display)
         volatile @Nullable String statusNote;
@@ -478,7 +479,29 @@ public final class SshHostManager implements SshSessionBridge {
         c.lastCommandAt = System.currentTimeMillis();
         notifyCard(c, "command_started");
         try {
-            SshBackend.PersistentShell.ExecResult r = c.shell.exec(command, timeoutMillis, () -> c.stopRequestedAt > 0 && "closed_by_user".equals(c.state));
+            String commandToRun = command;
+            WindowsCommand windowsCommand = null;
+            if (c.shell.isWindows() && c.conn instanceof JschSshBackend.JschConnection
+                    && (command.contains("\n") || command.matches("(?is).*\\bset\\s+/p\\b.*"))) {
+                try {
+                    windowsCommand = prepareWindowsCommand(c, command);
+                    commandToRun = windowsCommand.command();
+                } catch (IOException e) {
+                    if (command.matches("(?is).*\\bset\\s+/p\\b.*")) {
+                        return errJson("windows_prepare_failed", e.getMessage()
+                                + "；含 set /p 的命令不能用旧包装降级（会错误展开变量），请检查 SFTP/远端目录写权限。").toString();
+                    }
+                    c.statusNote = "批处理准备失败，已回退普通 Windows 执行：" + safeError(e);
+                }
+            } else if (c.shell.isWindows() && command.matches("(?is).*\\bset\\s+/p\\b.*")) {
+                return errJson("interactive_requires_java_backend",
+                        "Windows set /p 交互需要 Java(JSch) 后端的批处理执行；请用 Java 后端重连，避免变量被提前展开。").toString();
+            }
+            SshBackend.PersistentShell.ExecResult r = windowsCommand != null
+                    ? c.shell.execPrepared(commandToRun, windowsCommand.token(), timeoutMillis,
+                        () -> c.stopRequestedAt > 0 && "closed_by_user".equals(c.state))
+                    : c.shell.exec(commandToRun, timeoutMillis,
+                        () -> c.stopRequestedAt > 0 && "closed_by_user".equals(c.state));
             if (r.disconnected || "closed_by_user".equals(c.state)) {
                 return errJson("disconnected_by_user", "用户已通过卡片上的停止按钮断开了 SSH 连接。连接已关闭，不要尝试自动重连。").toString();
             }
@@ -486,7 +509,8 @@ public final class SshHostManager implements SshSessionBridge {
             if (r.finished) {
                 c.currentCommand = null;
                 out.addProperty("exitCode", r.exitCode);
-                out.addProperty("status", "done");
+                out.addProperty("status", r.interrupted ? "interrupted" : "done");
+                out.addProperty("interrupted", r.interrupted);
                 out.addProperty("statusText", r.output);
                 out.addProperty("output", r.output);
             } else {
@@ -494,6 +518,7 @@ public final class SshHostManager implements SshSessionBridge {
                 out.addProperty("stillRunning", true);
                 out.addProperty("output", r.output);
             }
+            addOutputMetadata(out, r, sessionId);
             out.addProperty("cwd", r.cwd);
             out.addProperty("connected", c.shell.isAlive());
             notifyCard(c, r.finished ? "command_finished" : "command_progress");
@@ -502,6 +527,74 @@ public final class SshHostManager implements SshSessionBridge {
             // Keep currentCommand if still running remotely; clear otherwise handled above.
             if (!c.shell.isRunning() && "ready".equals(c.state)) c.currentCommand = null;
         }
+    }
+
+    private void addOutputMetadata(JsonObject out, SshBackend.PersistentShell.ExecResult r, String sessionId) {
+        String full = r.outputFull;
+        if (full == null) return;
+        out.addProperty("totalChars", full.length());
+        final int previewLimit = 16000;
+        if (full.length() <= previewLimit) {
+            out.addProperty("truncated", false);
+            return;
+        }
+        int head = 5000;
+        String preview = full.substring(0, head) + "\n… [中间输出已省略，完整内容见 outputFile] …\n"
+                + full.substring(full.length() - (previewLimit - head));
+        out.addProperty("output", preview);
+        if (out.has("statusText")) out.addProperty("statusText", preview);
+        out.addProperty("truncated", true);
+        out.addProperty("omittedChars", full.length() - previewLimit);
+        try {
+            Path dir = dataDir.resolve("ssh").resolve("output");
+            Files.createDirectories(dir);
+            Path file = dir.resolve(sessionId + "-" + System.currentTimeMillis() + ".log");
+            Files.writeString(file, full, StandardCharsets.UTF_8);
+            out.addProperty("outputFile", file.toAbsolutePath().normalize().toString());
+            out.addProperty("outputFileNote", "完整命令输出；使用 Read(offset/limit) 或 Grep 检索，避免重复执行远端命令");
+        } catch (IOException e) {
+            out.addProperty("outputFileError", "完整输出写入失败：" + safeError(e));
+        }
+    }
+
+    /// Runs the user's original cmd text as a real batch file. Unlike `(a & b & c)`
+    /// wrappers, batch lines are parsed after the previous line finishes, so
+    /// `set /p answer=...` followed by `echo %answer%` observes the supplied value.
+    /// The script writes its own completion frame and removes itself on every path.
+    private record WindowsCommand(String command, String token) {}
+
+    static String windowsInteractiveScript(String command) {
+        String normalized = command.replace("\r", "");
+        // Inside a .cmd file, set /p reads the batch stream unless it is explicitly
+        // attached to CON. Preserve any redirection the caller already supplied.
+        normalized = normalized.replaceAll("(?im)(\\bset\\s+/p\\b(?![^\\r\\n]*<))([^\\r\\n]*)", "$1$2<CON");
+        return normalized + (normalized.endsWith("\n") ? "" : "\r\n");
+    }
+
+    private WindowsCommand prepareWindowsCommand(Card c, String command) throws IOException {
+        String id = "hdsl-exec-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String token = "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
+        String remoteCwd = c.shell.cwd();
+        String dir = remoteCwd == null || remoteCwd.isBlank() || "~".equals(remoteCwd) ? "%TEMP%" : remoteCwd;
+        String localPath = dir + "\\." + id + ".cmd";
+        String script = "@echo off\r\n" + windowsInteractiveScript(command)
+                + "set __HDSL_RC=%errorlevel%\r\n"
+                + "call echo " + token + " %__HDSL_RC%\r\n"
+                + "cd\r\n"
+                + "del /q \"%~f0\" >nul 2>&1\r\n"
+                + "exit %__HDSL_RC%\r\n";
+        String remotePath = dir + "\\." + id + ".cmd";
+        com.jcraft.jsch.ChannelSftp sftp = null;
+        try {
+            sftp = openSftp(c);
+            sftp.put(new java.io.ByteArrayInputStream(script.getBytes(StandardCharsets.UTF_8)),
+                    toSftpPath(remotePath), com.jcraft.jsch.ChannelSftp.OVERWRITE);
+        } catch (Exception e) {
+            throw new IOException("无法准备 Windows 批处理执行环境：" + safeError(e), e);
+        } finally {
+            if (sftp != null) try { sftp.disconnect(); } catch (Exception ignored) {}
+        }
+        return new WindowsCommand("cmd /d /s /c \"" + localPath + "\"", token);
     }
 
     @Override public String read(String sessionId, int maxChars) {
@@ -513,7 +606,14 @@ public final class SshHostManager implements SshSessionBridge {
         JsonObject out = new JsonObject();
         out.addProperty("state", c.state);
         out.addProperty("finished", r.finished);
+        out.addProperty("interrupted", r.interrupted || c.shellRecreated);
+        if (c.shellRecreated) {
+            out.addProperty("shellRecreated", true);
+            out.addProperty("note", "上一次批处理命令已中断，并在同一 SSH 连接上重建 shell 恢复目录；旧命令不会继续执行。");
+            c.shellRecreated = false;
+        }
         out.addProperty("output", r.output);
+        addOutputMetadata(out, r, sessionId);
         out.addProperty("cwd", r.cwd);
         out.addProperty("currentCommand", c.currentCommand == null ? "" : c.currentCommand);
         notifyCard(c, "read");
@@ -539,10 +639,58 @@ public final class SshHostManager implements SshSessionBridge {
         Card c = cards.get(sessionId);
         if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
         c.shell.interrupt();
+        boolean running = c.shell.isRunning();
         JsonObject out = new JsonObject();
         out.addProperty("sent", "SIGINT (Ctrl-C)");
         out.addProperty("connected", c.shell.isAlive());
-        out.addProperty("note", "已向当前远端命令发送 Ctrl-C（连接保持不断开）。可用 read 查看命令收尾输出。");
+        if (running && c.shell.isWindows() && c.conn instanceof JschSshBackend.JschConnection jc) {
+            String tail = "";
+            long deadline = System.currentTimeMillis() + 1500;
+            while (System.currentTimeMillis() < deadline) {
+                tail = c.shell.readTail(400).toLowerCase(java.util.Locale.ROOT);
+                if (tail.contains("terminate batch job")) break;
+                try { Thread.sleep(80); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+            if (tail.contains("terminate batch job")) {
+                try {
+                    String oldCwd = c.shell.cwd();
+                    jc.channel().disconnect();
+                    com.jcraft.jsch.ChannelShell channel = (com.jcraft.jsch.ChannelShell) jc.session().openChannel("shell");
+                    channel.setPtyType("xterm");
+                    channel.setPtySize(200, 50, 0, 0);
+                    channel.connect(15000);
+                    SshBackend.PersistentShell replacement = new SshBackend.PersistentShell(
+                            new JschSshBackend.JschConnection(jc.session(), channel,
+                                    channel.getInputStream(), channel.getOutputStream()));
+                    replacement.init();
+                    c.shell = replacement;
+                    if (oldCwd != null && oldCwd.matches("(?i)^[A-Z]:\\\\.*$")) {
+                        replacement.exec("cd /d \"" + oldCwd + "\"", 8000, null);
+                    }
+                    running = false;
+                    synchronized (c.execLock) {
+                        c.shell = replacement;
+                        c.shellRecreated = true;
+                        c.lastExecCaller = null;
+                        c.activeExecCaller = null;
+                    }
+                    c.currentCommand = null;
+                    out.addProperty("shellRecreated", true);
+                    out.addProperty("note", "CMD 批处理确认无法通过 SSH stdin 可靠回答；已在同一 SSH 连接上重建 shell 并恢复目录。旧批处理已终止，后续命令可继续。");
+                } catch (Exception e) {
+                    c.state = "lost";
+                    out.addProperty("connected", false);
+                    out.addProperty("note", "批处理中断后重建 shell 失败：" + safeError(e) + "；请手动重新连接。");
+                }
+            }
+        }
+        out.addProperty("stillRunning", running);
+        out.addProperty("status", running ? "interrupt_sent" : "interrupted");
+        if (!out.has("note") || out.get("note").getAsString().isBlank()) {
+            out.addProperty("note", running
+                    ? "已发送 Ctrl-C，连接保持。远端命令链尚未确认收尾；请用 read 等待 finished=true，不要假定后续命令已停止。"
+                    : "当前没有运行中的命令，连接保持。");
+        }
         notifyCard(c, "interrupt");
         return GSON.toJson(out);
     }

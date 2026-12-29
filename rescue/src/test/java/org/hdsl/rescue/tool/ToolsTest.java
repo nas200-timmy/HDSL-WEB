@@ -444,6 +444,24 @@ class ToolsTest {
         org.junit.jupiter.api.Assertions.assertFalse(waited.contains("kind\":\"agent"), "WaitFor 不得附带无关历史任务");
     }
 
+    @Test
+    void taskOutputIncludesLiveSubagentPhaseAndProgress() throws Exception {
+        org.hdsl.rescue.core.SessionRuntime rt = new org.hdsl.rescue.core.SessionRuntime();
+        rt.tasks().startAgent("inspect code", "sub-test", "explore", null, true, () -> {});
+        rt.setSubagentProgress(id -> {
+            JsonObject p = new JsonObject();
+            p.addProperty("phase", "tool");
+            p.addProperty("detail", "正在执行工具 Read");
+            p.addProperty("idleMs", 42);
+            return p;
+        });
+        ToolContext c = new DefaultToolContext(workspace, () -> false, rt);
+        String out = new RuntimeTools.TaskOutputTool().execute(jsonOf("task_id", rt.tasks().all().get(0).id), c);
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("\"phase\":\"tool\""), out);
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("正在执行工具 Read"), out);
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("elapsedMs"), out);
+    }
+
     private static JsonObject jsonOf(Object... kv) {
         JsonObject o = new JsonObject();
         for (int i = 0; i < kv.length; i += 2) {

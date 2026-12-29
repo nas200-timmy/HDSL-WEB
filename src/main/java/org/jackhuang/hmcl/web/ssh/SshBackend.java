@@ -52,6 +52,11 @@ public interface SshBackend {
         private volatile boolean posixPromptMode;
         private String posixTag = "__HDSL_PS1__";
         private volatile boolean eof;
+        private volatile boolean interruptRequested;
+        /// Raw stream offsets. A timeout preview never consumes output; completion and
+        /// readDelta return only bytes after the offset acknowledged by the model.
+        private String presentedOutput = "";
+        private long discardedRawChars;
         private final Thread readerThread;
 
         public PersistentShell(Connection conn) {
@@ -65,7 +70,13 @@ public interface SshBackend {
                         if (n == 0) continue;
                         synchronized (pending) {
                             pending.append(new String(buf, 0, n, StandardCharsets.UTF_8));
-                            if (pending.length() > 4_000_000) pending.delete(0, 2_000_000);
+                            // Hard emergency bound only. Normal long output is returned through
+                            // explicit truncation metadata and a manager-owned full log file.
+                            if (pending.length() > 16_000_000) {
+                                int drop = pending.length() - 12_000_000;
+                                pending.delete(0, drop);
+                                discardedRawChars += drop;
+                            }
                         }
                     }
                 } catch (Exception ignored) {
@@ -207,6 +218,9 @@ public interface SshBackend {
         private ExecResult execPosixRaw(String command, long timeoutMs, @Nullable java.util.function.Supplier<Boolean> stop) throws Exception {
             synchronized (lock) {
                 running = true;
+                interruptRequested = false;
+                presentedOutput = "";
+                discardedRawChars = 0;
                 runningCommand = command;
                 lastToken = posixTag;
                 try {
@@ -232,19 +246,40 @@ public interface SshBackend {
             public final String output;
             public final String cwd;
             public final boolean disconnected;
+            public final boolean interrupted;
+            public final @Nullable String outputFull;
 
             ExecResult(boolean finished, int exitCode, String output, String cwd, boolean disconnected) {
+                this(finished, exitCode, output, cwd, disconnected, false, null);
+            }
+
+            ExecResult(boolean finished, int exitCode, String output, String cwd, boolean disconnected,
+                       boolean interrupted, @Nullable String outputFull) {
                 this.finished = finished;
                 this.exitCode = exitCode;
                 this.output = output;
                 this.cwd = cwd;
                 this.disconnected = disconnected;
+                this.interrupted = interrupted;
+                this.outputFull = outputFull;
             }
         }
 
         /// Executes one command on the persistent shell. On timeout returns finished=false
         /// while keeping the command running on the remote shell and preserving the link.
         public ExecResult exec(String command, long timeoutMs, @Nullable java.util.function.Supplier<Boolean> userStopRequested) {
+            return execInternal(command, null, timeoutMs, userStopRequested);
+        }
+
+        /// JSch Windows cards upload a real .cmd file first. Supplying its completion
+        /// token here keeps script generation and terminal framing on the same id.
+        public ExecResult execPrepared(String command, String token, long timeoutMs,
+                                       @Nullable java.util.function.Supplier<Boolean> userStopRequested) {
+            return execInternal(command, token, timeoutMs, userStopRequested);
+        }
+
+        private ExecResult execInternal(String command, @Nullable String preparedToken, long timeoutMs,
+                                        @Nullable java.util.function.Supplier<Boolean> userStopRequested) {
             synchronized (lock) {
                 if (!isAlive()) {
                     return new ExecResult(true, -1, "session_lost: SSH 连接已断开", cwd, false);
@@ -263,15 +298,23 @@ public interface SshBackend {
                     }
                 }
                 running = true;
+                interruptRequested = false;
+                presentedOutput = "";
+                discardedRawChars = 0;
                 runningCommand = command;
-                String token = "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
+                String token = preparedToken != null ? preparedToken
+                        : "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
                 lastToken = token;
                 String script;
                 if (windowsMode) {
-                    String winCmd = command.replace("\r", "").replace("\n", " & ");
-                    script = "(" + winCmd + ") & call echo " + token + " %^errorlevel% & cd\r\n";
+                    if (preparedToken != null) {
+                        script = command + "\r\n";
+                    } else {
+                        // Compatibility fallback for non-JSch backends.
+                        String winCmd = command.replace("\r", "").replace("\n", " & ");
+                        script = "(" + winCmd + ") & call echo " + token + " %^errorlevel% & cd\r\n";
+                    }
                 } else if (posixPromptMode) {
-                    lastToken = posixTag;
                     String cleanCmd = command.endsWith("\n") ? command : command + "\n";
                     script = cleanCmd;
                 } else {
@@ -321,10 +364,12 @@ public interface SshBackend {
                 Thread.currentThread().interrupt();
                 return new ExecResult(false, -1, "interrupted", cwd, false);
             }
-            return new ExecResult(false, -1, readTail(6000) + "\n[命令仍在远端运行中：可稍后再次 exec 查看，或用 interrupt 发送 Ctrl-C]", cwd, false);
+            String preview = previewUnconsumed(12000);
+            return new ExecResult(false, -1, preview + (preview.isEmpty() ? "" : "\n")
+                    + "[命令仍在远端运行中：可稍后 read 查看新增输出，或用 interrupt 发送 Ctrl-C]", cwd, false);
         }
 
-        /// Reads new incremental output (plus checks completion of any timed-out command).
+        /// Returns only output not acknowledged by an earlier exec/read call.
         public ExecResult readDelta(int maxChars) {
             synchronized (lock) {
                 ExecResult done = pollTokenInternal();
@@ -333,31 +378,54 @@ public interface SshBackend {
                     runningCommand = null;
                     return done;
                 }
-                String text;
-                String remaining = "";
-                synchronized (pending) {
-                    if (!running) {
-                        // Idle: only return genuinely new text, strip leftover prompts/markers
-                        text = pending.toString();
-                        pending.setLength(0);
-                    } else {
-                        // Running: NEVER discard a trailing partial line — an end-token marker may
-                        // arrive split across two TCP chunks; dropping half of it loses completion forever.
-                        int lastNl = pending.lastIndexOf("\n");
-                        if (lastNl < 0) {
-                            return new ExecResult(false, -1, "", cwd, false);
-                        }
-                        text = pending.substring(0, lastNl + 1);
-                        remaining = pending.substring(lastNl + 1);
-                        pending.setLength(0);
-                        pending.append(remaining);
-                    }
-                }
-                String cleaned = cleanIncrementalFragment(text).trim();
-                String out = cleaned.length() <= maxChars ? cleaned : cleaned.substring(cleaned.length() - maxChars);
-                if (!running) return new ExecResult(true, 0, out, cwd, false);
-                return new ExecResult(false, -1, out, cwd, false);
+                String cleaned = readCurrentOutput();
+                String out = takeUnpresented(cleaned);
+                return new ExecResult(!running, running ? -1 : 0, out, cwd, false,
+                        interruptRequested && !running, null);
             }
+        }
+
+        private String readCurrentOutput() {
+            String raw;
+            synchronized (pending) {
+                int from = windowsMode ? 0 : bashBodyStart(pending.toString(), lastToken);
+                int to = running ? pending.lastIndexOf("\n") + 1 : pending.length();
+                if (to <= from) return "";
+                raw = pending.substring(from, to);
+            }
+            return cleanIncrementalFragment(raw);
+        }
+
+        private static int bashBodyStart(String content, @Nullable String token) {
+            if (token == null) return 0;
+            int at = content.indexOf(token + "_B");
+            return at < 0 ? 0 : at + token.length() + 2;
+        }
+
+        private String takeUnpresented(String current) {
+            if (current.equals(presentedOutput)) return "";
+            String suffix;
+            if (current.startsWith(presentedOutput)) {
+                suffix = current.substring(presentedOutput.length());
+            } else {
+                // Terminal echo/control cleanup may have changed the prefix. Never
+                // replay the whole command output; return only the genuinely new tail.
+                int common = 0;
+                int max = Math.min(current.length(), presentedOutput.length());
+                while (common < max && current.charAt(common) == presentedOutput.charAt(common)) common++;
+                suffix = current.substring(common);
+            }
+            presentedOutput = current;
+            return suffix;
+        }
+
+        private String previewUnconsumed(int maxChars) {
+            String clean = readCurrentOutput();
+            String fresh = takeUnpresented(clean);
+            if (fresh.length() <= maxChars) return fresh;
+            int head = Math.min(3000, maxChars / 3);
+            return fresh.substring(0, head) + "\n… [预览截断；read 读取完整新增输出] …\n"
+                    + fresh.substring(fresh.length() - (maxChars - head));
         }
 
         private static String cleanIncrementalFragment(String s) {
@@ -365,27 +433,47 @@ public interface SshBackend {
             StringBuilder sb = new StringBuilder();
             for (String ln : cleaned.split("\n", -1)) {
                 String t = ln.trim();
-                if (t.contains("__HDSL_END_") && (t.endsWith("_B") || t.matches(".*__HDSL_END_[0-9a-f]+__:-?\\d*:*$") || t.equals("__HDSL_END_"))) continue;
-                // Filter bash default prompts like `user@host:/path$ ` with nothing after them
+                if (t.contains("__HDSL_END_") || t.contains("__HDSL_PS1_")) continue;
+                if (t.matches("^(?:call|cmd\\s+/d\\s+/s\\s+/c)\\s+\"[^\"]*\\.hdsl-exec-[0-9a-f]+\\.cmd\"\\s*$")) continue;
                 if (t.matches("^[\\w.-]+@[\\w.-]+:[^\\n]*[#$]\\s*$")) continue;
                 sb.append(ln).append('\n');
             }
             return sb.toString().trim();
         }
 
+        /// Sends Ctrl-C but deliberately keeps the command slot occupied until the
+        /// remote framing reports completion. In particular a cmd.exe `a & b & c`
+        /// chain must not be reported as stopped merely because one child saw Ctrl-C.
         public void interrupt() {
-            try {
-                write("\u0003");
-                // Ctrl-C in a cooked PTY discards the unexecuted printf/pwd wrapper lines,
-                // so release the slot immediately and let the next command start with a fresh token.
-                running = false;
-                runningCommand = null;
-            } catch (Exception ignored) { }
+            synchronized (lock) {
+                if (!running) return;
+                interruptRequested = true;
+                try {
+                    write("\u0003");
+                } catch (Exception ignored) { }
+            }
         }
 
         public void send(String text) throws Exception {
             String ending = windowsMode ? "\r\n" : "\n";
             write(text.endsWith("\n") ? text : text + ending);
+        }
+
+        private @Nullable ExecResult completedResult(int code, String fullBody, @Nullable String pwd, int rawFrameEnd) {
+            if (pwd != null && !pwd.isEmpty()) cwd = pwd;
+            String full = cleanIncrementalFragment(fullBody);
+            String body = takeUnpresented(full).trim();
+            synchronized (pending) {
+                // Preserve bytes that arrived after this command's completion frame:
+                // they may already belong to an interactive response or the next command.
+                int consumed = Math.max(0, Math.min(rawFrameEnd, pending.length()));
+                pending.delete(0, consumed);
+            }
+            if (discardedRawChars > 0) {
+                body = "[更早的输出超过终端内存上限，已省略 " + discardedRawChars + " 字符]\n" + body;
+            }
+            discardedRawChars = 0;
+            return new ExecResult(true, code, body, cwd, false, interruptRequested, full);
         }
 
         private @Nullable ExecResult pollTokenInternal() {
@@ -408,18 +496,17 @@ public interface SshBackend {
             String pwd = afterClean.isEmpty() ? cwd : afterClean;
             int consumed = nl + 1;
 
-            String beforeAll = stripAnsi(content.substring(0, start));
+            String beforeAll = content.substring(0, start);
             String beginMarker = token + "_B";
             int bIdx = beforeAll.lastIndexOf(beginMarker);
             // Cut everything before the BEGIN marker of THIS command (so stale buffered
             // output from a previously interrupted/timed-out command never leaks in).
             String before = bIdx >= 0 ? beforeAll.substring(bIdx + beginMarker.length()) : beforeAll;
-            String body = stripTrailingPromptLines(before);
-            synchronized (pending) {
-                pending.delete(0, Math.min(consumed, pending.length()));
-            }
-            if (!pwd.isEmpty()) cwd = pwd;
-            return new ExecResult(true, code, body.trim(), cwd, false);
+            String body = stripAnsi(before);
+            body = stripTrailingPromptLines(body);
+            // completedResult owns consumption and buffer cleanup; deleting here
+            // would erase the raw offsets needed to suppress duplicate output.
+            return completedResult(code, body, pwd, consumed);
         }
 
         private @Nullable ExecResult pollPosixPromptToken(String content, String tag) {
@@ -444,10 +531,9 @@ public interface SshBackend {
             }
             body = b2.toString().trim();
             int consumed = clean.indexOf('\n', end);
-            int del = consumed >= 0 ? consumed + 1 : content.length();
-            synchronized (pending) { pending.delete(0, Math.min(del, pending.length())); }
-            if (pwd != null && !pwd.isEmpty()) cwd = pwd;
-            return new ExecResult(true, code, body, cwd, false);
+            consumed = consumed >= 0 ? consumed + 1 : content.length();
+            // Do not consume here; completedResult needs the original raw buffer.
+            return completedResult(code, body, pwd, consumed);
         }
 
         private @Nullable ExecResult pollWindowsToken(String content, String token) {
@@ -463,31 +549,32 @@ public interface SshBackend {
             int endMeta = m.end();
             int nlAfter = clean.indexOf('\n', endMeta);
             if (nlAfter < 0) return null;
+            int rawNlAfter = content.indexOf('\n', endMeta);
+            if (rawNlAfter < 0) return null;
+            int rawFrameEnd = content.indexOf('\n', rawNlAfter + 1);
+            rawFrameEnd = rawFrameEnd >= 0 ? rawFrameEnd + 1 : content.length();
             int nextNl = clean.indexOf('\n', nlAfter + 1);
             String pwd = clean.substring(nlAfter + 1, nextNl >= 0 ? nextNl : clean.length()).trim();
-            if (pwd.isEmpty()) pwd = cwd;
+            if (!pwd.matches("(?i)^[A-Z]:\\\\.*$")) pwd = cwd;
 
-            int firstNl = clean.indexOf('\n');
-            String body = firstNl >= 0 ? clean.substring(firstNl + 1, start).trim() : "";
-            int rawNlCount = clean.substring(0, nlAfter).split("\n", -1).length - 1;
-            int rawConsumed = 0, seen = 0;
-            while (rawConsumed < content.length() && seen < rawNlCount) {
-                if (content.charAt(rawConsumed) == '\n') seen++;
-                rawConsumed++;
+            int echoEnd = clean.lastIndexOf("call echo " + token, start);
+            int bodyStart = 0;
+            if (echoEnd >= 0) {
+                int nl = clean.indexOf('\n', echoEnd);
+                bodyStart = nl >= 0 && nl < start ? nl + 1 : start;
+            } else {
+                // A persistent @echo off connection emits no wrapper at all.
+                int firstNl = clean.indexOf('\n');
+                bodyStart = firstNl >= 0 && clean.substring(0, firstNl).contains("call ") ? firstNl + 1 : 0;
             }
-            synchronized (pending) {
-                int next = rawConsumed < content.length() ? content.indexOf('\n', rawConsumed) : -1;
-                int del = next >= 0 ? next + 1 : rawConsumed;
-                pending.delete(0, Math.min(del, pending.length()));
-            }
-            if (!pwd.isEmpty()) cwd = pwd;
+            String body = clean.substring(Math.min(bodyStart, start), start).trim();
             StringBuilder cleaned = new StringBuilder();
             for (String ln : body.split("\n", -1)) {
                 String t = ln.replaceAll("\\s+$", "");
                 if (t.trim().equals("$") || t.trim().equals(">")) continue;
                 cleaned.append(t).append('\n');
             }
-            return new ExecResult(true, code, cleaned.toString().trim(), cwd, false);
+            return completedResult(code, body, pwd, rawFrameEnd);
         }
 
         private static String stripAnsi(String s) {
