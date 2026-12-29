@@ -3041,8 +3041,8 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   border: 1px solid color-mix(in srgb, var(--monet-outline-variant) 70%, transparent) !important;
   border-radius: 6px !important;
   background: color-mix(in srgb, var(--monet-surface-container-low) calc(var(--rw-card-fill-alpha, 0.9) * 100%), transparent) !important;
-  backdrop-filter: blur(14px) saturate(1.08);
-  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+  backdrop-filter: blur(var(--rw-card-blur, 0px)) saturate(1.08);
+  -webkit-backdrop-filter: blur(var(--rw-card-blur, 0px)) saturate(1.08);
   box-shadow: -1px 2px 14px rgba(0, 0, 0, 0.2) !important;
   overflow: hidden;
 }
@@ -3364,3 +3364,46 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 }
 .ssh-mini-tag.ok { background: rgba(22, 163, 74, 0.15); color: #15803d; }
 .ssh-mini-tag.fail { background: var(--monet-error-container); color: var(--monet-error); }
+
+/* 壁纸观赏权衡方案：壁纸清晰（blur 由滑块控制，默认 0）+ 文字局部衬底 + 气泡贴合内容宽度留出壁纸空间 */
+.rw-root.rw-wallpaper-on .studio-topbar {
+  background: color-mix(in srgb, var(--monet-surface-container-low) 55%, transparent) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.rw-root.rw-wallpaper-on .chat-bubble {
+  background: var(--rw-bubble-bg, var(--monet-surface-container-lowest)) !important;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.1) !important;
+}
+.rw-root.rw-wallpaper-on .chat-msg.user .chat-bubble {
+  background: var(--rw-user-bubble-bg, var(--monet-primary-container)) !important;
+}
+.rw-root.rw-wallpaper-on .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline-text-item.is-prose {
+  width: fit-content !important;
+  max-width: 92% !important;
+  align-self: flex-start !important;
+}
+.rw-root.rw-wallpaper-on .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline-prose {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.1) !important;
+}
+.rw-root.rw-wallpaper-on.rw-frost-on .studio-timeline-prose,
+.rw-root.rw-wallpaper-on.rw-frost-on .chat-bubble {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.rw-root.rw-wallpaper-on {
+  background-size: cover !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+  background-attachment: fixed !important;
+}
+.rw-root.rw-wallpaper-on .studio-toolgroup-head,
+.rw-root.rw-wallpaper-on .studio-think-head {
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 10px !important;
+  background: color-mix(in srgb, var(--monet-surface-container-lowest) calc(var(--rw-card-fill-alpha, 0.4) * 180%), transparent) !important;
+  border-radius: 6px !important;
+}

@@ -101,21 +101,41 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
           </div>
         </div>
         {appearance.wallpaper && (
+          <>
           <div className="comp-row">
             <span className="comp-label">壁纸浓度</span>
             <div className="comp-value">
               <input
                 type="range"
                 min={5}
-                max={60}
+                max={100}
                 step={1}
                 value={appearance.wallpaperOpacity}
                 onChange={(e) => updateAppearance({ wallpaperOpacity: Number(e.target.value) })}
                 style={{ flex: "0 1 220px" }}
               />
               <span style={{ fontSize: 12 }}>{appearance.wallpaperOpacity}%</span>
+              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>越大壁纸越鲜艳明显</span>
             </div>
           </div>
+          <div className="comp-row">
+            <span className="comp-label">壁纸磨砂模糊</span>
+            <div className="comp-value">
+              <input
+                type="range"
+                min={0}
+                max={20}
+                step={1}
+                value={appearance.wallpaperBlur ?? 0}
+                aria-label="壁纸磨砂模糊"
+                onChange={(e) => updateAppearance({ wallpaperBlur: Number(e.target.value) })}
+                style={{ flex: "0 1 220px" }}
+              />
+              <span style={{ fontSize: 12 }}>{appearance.wallpaperBlur ?? 0}px</span>
+              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>0px 为原图清晰不糊</span>
+            </div>
+          </div>
+          </>
         )}
         <div className="comp-row">
           <span className="comp-label">聊天区域底色透明度</span>
@@ -147,6 +167,50 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
               onClick={() => updateAppearance({ frost: !appearance.frost })}
             />
             <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>默认关闭，实色气泡更清晰</span>
+          </div>
+        </div>
+        <div className="comp-row">
+          <span className="comp-label">文字气泡衬底浓度</span>
+          <div className="comp-value">
+            <input
+              type="range"
+              min={50}
+              max={100}
+              step={1}
+              value={appearance.bubbleOpacity ?? 92}
+              aria-label="文字气泡衬底浓度"
+              onChange={(e) => updateAppearance({ bubbleOpacity: Number(e.target.value) })}
+              style={{ flex: "0 1 220px" }}
+            />
+            <span style={{ fontSize: 12 }}>{appearance.bubbleOpacity ?? 92}%</span>
+            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>只垫字底，调高字更清晰</span>
+          </div>
+        </div>
+        <div className="comp-row">
+          <span className="comp-label">一键平衡预设</span>
+          <div className="comp-value" style={{ flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-raised"
+              style={{ height: 30, fontSize: 12 }}
+              title="壁纸清晰不糊，文字底下保持高衬底，气泡贴合内容留出壁纸空隙"
+              onClick={() => updateAppearance({
+                wallpaper: true, chatBgOpacity: 45, wallpaperBlur: 0, bubbleOpacity: 92, frost: false, wallpaperOpacity: 85,
+              })}
+            >
+              清晰看壁纸（推荐）
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              style={{ height: 30, fontSize: 12 }}
+              title="壁纸微糊做背景氛围，文字气泡衬底更浓，长时间阅读不累眼"
+              onClick={() => updateAppearance({
+                wallpaper: true, chatBgOpacity: 65, wallpaperBlur: 8, bubbleOpacity: 96, frost: true, wallpaperOpacity: 65,
+              })}
+            >
+              柔和阅读优先
+            </button>
           </div>
         </div>
         <div className="comp-row">

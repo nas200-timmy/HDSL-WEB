@@ -27,10 +27,14 @@ export interface RescueAppearance {
   mode: RescueModePref;
   /** 对话区显示壁纸（只跟随面板当前壁纸，不提供 Rescue 独立壁纸库）。 */
   wallpaper: boolean;
-  /** 壁纸可见浓度 5~60（数值越小蒙版越厚、壁纸越淡），仅在 wallpaper=true 时生效。 */
+  /** 壁纸可见浓度 5~100（数值越大壁纸越明显、蒙版越薄），仅在 wallpaper=true 时生效。 */
   wallpaperOpacity: number;
   /** 聊天区域大卡底色填充浓度百分比 40~100（100 严格等于当前默认填充效果，40 为当前浓度的 0.4 倍）。 */
   chatBgOpacity: number;
+  /** 大卡背景磨砂模糊半径 0~20px（0 为无高斯模糊、壁纸原图清晰透出）。 */
+  wallpaperBlur: number;
+  /** 文字气泡衬底浓度 50~100%（大卡很透时也能保证文字底下的衬底浓实清晰）。 */
+  bubbleOpacity: number;
   /** 气泡磨砂半透明开关（默认关）。 */
   frost: boolean;
 }
@@ -41,6 +45,8 @@ export const DEFAULT_RESCUE_APPEARANCE: RescueAppearance = {
   wallpaper: true,
   wallpaperOpacity: 20,
   chatBgOpacity: 100,
+  wallpaperBlur: 0,
+  bubbleOpacity: 92,
   frost: false,
 };
 
@@ -66,12 +72,22 @@ const STORAGE_KEY = "rescue.appearance.v2";
 
 export function clampWallpaperOpacity(v: number): number {
   if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity;
-  return Math.max(5, Math.min(60, Math.round(v)));
+  return Math.max(5, Math.min(100, Math.round(v)));
 }
 
 export function clampChatBgOpacity(v: number): number {
   if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.chatBgOpacity;
   return Math.max(40, Math.min(100, Math.round(v)));
+}
+
+export function clampWallpaperBlur(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.wallpaperBlur;
+  return Math.max(0, Math.min(20, Math.round(v)));
+}
+
+export function clampBubbleOpacity(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.bubbleOpacity;
+  return Math.max(50, Math.min(100, Math.round(v)));
 }
 
 export function normalizeAppearance(raw: unknown): RescueAppearance {
@@ -90,7 +106,11 @@ export function normalizeAppearance(raw: unknown): RescueAppearance {
     ? o.wallpaperOpacity : DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity);
   const chatBgOpacity = clampChatBgOpacity(typeof o.chatBgOpacity === "number"
     ? o.chatBgOpacity : DEFAULT_RESCUE_APPEARANCE.chatBgOpacity);
-  return { palette, customSeed, mode, wallpaper, wallpaperOpacity, chatBgOpacity, frost };
+  const wallpaperBlur = clampWallpaperBlur(typeof o.wallpaperBlur === "number"
+    ? o.wallpaperBlur : DEFAULT_RESCUE_APPEARANCE.wallpaperBlur);
+  const bubbleOpacity = clampBubbleOpacity(typeof o.bubbleOpacity === "number"
+    ? o.bubbleOpacity : DEFAULT_RESCUE_APPEARANCE.bubbleOpacity);
+  return { palette, customSeed, mode, wallpaper, wallpaperOpacity, chatBgOpacity, wallpaperBlur, bubbleOpacity, frost };
 }
 
 export function loadAppearance(): RescueAppearance {
@@ -273,15 +293,16 @@ export function decorateResolvedVars(
   const userBase = vars["--monet-primary-container"] || vars["--monet-primary"] || "#DCE0F5";
   // 思考过程用与气泡略有区分、但低饱和柔和的表面高阶底色；有壁纸时提高不透明度保证可读。
   const thinkBase = vars["--monet-surface-container-high"] || bubbleBase;
-  // 默认采用实色面板表面（清晰、无灰蒙蒙半透明感）；只有用户主动开启壁纸或磨砂时才叠加透明色。
+  // 气泡衬底浓度由 bubbleOpacity 独立控制：大卡再透，文字底下仍有可靠衬底，壁纸在气泡周围原样透出。
+  const bAlpha = Math.max(0.5, Math.min(1, a.bubbleOpacity / 100));
   const solidSurface = a.wallpaper || a.frost;
   return {
     vars,
     isDark,
-    bubbleBg: solidSurface ? hexToRgba(bubbleBase, a.frost ? 0.84 : 0.94) : bubbleBase,
-    userBubbleBg: solidSurface ? hexToRgba(userBase, 0.94) : userBase,
+    bubbleBg: solidSurface ? hexToRgba(bubbleBase, bAlpha) : bubbleBase,
+    userBubbleBg: solidSurface ? hexToRgba(userBase, bAlpha) : userBase,
     scrimBg: hexToRgba(surfaceHex, 1 - a.wallpaperOpacity / 100),
-    thinkBg: a.wallpaper ? hexToRgba(thinkBase, 0.96) : vars["--monet-surface-container-low"] || thinkBase,
-    toolBg: a.wallpaper ? hexToRgba(bubbleBase, 0.95) : bubbleBase,
+    thinkBg: a.wallpaper ? hexToRgba(thinkBase, Math.max(0.78, bAlpha)) : vars["--monet-surface-container-low"] || thinkBase,
+    toolBg: a.wallpaper ? hexToRgba(bubbleBase, Math.max(0.82, bAlpha)) : bubbleBase,
   };
 }
