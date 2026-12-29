@@ -32,6 +32,23 @@ public interface SshSessionBridge {
     /// Called ONLY after human approval of `disconnect` (enforced by PermissionGate).
     String disconnectByModel(String sessionId, @Nullable String reason);
 
+    // 带调用方会话标识的重载：区分「人手动连接的全局共享卡」与「某对话模型代连的卡」。
+    // callerSessionId 为 null（非会话内部调用）时兼容旧行为全部可见可用。
+    default String listForModel(@Nullable String callerSessionId) { return listForModel(); }
+    default String connectForModel(JsonObject args, @Nullable String callerSessionId) { return connectForModel(args); }
+    default String exec(String sessionId, String command, long timeoutMillis, @Nullable String callerSessionId) {
+        return exec(sessionId, command, timeoutMillis);
+    }
+    default String read(String sessionId, int maxChars, @Nullable String callerSessionId) { return read(sessionId, maxChars); }
+    default String send(String sessionId, String input, @Nullable String callerSessionId) { return send(sessionId, input); }
+    default String interrupt(String sessionId, @Nullable String callerSessionId) { return interrupt(sessionId); }
+    default String disconnectByModel(String sessionId, @Nullable String reason, @Nullable String callerSessionId) {
+        return disconnectByModel(sessionId, reason);
+    }
+
+    /// 审批卡展示用的目标与当前命令摘要（不含凭据）；默认退回 sessionId。
+    default String describeCard(String sessionId) { return sessionId; }
+
     /// Sanitizes tool arguments JSON so password/passphrase are never persisted in
     /// session JSONL, SSE broadcasts, approval cards or audit logs. Used by AgentLoop.
     static JsonObject sanitizeArgs(JsonObject args) {

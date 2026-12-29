@@ -1550,7 +1550,7 @@ public final class RescueService {
                     ev -> broadcast(session, ev)));
             registry.register(new InspectDatabaseTool(dataDir(), chatStore,
                     () -> isDeveloperAuthorizedForDb(session)));
-            registry.register(new org.hdsl.rescue.tool.SshSessionTool(sshHostManager));
+            registry.register(new org.hdsl.rescue.tool.SshSessionTool(sshHostManager, session.id));
             registry = withAgentDrop(registry);
             final ToolRegistry fullRegistry = registry;
             Path loadedToolsFile = store.root().resolve(session.id + ".loaded-tools");

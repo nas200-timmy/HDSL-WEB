@@ -69,15 +69,23 @@ public final class SshHostManager implements SshSessionBridge {
         volatile @Nullable String currentCommand; // command currently running (for card display)
         volatile @Nullable String statusNote;
         volatile long addedAt = System.currentTimeMillis();
+        // ownerSessionId == null 表示人手动连接的卡：对全部会话模型可用；
+        // 非 null 表示模型 connect 代连的卡：仅对发起它的对话可见/可用。
+        final @Nullable String ownerSessionId;
+        final Object execLock = new Object();
+        volatile @Nullable String activeExecCaller;
+        volatile @Nullable String lastExecCaller;
         volatile long lastCommandAt;
         volatile long stopRequestedAt;
 
         Card(String id, SshBackend.Connection conn, SshBackend.PersistentShell shell, String host, int port,
-             String username, String authType, String backendId, String keyPathForRecord, @Nullable String label) {
+             String username, String authType, String backendId, String keyPathForRecord, @Nullable String label,
+             @Nullable String ownerSessionId) {
             this.id = id; this.conn = conn; this.shell = shell;
             this.host = host; this.port = port; this.username = username;
             this.authType = authType; this.backendId = backendId;
             this.keyPathForRecord = keyPathForRecord; this.label = label;
+            this.ownerSessionId = ownerSessionId;
         }
 
         JsonObject toJson() {
@@ -211,7 +219,7 @@ public final class SshHostManager implements SshSessionBridge {
         String label = str(body, "label");
         Card card;
         try {
-            card = openCard(backend(backendPref), creds, backendPref, label);
+            card = openCard(backend(backendPref), creds, backendPref, label, null);
         } catch (Exception e) {
             if (keyManaged && effectiveKeyPath != null) {
                 try { Files.deleteIfExists(Path.of(effectiveKeyPath)); } catch (Exception ignored) {}
@@ -309,9 +317,12 @@ public final class SshHostManager implements SshSessionBridge {
 
     // --------------------------------------------------------- SshSessionBridge (model)
 
-    @Override public String listForModel() {
+    @Override public String listForModel() { return listForModel(null); }
+
+    @Override public String listForModel(@Nullable String callerSessionId) {
         JsonArray out = new JsonArray();
         for (Card c : cards.values()) {
+            if (!canUseCard(c, callerSessionId)) continue;
             JsonObject row = new JsonObject();
             row.addProperty("sessionId", c.id);
             row.addProperty("server", c.username + "@" + c.host + ":" + c.port);
@@ -329,7 +340,9 @@ public final class SshHostManager implements SshSessionBridge {
         return GSON.toJson(o);
     }
 
-    @Override public String connectForModel(JsonObject args) {
+    @Override public String connectForModel(JsonObject args) { return connectForModel(args, null); }
+
+    @Override public String connectForModel(JsonObject args, @Nullable String callerSessionId) {
         String host = str(args, "host");
         String username = str(args, "username");
         if (host == null || host.isBlank()) return errJson("missing_host", "connect 需要提供 host（IP 或域名）").toString();
@@ -354,7 +367,7 @@ public final class SshHostManager implements SshSessionBridge {
 
         SshBackend.Credentials creds = new SshBackend.Credentials(host, port, username, authType, password, keyPath, passphrase);
         try {
-            Card card = openCard(backend(str(args, "backend")), creds, str(args, "backend"), "由 Agent 接入");
+            Card card = openCard(backend(str(args, "backend")), creds, str(args, "backend"), "由 Agent 接入", callerSessionId);
             // Write ONLY non-secret host metadata to history (no password/passphrase, keyManaged=false).
             saveHistoryEntry(host, port, username, authType, "publickey".equals(authType) ? keyPath : null, false);
             JsonObject out = new JsonObject();
@@ -376,7 +389,8 @@ public final class SshHostManager implements SshSessionBridge {
         }
     }
 
-    private Card openCard(SshBackend backend, SshBackend.Credentials creds, @Nullable String backendPref, @Nullable String label) throws Exception {
+    private Card openCard(SshBackend backend, SshBackend.Credentials creds, @Nullable String backendPref, @Nullable String label,
+                          @Nullable String ownerSessionId) throws Exception {
         int timeout = 15000;
         SshBackend.Connection conn = backend.connect(creds, timeout);
         SshBackend.PersistentShell shell = new SshBackend.PersistentShell(conn);
@@ -391,7 +405,8 @@ public final class SshHostManager implements SshSessionBridge {
         }
         String id = "sshs-" + UUID.randomUUID().toString().substring(0, 8);
         Card card = new Card(id, conn, shell, creds.host(), creds.port() > 0 ? creds.port() : 22, creds.username(),
-                creds.authType(), backend.id(), "publickey".equals(creds.authType()) ? creds.keyPath() : null, label);
+                creds.authType(), backend.id(), "publickey".equals(creds.authType()) ? creds.keyPath() : null, label,
+                ownerSessionId);
         cards.put(id, card);
         notifyCard(card, "connected");
         return card;
@@ -496,6 +511,97 @@ public final class SshHostManager implements SshSessionBridge {
         out.addProperty("sessionId", sessionId);
         out.addProperty("note", "用户已通过审批确认断开此 SSH 连接，卡片已更新为断开状态。不要自动重连。");
         return GSON.toJson(out);
+    }
+
+    // -------------------------------------------------- 会话归属与跨会话联锁防护
+
+    private static boolean canUseCard(Card c, @Nullable String callerSessionId) {
+        return callerSessionId == null || c.ownerSessionId == null || callerSessionId.equals(c.ownerSessionId);
+    }
+
+    /// 返回非 null 表示当前连接正被另一个会话的前台命令占用（含超时仍在运行的命令），
+    /// 本次调用必须拒绝并明确告知模型“当前有会话正在操作 SSH”，防止并发写、抢缓冲或乱按 Ctrl-C。
+    private static @Nullable String lockConflictJson(Card c, @Nullable String callerSessionId) {
+        if (callerSessionId == null) return null;
+        String busyOwner = c.activeExecCaller != null
+                ? c.activeExecCaller : (c.shell.isRunning() ? c.lastExecCaller : null);
+        if (busyOwner != null && !busyOwner.equals(callerSessionId)) {
+            JsonObject out = errJson("ssh_busy",
+                    "当前有其它会话正在操作这条 SSH 连接"
+                            + (c.currentCommand != null && !c.currentCommand.isBlank() ? "（正在执行: " + c.currentCommand + "）" : "")
+                            + "。为避免目录、命令与输出互相冲突，本次未执行；请稍后重试，或让用户在页面卡片上查看/停止。");
+            out.addProperty("busyByOtherSession", true);
+            return GSON.toJson(out);
+        }
+        return null;
+    }
+
+    private static @Nullable String checkAccessAndLock(Card c, @Nullable String callerSessionId) {
+        if (!canUseCard(c, callerSessionId)) {
+            return errJson("session_not_found", "找不到该 SSH 会话。请先用 action=list 查看当前卡片列表。").toString();
+        }
+        return lockConflictJson(c, callerSessionId);
+    }
+
+    @Override public String exec(String sessionId, String command, long timeoutMillis, @Nullable String callerSessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话。请先用 action=list 查看当前卡片列表。").toString();
+        synchronized (c.execLock) {
+            String conflict = checkAccessAndLock(c, callerSessionId);
+            if (conflict != null) return conflict;
+            c.activeExecCaller = callerSessionId;
+            if (callerSessionId != null) c.lastExecCaller = callerSessionId;
+        }
+        try {
+            return exec(sessionId, command, timeoutMillis);
+        } finally {
+            synchronized (c.execLock) {
+                if (java.util.Objects.equals(c.activeExecCaller, callerSessionId)) c.activeExecCaller = null;
+                if (!c.shell.isRunning()) c.lastExecCaller = null;
+            }
+        }
+    }
+
+    @Override public String read(String sessionId, int maxChars, @Nullable String callerSessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        String blocked = checkAccessAndLock(c, callerSessionId);
+        if (blocked != null) return blocked;
+        return read(sessionId, maxChars);
+    }
+
+    @Override public String send(String sessionId, String input, @Nullable String callerSessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        String blocked = checkAccessAndLock(c, callerSessionId);
+        if (blocked != null) return blocked;
+        return send(sessionId, input);
+    }
+
+    @Override public String interrupt(String sessionId, @Nullable String callerSessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        String blocked = lockConflictJson(c, callerSessionId);
+        if (blocked != null) return blocked;
+        return interrupt(sessionId);
+    }
+
+    @Override public String disconnectByModel(String sessionId, @Nullable String reason, @Nullable String callerSessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null || !canUseCard(c, callerSessionId)) {
+            return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        }
+        return disconnectByModel(sessionId, reason);
+    }
+
+    @Override public String describeCard(String sessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return sessionId;
+        StringBuilder sb = new StringBuilder(c.username).append('@').append(c.host).append(':').append(c.port);
+        if (c.currentCommand != null && !c.currentCommand.isBlank()) {
+            sb.append("（当前正在执行: ").append(c.currentCommand).append('）');
+        }
+        return sb.toString();
     }
 
     private void notifyCard(Card c, String change) {

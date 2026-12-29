@@ -22,9 +22,19 @@ import org.jetbrains.annotations.Nullable;
 public final class SshSessionTool implements Tool {
 
     private final @Nullable SshSessionBridge bridge;
+    private final @Nullable String callerSessionId;
 
     public SshSessionTool(@Nullable SshSessionBridge bridge) {
+        this(bridge, null);
+    }
+
+    public SshSessionTool(@Nullable SshSessionBridge bridge, @Nullable String callerSessionId) {
         this.bridge = bridge;
+        this.callerSessionId = callerSessionId;
+    }
+
+    public String describeSession(String sessionId) {
+        return bridge == null ? sessionId : bridge.describeCard(sessionId);
     }
 
     @Override public String name() { return "SshSession"; }
@@ -40,7 +50,9 @@ public final class SshSessionTool implements Tool {
                 + "result includes cardVisible=true and reportToUser. Passwords/passphrases are used in memory only and never echoed. "
                 + "The model CANNOT close cards by itself: disconnect always asks a human for one-time approval (even in auto mode); "
                 + "the human can also press the card's Stop button anytime, which disconnects immediately and forbids auto-reconnect. "
-                + "Never attempt Bash ssh or plain `ssh` interactive logins for remote work when SshSession is available.";
+                + "Never attempt Bash ssh or plain `ssh` interactive logins for remote work when SshSession is available. "
+                + "Cards connected manually by the user are shared for all chats; cards you connect are only visible/usable by this chat. "
+                + "If a call returns error=ssh_busy, another session is currently operating this connection—do not force concurrent commands, wait and retry later.";
     }
 
     @Override public JsonObject parametersSchema() {
@@ -75,26 +87,26 @@ public final class SshSessionTool implements Tool {
         String action = ToolSupport.str(args, "action");
         if (action == null || action.isBlank()) throw new ToolException("action is required");
         switch (action.trim()) {
-            case "list" -> { return bridge.listForModel(); }
+            case "list" -> { return bridge.listForModel(callerSessionId); }
             case "exec" -> {
                 String sid = required(args, "sessionId");
                 String cmd = required(args, "command");
                 long timeout = Math.max(1, Math.min(300, ToolSupport.intOr(args, "timeoutSeconds", 30))) * 1000L;
-                return bridge.exec(sid, cmd, timeout);
+                return bridge.exec(sid, cmd, timeout, callerSessionId);
             }
             case "read" -> {
                 String sid = required(args, "sessionId");
-                return bridge.read(sid, 12000);
+                return bridge.read(sid, 12000, callerSessionId);
             }
             case "send" -> {
                 String sid = required(args, "sessionId");
-                return bridge.send(sid, ToolSupport.str(args, "input") == null ? "" : ToolSupport.str(args, "input"));
+                return bridge.send(sid, ToolSupport.str(args, "input") == null ? "" : ToolSupport.str(args, "input"), callerSessionId);
             }
-            case "interrupt" -> { return bridge.interrupt(required(args, "sessionId")); }
-            case "connect" -> { return bridge.connectForModel(args); }
+            case "interrupt" -> { return bridge.interrupt(required(args, "sessionId"), callerSessionId); }
+            case "connect" -> { return bridge.connectForModel(args, callerSessionId); }
             case "disconnect" -> {
                 // Execution reaches here ONLY after human approval (PermissionGate forces ASK).
-                return bridge.disconnectByModel(required(args, "sessionId"), ToolSupport.str(args, "reason"));
+                return bridge.disconnectByModel(required(args, "sessionId"), ToolSupport.str(args, "reason"), callerSessionId);
             }
             default -> throw new ToolException("Unknown SshSession action: " + action);
         }

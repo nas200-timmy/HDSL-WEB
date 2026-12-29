@@ -1006,7 +1006,7 @@ public final class AgentLoop {
         if (decision == Decision.ASK && !preApproved) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                    redactToolCall(call), previewOf(tool, redactToolCall(call)), riskOf(tool), scopeOf(tool, args), sessionApprovable);
+                    redactToolCall(call), previewOf(tool, redactToolCall(call)), riskOf(tool, args), scopeOf(tool, args), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -1424,14 +1424,16 @@ public final class AgentLoop {
         return out.toString();
     }
 
-    private static String previewOf(Tool tool, ToolCall call) {
+    private String previewOf(Tool tool, ToolCall call) {
         if ("SshSession".equals(tool.name())) {
             try {
                 JsonObject o = JsonParser.parseString(call.argumentsJson() == null ? "{}" : call.argumentsJson()).getAsJsonObject();
                 String a = o.has("action") && o.get("action").isJsonPrimitive() ? o.get("action").getAsString() : "";
                 if ("disconnect".equals(a)) {
                     String sid = o.has("sessionId") && o.get("sessionId").isJsonPrimitive() ? o.get("sessionId").getAsString() : "?";
-                    return "断开 SSH 连接 " + sid + "（将关闭连接并中断远端正在运行的命令，不会自动重连）";
+                    Tool bridgeTool = tools.find("SshSession");
+                    String target = bridgeTool instanceof org.hdsl.rescue.tool.SshSessionTool st ? st.describeSession(sid) : sid;
+                    return "断开 SSH 连接 " + target + "（将关闭连接并中断远端正在运行的命令，Agent 不会自动重连）";
                 }
                 if ("connect".equals(a)) {
                     String h = o.has("host") && o.get("host").isJsonPrimitive() ? o.get("host").getAsString() : "?";
@@ -1486,7 +1488,10 @@ public final class AgentLoop {
         return activation != null ? activation.visibleTools(filtered) : filtered;
     }
 
-    private static String riskOf(Tool tool) {
+    private static String riskOf(Tool tool, JsonObject args) {
+        if ("SshSession".equals(tool.name()) && "disconnect".equals(stringArgOf(args, "action"))) {
+            return "danger";
+        }
         if (!tool.mutates()) {
             return "read";
         }

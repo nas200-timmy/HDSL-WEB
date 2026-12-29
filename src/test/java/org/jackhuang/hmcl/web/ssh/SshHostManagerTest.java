@@ -116,6 +116,62 @@ class SshHostManagerTest {
     }
 
     @Test
+    void cardOwnershipAndCrossSessionLockingFollowOwnerRules() throws Exception {
+        SshHostManager mgr = new SshHostManager(dataDir, null);
+        mgr.useBackendFactoryForTests(SshHostManagerTest::fakeLocalShellBackend);
+
+        JsonObject humanReq = new JsonObject();
+        humanReq.addProperty("host", "10.20.0.1");
+        humanReq.addProperty("username", "root");
+        humanReq.addProperty("password", "p1");
+        String humanCard = mgr.connectFromUser(humanReq).get("id").getAsString();
+
+        JsonObject agentArgs = new JsonObject();
+        agentArgs.addProperty("host", "10.20.0.2");
+        agentArgs.addProperty("username", "admin");
+        agentArgs.addProperty("password", "p2");
+        String agentCardA = com.google.gson.JsonParser.parseString(mgr.connectForModel(agentArgs, "chat-A"))
+                .getAsJsonObject().get("sessionId").getAsString();
+
+        // 人手动连的卡：所有会话 list 可见可用；模型代连的卡：只对发起对话可见。
+        String listA = mgr.listForModel("chat-A");
+        String listB = mgr.listForModel("chat-B");
+        assertTrue(listA.contains(humanCard) && listA.contains(agentCardA), listA);
+        assertTrue(listB.contains(humanCard), listB);
+        assertFalse(listB.contains(agentCardA), "B 对话 list 不应看到 A 对话代连的卡: " + listB);
+
+        // B 硬拿 A 的 sessionId 也不能执行。
+        assertTrue(mgr.exec(agentCardA, "pwd", 2000, "chat-B").contains("session_not_found"));
+        assertTrue(mgr.exec(humanCard, "echo HI", 5000, "chat-B").contains("\"exitCode\"") || mgr.exec(humanCard, "echo HI", 5000, "chat-B").contains("exitCode"));
+
+        // 跨会话联锁：A 在共享人卡上跑长命令期间，B 的 exec/read/send/interrupt 全部返回 ssh_busy 说明；
+        // A 命令结束后锁释放，B 可以正常使用。
+        final java.util.concurrent.CompletableFuture<String> runningA = new java.util.concurrent.CompletableFuture<>();
+        Thread worker = new Thread(() -> {
+            try { runningA.complete(mgr.exec(humanCard, "sleep 2", 15000, "chat-A")); }
+            catch (Throwable t) { runningA.completeExceptionally(t); }
+        });
+        worker.start();
+        boolean aRunning = false;
+        long readyDeadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < readyDeadline) {
+            if (mgr.describeCard(humanCard).contains("sleep 2")) { aRunning = true; break; }
+            Thread.sleep(30);
+        }
+        assertTrue(aRunning, "前置条件：A 的前台命令已进入执行状态");
+        String bExec = mgr.exec(humanCard, "echo SHOULD_BLOCK", 1000, "chat-B");
+        assertTrue(bExec.contains("ssh_busy") && bExec.contains("当前有其它会话正在操作"), bExec);
+        assertTrue(mgr.read(humanCard, 12000, "chat-B").contains("ssh_busy"), "B 不能在 A 执行时抢读缓冲区");
+        assertTrue(mgr.send(humanCard, "x", "chat-B").contains("ssh_busy"));
+        assertTrue(mgr.interrupt(humanCard, "chat-B").contains("ssh_busy"));
+
+        assertTrue(runningA.get(10, java.util.concurrent.TimeUnit.SECONDS).contains("\"exitCode\""));
+        String afterFree = mgr.exec(humanCard, "echo AFTER_FREE_OK", 5000, "chat-B");
+        assertTrue(afterFree.contains("AFTER_FREE_OK"), afterFree);
+        mgr.closeAll();
+    }
+
+    @Test
     void browseDirectoryListsMetadataWithoutReadingFileContents() throws Exception {
         Path sub = Files.createDirectory(dataDir.resolve("keys"));
         Files.writeString(sub.resolve("test_id_key"), "PRIVATE KEY CONTENT MUST NEVER APPEAR");

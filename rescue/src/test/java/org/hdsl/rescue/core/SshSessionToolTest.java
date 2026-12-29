@@ -116,6 +116,79 @@ class SshSessionToolTest {
         assertTrue(eventArgs.stream().noneMatch(e -> e.contains("plain-secret-99")), "SSE/audit/approval args must be redacted: " + eventArgs);
     }
 
+    @Test
+    void connectAsksInAutoEditButRunsInYoloAndNeverLeaksPasswordInPreview() {
+        Tool tool = new SshSessionTool(stubBridge());
+        PermissionGate autoEdit = new PermissionGate(PermissionMode.AUTO_EDIT, java.util.Set.of(), null, 0, workspace, false);
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, java.util.Set.of(), null, 0, workspace, false);
+        JsonObject conn = new JsonObject();
+        conn.addProperty("action", "connect");
+        conn.addProperty("host", "10.8.8.8");
+        conn.addProperty("username", "root");
+        conn.addProperty("password", "TopSecretPass!42");
+
+        assertEquals(Decision.ASK, autoEdit.decide(tool, conn), "定稿：AUTO_EDIT 下模型 connect 也需人确认");
+        assertEquals(Decision.ALLOW, yolo.decide(tool, conn), "定稿：YOLO 下模型 connect 直接代连");
+        assertFalse(autoEdit.preview(tool, conn).contains("TopSecretPass!42"));
+    }
+
+    @Test
+    void disconnectDenyRuleWinsAndApprovalPreviewShowsTargetCommandAndDangerRisk() throws Exception {
+        PermissionRules rules = new PermissionRules(null);
+        rules.add("deny", "SshSession", null);
+        Tool tool = new SshSessionTool(stubBridge());
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, java.util.Set.of(), null, 0, workspace, false);
+        yolo.setPermissionRules(rules);
+        JsonObject disc = new JsonObject();
+        disc.addProperty("action", "disconnect");
+        disc.addProperty("sessionId", "sshs-1");
+        assertEquals(Decision.DENY, yolo.decide(tool, disc), "deny 规则仍可拦截断开");
+
+        // 无 deny 规则时 YOLO 强制单次审批，卡片文案带目标与当前命令、风险 danger。
+        SshSessionBridge bridge = new SshSessionBridge() {
+            @Override public String describeCard(String sessionId) { return "root@10.0.0.5:22（当前正在执行: make build）"; }
+            @Override public String listForModel() { return "{}"; }
+            @Override public String connectForModel(JsonObject a) { return "{}"; }
+            @Override public String exec(String s, String c, long t) { return "{}"; }
+            @Override public String read(String s, int m) { return "{}"; }
+            @Override public String send(String s, String i) { return "{}"; }
+            @Override public String interrupt(String s) { return "{}"; }
+            @Override public String disconnectByModel(String s, String r) { return "{\"closed\":true}"; }
+        };
+        ApprovalBroker broker = new ApprovalBroker();
+        List<String> approvalMeta = new ArrayList<>();
+        List<String> results = new ArrayList<>();
+        LoopEvents events = new LoopEvents() {
+            @Override public void assistantText(String delta) {}
+            @Override public void thinkingText(String delta) {}
+            @Override public void toolCallRequested(ToolCall call) {}
+            @Override public void approvalRequested(Approval a) {
+                approvalMeta.add(a.preview() + "|" + a.risk() + "|" + a.sessionApprovable());
+                broker.preanswer(ApprovalBroker.Answer.reject("no"));
+            }
+            @Override public void toolExecuted(String id, String name, String r, boolean err) { results.add(r); }
+            @Override public void toolRejected(String id, String name, String r) { results.add("rejected"); }
+            @Override public void turnFinished(Long i, Long o, String s) {}
+            @Override public void error(String m) {}
+        };
+        ToolRegistry reg = new ToolRegistry().register(new SshSessionTool(bridge));
+        List<Message> history = new ArrayList<>(List.of(Message.user("断开")));
+        ModelClient client = new ModelClient() {
+            int step;
+            @Override public void streamChat(ModelConnection c, List<Message> m, List<Tool> t, StreamHandler h) {
+                if (step++ == 0) h.onToolCall(new ToolCall("d1", "SshSession", "{\"action\":\"disconnect\",\"sessionId\":\"sshs-1\"}"));
+                h.onDone(1L, 1L);
+            }
+        };
+        PermissionGate cleanYolo = new PermissionGate(PermissionMode.YOLO, java.util.Set.of(), null, 0, workspace, false);
+        new AgentLoop(reg, new DefaultToolContext(workspace, () -> false), cleanYolo, broker, () -> false)
+                .runTurn(history, new ModelConnection("openai", "https://x.invalid", null, "m"), events, client);
+        assertEquals(1, approvalMeta.size());
+        assertTrue(approvalMeta.get(0).contains("root@10.0.0.5:22"), approvalMeta.get(0));
+        assertTrue(approvalMeta.get(0).contains("make build"), approvalMeta.get(0));
+        assertTrue(approvalMeta.get(0).endsWith("|danger|false"), approvalMeta.get(0));
+    }
+
     private static SshSessionBridge stubBridge() {
         return new SshSessionBridge() {
             @Override public String listForModel() { return "[]"; }

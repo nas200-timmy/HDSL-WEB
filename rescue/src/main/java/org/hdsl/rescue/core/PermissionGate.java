@@ -250,26 +250,28 @@ public final class PermissionGate {
             return Decision.DENY;
         }
 
+        PermissionRules pr = permissionRules;
+        PermissionRules.Rule matchedRule = pr != null ? pr.match(tool.name(), args) : null;
+
         // 2b2. SshSession disconnect ALWAYS requires a fresh human approval card,
-        // even in YOLO mode and even if an allow rule matches. Deny rules and hard
-        // blocks above still win (they already refused the call).
+        // even in YOLO mode and even if an allow rule matches. Deny rules still
+        // refuse the call (as documented in the design: deny tightens, allow cannot waive).
         if ("SshSession".equals(tool.name()) && "disconnect".equals(stringArg(args, "action"))) {
+            if (matchedRule != null && "deny".equals(matchedRule.decision())) {
+                return Decision.DENY;
+            }
             return Decision.ASK;
         }
 
         // 2c. Persistent allow/ask/deny rules: they can narrow (deny/ask) or widen
         //     (allow) what the mode below would do, but never relax hard blocks,
         //     developer scopes or uid-isolation fail-closed checked above.
-        PermissionRules pr = permissionRules;
-        if (pr != null) {
-            PermissionRules.Rule matched = pr.match(tool.name(), args);
-            if (matched != null) {
-                return switch (matched.decision()) {
-                    case "deny" -> Decision.DENY;
-                    case "ask" -> Decision.ASK;
-                    default -> Decision.ALLOW;
-                };
-            }
+        if (matchedRule != null) {
+            return switch (matchedRule.decision()) {
+                case "deny" -> Decision.DENY;
+                case "ask" -> Decision.ASK;
+                default -> Decision.ALLOW;
+            };
         }
 
         // 3. The git-control-path guard (kimi code's git-control-path-access-ask):
@@ -324,6 +326,10 @@ public final class PermissionGate {
         }
         if (RuntimePolicy.TOOL_NAME.equals(name)) {
             return RuntimePolicy.mustAsk(args, PermissionMode.AUTO_EDIT);
+        }
+        // 模型代连（connect）在非完全自动模式下须经人确认（预览不含密码，YOLO 才直接代连）。
+        if ("SshSession".equals(name)) {
+            return "connect".equals(stringArg(args, "action"));
         }
         return false;
     }
