@@ -396,6 +396,20 @@ export const rescueApi = {
   sshBrowse: (path: string) =>
     request<{ path: string; parent: string; entries: { name: string; path: string; isDirectory: boolean; size: number; looksLikeKey: boolean }[] }>(
       `/api/rescue/ssh/browse?path=${encodeURIComponent(path)}`),
+  sshSftpList: (cardId: string, remotePath: string) =>
+    request<{ remotePath: string; entries: { name: string; isDirectory: boolean; size: number }[] }>(
+      `/api/rescue/ssh/cards/${encodeURIComponent(cardId)}/sftp/ls?remotePath=${encodeURIComponent(remotePath)}`),
+  sshSftpUpload: async (cardId: string, file: File, remoteDir: string) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("remotePath", remoteDir);
+    const resp = await fetch(`/api/rescue/ssh/cards/${encodeURIComponent(cardId)}/sftp/upload`, { method: "POST", body: fd });
+    const data = await resp.json();
+    if (!resp.ok || data.error) throw new Error(data.message || "上传失败");
+    return data as { uploaded: boolean; remotePath: string; size: number };
+  },
+  sshSftpDownloadUrl: (cardId: string, remotePath: string) =>
+    `/api/rescue/ssh/cards/${encodeURIComponent(cardId)}/sftp/download?remotePath=${encodeURIComponent(remotePath)}`,
 
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string, workspace?: string,

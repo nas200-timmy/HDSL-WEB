@@ -45,6 +45,8 @@ public final class SshSessionTool implements Tool {
                 + "exec runs a command on the SAME logged-in shell so cd, env and login state persist across calls; "
                 + "when a long command hits timeoutSeconds it returns still_running without dropping the link (use read to poll, "
                 + "interrupt to send Ctrl-C, or send to provide input). interrupt never closes the SSH link. "
+                + "SFTP over the same card is built in: use action=sftp_ls (remotePath) to list remote files, upload (localPath, remotePath) "
+                + "and download (remotePath, localPath) to transfer files directly without base64 or manual scp. "
                 + "If the user gave credentials directly in their chat message (IP/domain, username, password or private-key path + "
                 + "passphrase), call connect with them: a persistent SSH card is added on the page with a success state and the "
                 + "result includes cardVisible=true and reportToUser. Passwords/passphrases are used in memory only and never echoed. "
@@ -59,7 +61,7 @@ public final class SshSessionTool implements Tool {
         JsonObject props = new JsonObject();
         JsonObject action = ToolSupport.prop("string", "Action to perform");
         JsonArray allowed = new JsonArray();
-        for (String a : new String[]{"list", "exec", "read", "send", "interrupt", "connect", "disconnect"}) allowed.add(a);
+        for (String a : new String[]{"list", "exec", "read", "send", "interrupt", "connect", "disconnect", "sftp_ls", "upload", "download"}) allowed.add(a);
         action.add("enum", allowed);
         props.add("action", action);
         props.add("sessionId", ToolSupport.prop("string", "Session/card id from list or connect result (required for exec/read/send/interrupt/disconnect)"));
@@ -74,6 +76,8 @@ public final class SshSessionTool implements Tool {
         props.add("keyPath", ToolSupport.prop("string", "Absolute path to private key file on this host (publickey auth)"));
         props.add("passphrase", ToolSupport.prop("string", "Private-key passphrase if encrypted (memory-only, never persisted)"));
         props.add("backend", ToolSupport.prop("string", "Backend: auto (default, pure-Java JSch), java, or system (system OpenSSH)"));
+        props.add("localPath", ToolSupport.prop("string", "Local file path on the panel host (for upload / download; must not point at credential stores or panel private secrets)"));
+        props.add("remotePath", ToolSupport.prop("string", "Remote file or directory path on the SSH server (for sftp_ls / upload / download)"));
         props.add("reason", ToolSupport.prop("string", "Why disconnect was requested (shown to the human approver)"));
         return ToolSupport.objectSchema(props, "action");
     }
@@ -104,6 +108,13 @@ public final class SshSessionTool implements Tool {
             }
             case "interrupt" -> { return bridge.interrupt(required(args, "sessionId"), callerSessionId); }
             case "connect" -> { return bridge.connectForModel(args, callerSessionId); }
+            case "sftp_ls" -> { return bridge.sftpList(required(args, "sessionId"), ToolSupport.str(args, "remotePath"), callerSessionId); }
+            case "upload" -> {
+                return bridge.sftpUpload(required(args, "sessionId"), required(args, "localPath"), required(args, "remotePath"), callerSessionId);
+            }
+            case "download" -> {
+                return bridge.sftpDownload(required(args, "sessionId"), required(args, "remotePath"), required(args, "localPath"), callerSessionId);
+            }
             case "disconnect" -> {
                 // Execution reaches here ONLY after human approval (PermissionGate forces ASK).
                 return bridge.disconnectByModel(required(args, "sessionId"), ToolSupport.str(args, "reason"), callerSessionId);
@@ -123,7 +134,7 @@ public final class SshSessionTool implements Tool {
     public static boolean isMutatingCall(@Nullable JsonObject args) {
         String a = args != null && args.has("action") && args.get("action").isJsonPrimitive()
                 ? args.get("action").getAsString() : "";
-        if ("list".equals(a) || "read".equals(a)) return false;
+        if ("list".equals(a) || "read".equals(a) || "sftp_ls".equals(a)) return false;
         if ("exec".equals(a)) {
             String cmd = args != null && args.has("command") && args.get("command").isJsonPrimitive()
                     ? args.get("command").getAsString() : "";

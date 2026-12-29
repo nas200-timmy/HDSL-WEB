@@ -201,6 +201,38 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, service.sshHosts().stopByUser(cid));
                 return;
             }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/sftp/ls")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/sftp/ls".length());
+                String rp = req.getParameter("remotePath");
+                JsonObject out = JsonParser.parseString(service.sshHosts().sftpList(cid, rp, null)).getAsJsonObject();
+                if (out.has("error")) resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                send(resp, out);
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/sftp/download")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/sftp/download".length());
+                String remotePath = req.getParameter("remotePath");
+                if (remotePath == null || remotePath.isBlank()) { error(resp, HttpServletResponse.SC_BAD_REQUEST, "缺少 remotePath"); return; }
+                Path tmp = Files.createTempFile("ssh-dl-", ".bin");
+                try {
+                    JsonObject res = JsonParser.parseString(service.sshHosts().sftpDownload(cid, remotePath, tmp.toString(), null)).getAsJsonObject();
+                    if (res.has("error")) {
+                        error(resp, HttpServletResponse.SC_BAD_REQUEST, res.get("message").getAsString());
+                        return;
+                    }
+                    String filename = Path.of(remotePath.replace('\\', '/')).getFileName().toString();
+                    resp.setContentType("application/octet-stream");
+                    resp.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + java.net.URLEncoder.encode(filename, StandardCharsets.UTF_8).replace("+", "%20"));
+                    resp.setContentLengthLong(Files.size(tmp));
+                    Files.copy(tmp, resp.getOutputStream());
+                    resp.getOutputStream().flush();
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
+                return;
+            }
             if (path.startsWith("/sessions/")) {
                 String rest = path.substring("/sessions/".length());
                 if (rest.endsWith("/context-archive")) {
@@ -243,6 +275,32 @@ public final class RescueApiServlet extends HttpServlet {
         try {
             if (path.equals("/attachments")) {
                 uploadAttachment(req, resp);
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/sftp/upload")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/sftp/upload".length());
+                String remotePath = req.getParameter("remotePath");
+                if (remotePath == null || remotePath.isBlank()) {
+                    jakarta.servlet.http.Part p0;
+                    try { p0 = req.getPart("remotePath"); } catch (Exception ignored) { p0 = null; }
+                    if (p0 != null) remotePath = new String(p0.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                }
+                if (remotePath == null || remotePath.isBlank()) { error(resp, HttpServletResponse.SC_BAD_REQUEST, "缺少远端目录 remotePath"); return; }
+                jakarta.servlet.http.Part part;
+                try { part = req.getPart("file"); } catch (Exception e) { part = null; }
+                if (part == null) { error(resp, HttpServletResponse.SC_BAD_REQUEST, "请提供上传文件 file"); return; }
+                String originalName = part.getSubmittedFileName() == null ? "upload.bin" : Path.of(part.getSubmittedFileName().replace('\\', '/')).getFileName().toString();
+                String targetRemote = (remotePath.endsWith("/") || remotePath.endsWith("\\")) ? remotePath + originalName : remotePath;
+                Path tmp = Files.createTempFile("ssh-ul-", ".bin");
+                try {
+                    Files.copy(part.getInputStream(), tmp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    JsonObject out = JsonParser.parseString(service.sshHosts().sftpUpload(cid, tmp.toString(), targetRemote, null)).getAsJsonObject();
+                    if (out.has("error")) resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                    send(resp, out);
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
                 return;
             }
             if (path.equals("/start")) {

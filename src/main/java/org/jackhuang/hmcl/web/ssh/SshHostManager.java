@@ -516,6 +516,176 @@ public final class SshHostManager implements SshSessionBridge {
         return GSON.toJson(out);
     }
 
+    // -------------------------------------------------- SFTP file transfer (reuses existing JSch session)
+
+    /// Hard block list for local files that must NEVER be uploaded to remote hosts.
+    static String outboundSecretCheck(String localPath) {
+        if (localPath == null || localPath.isBlank()) return "空路径";
+        String low = localPath.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        String[] segs = low.split("/+");
+        for (int i = 0; i < segs.length; i++) {
+            String s = segs[i];
+            if (s.isEmpty()) continue;
+            String stem = s.replaceAll("\\.(bak|old|orig|save|tmp)$", "");
+            if (s.equals(".ssh") || s.equals(".gnupg") || s.equals(".aws")) return ".ssh/.gnupg/.aws 凭据目录";
+            if (stem.equals(".env") || stem.startsWith(".env.") || s.startsWith(".env")) {
+                if (!stem.endsWith(".example") && !stem.endsWith(".sample") && !stem.endsWith(".template")) return ".env 环境变量密钥文件";
+            }
+            if (stem.equals("id_rsa") || stem.equals("id_ed25519") || stem.equals("id_dsa") || stem.equals("id_ecdsa")
+                    || s.endsWith(".pem") && !s.endsWith(".pub.pem") || s.endsWith(".ppk") || s.endsWith(".key") && !s.endsWith(".pub")
+                    || s.equals("authorized_keys") || s.equals("config") && low.contains("/.ssh/")) {
+                return "私钥/SSH 配置类敏感文件";
+            }
+            if (low.contains("/etc/passwd") || low.contains("/etc/shadow") || low.contains("/etc/sudoers")
+                    || low.contains("/etc/gshadow") || s.equals(".netrc") || s.equals(".npmrc") || s.equals(".pgpass")) {
+                return "系统账户/密码库/凭证文件";
+            }
+            if (s.equals("launcher-settings.json") || s.equals("server.yaml") && (low.startsWith("/data/server.yaml") || low.contains("/auth/"))) {
+                return "面板配置/账户凭据文件";
+            }
+            if (low.contains("/data/auth") || s.equals("credentials") || s.equals(".git-credentials") || s.contains(".credentials")) {
+                return "面板凭据存储文件";
+            }
+        }
+        // Symlink bypass protection: resolve real path and re-check if it exists.
+        try {
+            java.nio.file.Path p = java.nio.file.Path.of(localPath);
+            if (java.nio.file.Files.exists(p) || java.nio.file.Files.isSymbolicLink(p)) {
+                java.nio.file.Path real = java.nio.file.Files.exists(p) ? p.toRealPath() : p.getParent().resolve(java.nio.file.Files.readSymbolicLink(p)).normalize();
+                if (!real.toString().equals(localPath)) return outboundSecretCheck(real.toString());
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private com.jcraft.jsch.ChannelSftp openSftp(Card c) throws Exception {
+        if (!(c.conn instanceof JschSshBackend.JschConnection jc)) {
+            throw new IOException("SFTP 目前需要 java(JSch) 后端建立的卡片（当前为 " + c.backendId + " 后端）");
+        }
+        com.jcraft.jsch.ChannelSftp sftp = (com.jcraft.jsch.ChannelSftp) jc.session().openChannel("sftp");
+        sftp.connect(15000);
+        return sftp;
+    }
+
+    private static String toSftpPath(String raw) {
+        String p = raw.replace('\\', '/');
+        if (p.length() >= 2 && Character.isLetter(p.charAt(0)) && p.charAt(1) == ':' && !p.startsWith("/")) {
+            return "/" + p; // Windows SFTP expects /C:/... format
+        }
+        return p;
+    }
+
+    public String sftpList(String sessionId, @Nullable String remotePath, @Nullable String callerSessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        if (!canUseCard(c, callerSessionId)) return errJson("session_not_found", "找不到该 SSH 会话。请先用 action=list 查看当前卡片列表。").toString();
+        if (!"ready".equals(c.state)) return errJson("disconnected_by_user", "连接已断开").toString();
+        String path = toSftpPath(remotePath == null || remotePath.isBlank() ? "." : remotePath);
+        com.jcraft.jsch.ChannelSftp sftp = null;
+        try {
+            sftp = openSftp(c);
+            @SuppressWarnings("unchecked")
+            java.util.Vector<com.jcraft.jsch.ChannelSftp.LsEntry> entries = sftp.ls(path);
+            JsonArray arr = new JsonArray();
+            for (var e : entries) {
+                String name = e.getFilename();
+                if (".".equals(name) || "..".equals(name)) continue;
+                JsonObject o = new JsonObject();
+                o.addProperty("name", name);
+                o.addProperty("isDirectory", e.getAttrs().isDir());
+                o.addProperty("size", e.getAttrs().getSize());
+                arr.add(o);
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("remotePath", path);
+            out.add("entries", arr);
+            return GSON.toJson(out);
+        } catch (Exception e) {
+            return errJson("sftp_ls_failed", "SFTP 列目录失败：" + safeError(e)).toString();
+        } finally {
+            if (sftp != null) try { sftp.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void ensureRemoteDir(com.jcraft.jsch.ChannelSftp sftp, String dir) throws Exception {
+        String p = dir.replace('\\', '/');
+        if (p.isEmpty() || p.equals(".") || p.equals("/")) return;
+        try { var st = sftp.stat(dir); if (st.isDir()) return; } catch (Exception ignored) {}
+        String parent = p.contains("/") ? p.substring(0, p.lastIndexOf('/')) : "";
+        if (parent.isEmpty() && p.length() >= 2 && p.charAt(1) == ':') return; // Windows drive root
+        ensureRemoteDir(sftp, parent);
+        try { sftp.mkdir(p); } catch (Exception ignored) {}
+    }
+
+    public String sftpUpload(String sessionId, String localPath, String remotePath, @Nullable String callerSessionId) {
+        // Engine-level hard block: never exfiltrate local secrets even if called directly via API.
+        String block = outboundSecretCheck(localPath);
+        if (block != null) return errJson("upload_blocked_sensitive", "已拦截敏感文件上传（禁止外发凭据/系统敏感文件）：" + block).toString();
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        if (!canUseCard(c, callerSessionId)) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        if (!"ready".equals(c.state)) return errJson("disconnected_by_user", "连接已断开").toString();
+        com.jcraft.jsch.ChannelSftp sftp = null;
+        try {
+            Path src = Path.of(localPath).toAbsolutePath().normalize();
+            if (!Files.isRegularFile(src)) return errJson("local_not_found", "本地文件不存在：" + src).toString();
+            if (Files.size(src) > 512L * 1024 * 1024) return errJson("file_too_large", "文件超过单次 SFTP 512MB 上限").toString();
+            sftp = openSftp(c);
+            String dest = toSftpPath(remotePath);
+            ensureRemoteDir(sftp, dest);
+            try {
+                var attrs = sftp.stat(dest);
+                if (attrs.isDir()) dest = dest + (dest.endsWith("/") ? "" : "/") + src.getFileName().toString();
+            } catch (Exception notDir) {
+                if (dest.endsWith("/")) dest = dest + src.getFileName().toString();
+            }
+            try (java.io.InputStream in = Files.newInputStream(src)) {
+                sftp.put(in, dest, com.jcraft.jsch.ChannelSftp.OVERWRITE);
+            }
+            long remoteSize = sftp.stat(dest).getSize();
+            JsonObject out = new JsonObject();
+            out.addProperty("uploaded", true);
+            out.addProperty("localPath", src.toString());
+            out.addProperty("remotePath", dest);
+            out.addProperty("size", remoteSize);
+            out.addProperty("verifiedSizeMatch", remoteSize == Files.size(src));
+            return GSON.toJson(out);
+        } catch (Exception e) {
+            return errJson("sftp_upload_failed", "SFTP 上传失败：" + safeError(e)).toString();
+        } finally {
+            if (sftp != null) try { sftp.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
+    public String sftpDownload(String sessionId, String remotePath, String localPath, @Nullable String callerSessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        if (!canUseCard(c, callerSessionId)) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        if (!"ready".equals(c.state)) return errJson("disconnected_by_user", "连接已断开").toString();
+        com.jcraft.jsch.ChannelSftp sftp = null;
+        try {
+            sftp = openSftp(c);
+            var attrs = sftp.stat(toSftpPath(remotePath));
+            if (attrs.isDir()) return errJson("remote_is_dir", "远端路径是目录，请指定具体文件下载").toString();
+            if (attrs.getSize() > 512L * 1024 * 1024) return errJson("file_too_large", "文件超过单次 SFTP 512MB 上限").toString();
+            Path dst = Path.of(localPath).toAbsolutePath().normalize();
+            if (dst.getParent() != null) Files.createDirectories(dst.getParent());
+            try (java.io.OutputStream outStream = Files.newOutputStream(dst, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+                sftp.get(toSftpPath(remotePath), outStream);
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("downloaded", true);
+            out.addProperty("remotePath", remotePath);
+            out.addProperty("localPath", dst.toString());
+            out.addProperty("size", attrs.getSize());
+            return GSON.toJson(out);
+        } catch (Exception e) {
+            return errJson("sftp_download_failed", "SFTP 下载失败：" + safeError(e)).toString();
+        } finally {
+            if (sftp != null) try { sftp.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
     // -------------------------------------------------- 会话归属与跨会话联锁防护
 
     private static boolean canUseCard(Card c, @Nullable String callerSessionId) {

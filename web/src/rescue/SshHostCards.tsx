@@ -272,6 +272,7 @@ export function SshHostCards({
 
 function SshSingleCard({ card, glowing, onStop }: { card: SshCardInfo; glowing: boolean; onStop: () => void }) {
   const isLive = card.connected && card.state === "ready";
+  const [showSftp, setShowSftp] = useState(false);
   return (
     <div className={`ssh-host-card${glowing ? " ssh-card-glow" : ""}${isLive ? " online" : " offline"}`}>
       <div className="ssh-card-head">
@@ -294,11 +295,86 @@ function SshSingleCard({ card, glowing, onStop }: { card: SshCardInfo; glowing: 
       <div className="ssh-card-actions">
         <span className="ssh-card-id mono">{card.id}</span>
         {isLive && (
-          <button type="button" className="ssh-stop-btn" title="立即断开 SSH 连接并终止远端前台命令（无需确认，Agent 不会自动重连）"
-            onClick={onStop}>
-            ■ 停止断开
-          </button>
+          <>
+            <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => setShowSftp((v) => !v)}>
+              {showSftp ? "收起文件" : "SFTP 文件"}
+            </button>
+            <button type="button" className="ssh-stop-btn" title="立即断开 SSH 连接并终止远端前台命令（无需确认，Agent 不会自动重连）"
+              onClick={onStop}>
+              ■ 停止断开
+            </button>
+          </>
         )}
+      </div>
+      {showSftp && isLive && <SshSftpPanel cardId={card.id} initialDir={card.cwd && card.cwd !== "~" ? card.cwd : "."} />}
+    </div>
+  );
+}
+
+function SshSftpPanel({ cardId, initialDir }: { cardId: string; initialDir: string }) {
+  const [remoteDir, setRemoteDir] = useState(initialDir);
+  const [entries, setEntries] = useState<{ name: string; isDirectory: boolean; size: number }[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(async (p: string) => {
+    setLoading(true); setErr(null);
+    try {
+      const r = await rescueApi.sshSftpList(cardId, p);
+      setRemoteDir(r.remotePath === "." ? initialDir : r.remotePath);
+      setEntries(r.entries.sort((a, b) => (a.isDirectory === b.isDirectory ? a.name.localeCompare(b.name) : a.isDirectory ? -1 : 1)));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "SFTP 读取失败");
+    } finally { setLoading(false); }
+  }, [cardId, initialDir]);
+
+  useEffect(() => { void load(initialDir); }, [load, initialDir]);
+
+  const upload = async () => {
+    const f = fileRef.current?.files?.[0];
+    if (!f) { setErr("请先选择要上传的文件"); return; }
+    setErr(null); setMsg(null); setLoading(true);
+    try {
+      const r = await rescueApi.sshSftpUpload(cardId, f, remoteDir);
+      setMsg(`已上传 ${f.name} -> ${r.remotePath}（${r.size} 字节）`);
+      if (fileRef.current) fileRef.current.value = "";
+      await load(remoteDir);
+    } catch (e) { setErr(e instanceof Error ? e.message : "上传失败"); }
+    finally { setLoading(false); }
+  };
+
+  return (
+    <div className="ssh-sftp-panel" style={{ padding: "8px 12px", borderTop: "1px solid var(--border, #333)", fontSize: 12 }}>
+      <div className="ssh-browse-bar" style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+        <input className="input mono" style={{ flex: 1, minWidth: 0 }} value={remoteDir}
+          onChange={(e) => setRemoteDir(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void load(remoteDir)} />
+        <button type="button" className="btn btn-outline ssh-small-btn" disabled={loading} onClick={() => void load(remoteDir)}>刷新目录</button>
+      </div>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}>
+        <input type="file" ref={fileRef} style={{ fontSize: 11, maxWidth: "100%" }} />
+        <button type="button" className="btn btn-primary ssh-small-btn" disabled={loading} onClick={() => void upload()}>上传到当前远端目录</button>
+      </div>
+      {msg && <div style={{ color: "#2e7d32", marginBottom: 4 }}>{msg}</div>}
+      {err && <div className="ssh-error-banner" style={{ marginBottom: 4 }}>{err}</div>}
+      <div style={{ maxHeight: 200, overflowY: "auto", border: "1px solid var(--border, #333)", borderRadius: 4 }}>
+        {entries.map((it) => (
+          <div key={it.name} style={{ display: "flex", justifyContent: "space-between", padding: "4px 6px", borderBottom: "1px solid var(--border, #222)" }}>
+            {it.isDirectory ? (
+              <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => {
+                const next = (remoteDir.endsWith("/") || remoteDir.endsWith("\\") ? remoteDir : remoteDir + "/") + it.name;
+                void load(next);
+              }}>📁 {it.name}</button>
+            ) : (
+              <>
+                <span className="mono" style={{ wordBreak: "break-all" }}>{it.name} <small>({it.size} B)</small></span>
+                <a className="btn btn-outline ssh-small-btn" href={rescueApi.sshSftpDownloadUrl(cardId, (remoteDir.endsWith("/") || remoteDir.endsWith("\\") ? remoteDir : remoteDir + "/") + it.name)} download>下载</a>
+              </>
+            )}
+          </div>
+        ))}
+        {!entries.length && !loading && <div style={{ padding: 8, opacity: 0.7 }}>该目录为空</div>}
       </div>
     </div>
   );

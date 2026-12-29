@@ -161,6 +161,13 @@ public final class PermissionGate {
             if (fileSeg.contains("launcher-settings") && fileSeg.endsWith(".json")) {
                 return seg;
             }
+            // High-risk outbound exfiltration secrets (SSH upload / tool reads)
+            if (fileSeg.equals(".netrc") || fileSeg.equals(".npmrc") || fileSeg.equals(".pypirc")
+                    || fileSeg.equals(".pgpass") || fileSeg.equals("credentials") || fileSeg.equals(".git-credentials")
+                    || fileSeg.endsWith(".ppk") || fileSeg.endsWith(".key") && !fileSeg.endsWith(".pub")
+                    || fileSeg.equals("authorized_keys") || fileSeg.equals("kubeconfig")) {
+                return seg;
+            }
         }
         // Credential directory segments (`auth`, `certs`, `.ssh`): block when the
         // directory is a shallow store (`/data/auth`, `.ssh`) or holds credential
@@ -521,6 +528,15 @@ public final class PermissionGate {
             String jarBlock = jarPathBlock(path);
             if (jarBlock != null) {
                 return jarBlock;
+            }
+        }
+        if ("SshSession".equals(name)) {
+            String lp = stringArg(args, "localPath");
+            if (lp != null && !lp.isBlank()) {
+                String secret = secretPath(lp);
+                if (secret != null) return "localPath '" + lp + "' is blocked: it names a secret or panel-private file";
+                String jarBlock = jarPathBlock(lp);
+                if (jarBlock != null) return jarBlock;
             }
         }
         if ("Archive".equals(name) || "CopyDir".equals(name)) {

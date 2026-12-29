@@ -83,7 +83,7 @@ public final class JschSshBackend implements SshBackend {
         }
     }
 
-    private record JschConnection(Session session, ChannelShell channel, InputStream in, OutputStream out) implements Connection {
+    record JschConnection(Session session, ChannelShell channel, InputStream in, OutputStream out) implements Connection {
         @Override public InputStream input() { return in; }
         @Override public OutputStream output() { return out; }
         @Override public boolean isAlive() { return session.isConnected() && channel.isConnected(); }

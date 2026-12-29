@@ -49,6 +49,17 @@ public interface SshSessionBridge {
     /// 审批卡展示用的目标与当前命令摘要（不含凭据）；默认退回 sessionId。
     default String describeCard(String sessionId) { return sessionId; }
 
+    // SFTP 文件传输（复用已连接 SSH 卡片通道，不存凭据）
+    default String sftpList(String sessionId, String remotePath, @Nullable String callerSessionId) {
+        return "{\"error\":\"sftp_unsupported\",\"message\":\"当前桥接未实现 SFTP\"}";
+    }
+    default String sftpUpload(String sessionId, String localPath, String remotePath, @Nullable String callerSessionId) {
+        return "{\"error\":\"sftp_unsupported\",\"message\":\"当前桥接未实现 SFTP\"}";
+    }
+    default String sftpDownload(String sessionId, String remotePath, String localPath, @Nullable String callerSessionId) {
+        return "{\"error\":\"sftp_unsupported\",\"message\":\"当前桥接未实现 SFTP\"}";
+    }
+
     /// Sanitizes tool arguments JSON so password/passphrase are never persisted in
     /// session JSONL, SSE broadcasts, approval cards or audit logs. Used by AgentLoop.
     static JsonObject sanitizeArgs(JsonObject args) {
