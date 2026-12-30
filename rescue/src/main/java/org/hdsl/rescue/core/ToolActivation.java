@@ -50,6 +50,7 @@ public final class ToolActivation {
     /// tools NOT in this set stay inline by default (never silently hidden).
     private static final Set<String> DEFAULT_DEFERRED_NAMES = Set.of(
             "Archive", "CopyDir", "Patch", "JsonEdit", "NetInfo", "http_request",
+            "jvm_diag", "net_probe", "Download",
             "pkg", "root_file",
             "panel_instance_action", "panel_config_show", "panel_audit_log",
             "panel_accounts_list", "panel_models_list", "panel_transcode_status",

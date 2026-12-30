@@ -535,6 +535,17 @@ public final class PermissionGate {
                 return jarBlock;
             }
         }
+        if ("Download".equals(name)) {
+            String tp = stringArg(args, "target");
+            if (tp != null && !tp.isBlank()) {
+                String secret = secretPath(tp);
+                if (secret != null) {
+                    return "Download target '" + tp + "' is blocked: it names a secret or panel-private file";
+                }
+                String jarBlock = jarPathBlock(tp);
+                if (jarBlock != null) return jarBlock;
+            }
+        }
         if ("SshSession".equals(name)) {
             String lp = stringArg(args, "localPath");
             if (lp != null && !lp.isBlank()) {

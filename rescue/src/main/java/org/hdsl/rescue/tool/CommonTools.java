@@ -54,7 +54,10 @@ public final class CommonTools {
                 .register(new NetInfoTool())
                 .register(new PatchTool())
                 .register(new CopyDirTool())
-                .register(new CheckpointTool());
+                .register(new CheckpointTool())
+                .register(new JvmDiagTool())
+                .register(new NetProbeTool())
+                .register(new DownloadTool());
         if (RootAccess.rootToolsEnabled() || PackageManager.allowWithoutPanelRoot()) {
             registry.register(new PackageTool());
         }

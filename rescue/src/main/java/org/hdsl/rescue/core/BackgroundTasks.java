@@ -228,6 +228,102 @@ public final class BackgroundTasks {
         return task;
     }
 
+    /// Registers an in-JVM background worker (e.g. a managed download) in the
+    /// same task namespace as shell/agent tasks so TaskList, TaskOutput and
+    /// TaskStop all work on it. `stopHook` runs on TaskStop to close blocking IO
+    /// immediately. `detached=false` suppresses completion wake-up notifications
+    /// when a foreground call awaits it synchronously.
+    public Task startManagedWorker(String command, long timeoutSeconds, boolean detached,
+                                   Runnable body, Runnable stopHook) {
+        String id = nextId();
+        Task task = new Task(id, command, "worker", command, null, null, null, detached, stopHook);
+        tasks.put(id, task);
+        Thread runner = new Thread(() -> {
+            boolean finished = true;
+            try {
+                if (timeoutSeconds > 0) {
+                    final boolean[] doneFlag = {false};
+                    // Timeout handled by a simple watcher thread so the worker
+                    // itself can finish its cleanup/abort and write its summary.
+                    Thread workerThread = new Thread(() -> {
+                        try { body.run(); } finally { doneFlag[0] = true; }
+                    }, "rescue-worker-body-" + id);
+                    workerThread.setDaemon(true);
+                    workerThread.start();
+                    long deadline = System.nanoTime() + timeoutSeconds * 1_000_000_000L;
+                    while (!doneFlag[0] && System.nanoTime() < deadline) {
+                        if (task.cancelled) break;
+                        Thread.sleep(100);
+                    }
+                    if (!doneFlag[0] && !task.cancelled) {
+                        finished = false;
+                    }
+                    if (task.cancelled || !finished) {
+                        try { if (stopHook != null) stopHook.run(); } catch (RuntimeException ignored) { }
+                        workerThread.join(3000);
+                    }
+                    if (!task.cancelled && !finished) {
+                        task.status = "timeout";
+                        task.exitCode = 1;
+                        task.finishedAt = System.currentTimeMillis();
+                        java.util.function.Consumer<Task> cb = onFinished;
+                        if (cb != null && task.detached) {
+                            try { cb.accept(task); } catch (RuntimeException ignored) { }
+                        }
+                    }
+                } else {
+                    body.run();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException e) {
+                synchronized (task.output) {
+                    if (task.output.length() < 50_000) {
+                        task.output.append("\nworker exception: ").append(String.valueOf(e.getMessage()));
+                    }
+                }
+            } finally {
+                if (!task.cancelled && finished) {
+                    // body itself reports exitCode and status via finishManaged.
+                }
+            }
+        }, "rescue-worker-" + id);
+        runner.setDaemon(true);
+        runner.start();
+        return task;
+    }
+
+    public void finishManaged(String id, String status, String summaryLine) {
+        Task task = find(id);
+        if (task == null || task.cancelled || !"running".equals(task.status)) return;
+        if (summaryLine != null) {
+            synchronized (task.output) {
+                task.output.append(summaryLine).append('\n');
+            }
+        }
+        task.status = status;
+        task.exitCode = "done".equals(status) ? 0 : 1;
+        task.finishedAt = System.currentTimeMillis();
+        java.util.function.Consumer<Task> cb = onFinished;
+        if (cb != null && task.detached && !"stopped".equals(status)) {
+            try { cb.accept(task); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    public void appendProgress(String id, String line) {
+        Task task = find(id);
+        if (task == null) return;
+        synchronized (task.output) {
+            if (task.output.length() < 100_000) task.output.append(line).append('\n');
+        }
+        synchronized (task.tailOutput) {
+            task.tailOutput.append(line).append('\n');
+            if (task.tailOutput.length() > Task.TAIL_BUFFER_CHARS) {
+                task.tailOutput.delete(0, task.tailOutput.length() - Task.TAIL_BUFFER_CHARS);
+            }
+        }
+    }
+
     /// Registers a sub-agent run in the same task namespace as background
     /// shells. Foreground agents are listed and stoppable too, but only detached
     /// runs send an automatic completion notification to the parent.
