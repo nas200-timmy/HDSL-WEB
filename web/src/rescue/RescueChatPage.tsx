@@ -4,15 +4,13 @@
  * 外壳（标题栏、返回、侧栏导航）交给面板 Decorator 与 RescueManagePage，
  * 这里只负责会话列表、流式时间线、工具卡片与输入框上方固定的四态审批卡。
  */
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AddIcon, CloseIcon, LightbulbIcon, MenuIcon, SettingsIcon, WarningIcon } from "../components/icons";
 import { Dialog } from "../components/Dialog";
 import { withBase } from "../base";
 import { requestDeveloperPassword } from "../elevation";
 import { Markdown } from "../pages/chat/Markdown";
 import { ContextMeter } from "../pages/chat/ContextMeter";
-import type { ModelGroup } from "../pages/chat/ModelPicker";
-import type { ChatModelCapabilities } from "../types";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -208,31 +206,6 @@ export function RescueChatPanel({
     },
     [ensureStream, scrollBottom],
   );
-
-  const modelGroups = useMemo<ModelGroup[]>(() => {
-    const unknownCaps: ChatModelCapabilities = {
-      vision: false, files: false, reasoning: false, tools: true,
-      maxContext: 0, maxOutput: 0, source: "unknown",
-    };
-    return (bootstrap?.connections ?? []).map((c) => {
-      const billing = c.billingKind === "plan" ? "订阅"
-        : c.billingKind === "payg" ? "按量"
-          : c.source === "env" ? "环境变量" : "面板账户";
-      const modelIds = Array.from(new Set([
-        ...(c.models ?? []),
-        ...(c.defaultModel ? [c.defaultModel] : []),
-      ])).filter(Boolean);
-      return {
-        name: c.id,
-        label: `${c.displayName} · ${billing}`,
-        vendor: c.vendor || c.source,
-        models: modelIds.map((id) => ({
-          id,
-          capabilities: c.modelCapabilities?.[id] ?? unknownCaps,
-        })),
-      };
-    }).filter((group) => group.models.length > 0);
-  }, [bootstrap]);
 
   // 初始加载：总会话列表；若运行中且已有会话，自动打开最近一个。
   useEffect(() => {
@@ -693,7 +666,6 @@ export function RescueChatPanel({
             open={subModelOpen}
             session={current}
             connections={bootstrap?.connections ?? []}
-            groups={modelGroups}
             onClose={() => setSubModelOpen(false)}
             onUpdated={(updated) => setCurrent(updated)}
             onError={(msg) => setError(msg)}

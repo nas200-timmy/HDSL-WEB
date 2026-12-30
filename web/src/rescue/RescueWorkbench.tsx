@@ -2532,22 +2532,17 @@ export function RescueWorkbench() {
             {planMode ? "Plan 模式" : "Plan"}
           </button>
           <button
-            className={`rw-tag${(current?.subagentModel || (current?.subagentModelPool && current.subagentModelPool.length > 0)) ? " plan" : ""}`}
-          title={current?.subagentModelMode === "enforced" && current?.subagentModel
-            ? "子 Agent 强制限定：" + current.subagentModel
-            : current?.subagentModelMode === "preferred" && current?.subagentModelPool && current.subagentModelPool.length > 1
-              ? `常用子 Agent 模型池（${current.subagentModelPool.length} 个候选）`
-              : current?.subagentModel
-                ? "子 Agent 常用模型：" + current.subagentModel
-                : "子 Agent 模型策略（跟随 / 常用 / 强制）"}
+            className={`rw-tag${current?.subagentModel ? " plan" : ""}`}
+            title="子 Agent 模型策略"
             disabled={!current}
             onClick={() => setSubModelDialogOpen(true)}
           >
-            {current?.subagentModelMode === "preferred" && current?.subagentModelPool && current.subagentModelPool.length > 1
-              ? `子模型·${current.subagentModelPool.length}选`
-              : current?.subagentModel
-                ? `子模型·${current.subagentModel}`
-                : "子模型"}
+            {(() => {
+              const n = current?.subagentModelPool?.length ?? 0;
+              return current?.subagentModelMode === "preferred" && n > 1
+                ? `子模型·${n}选`
+                : `子模型${current?.subagentModel ? `·${current.subagentModel}` : ""}`;
+            })()}
           </button>
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />
@@ -3379,7 +3374,6 @@ export function RescueWorkbench() {
             open={subModelDialogOpen}
             session={current}
             connections={bootstrap?.connections ?? []}
-            groups={modelGroups}
             onClose={() => setSubModelDialogOpen(false)}
             onUpdated={(updated) => setCurrent(updated)}
             onError={(msg) => setError(msg)}

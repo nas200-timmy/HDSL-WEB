@@ -1,276 +1,276 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Dialog } from "../components/Dialog";
-import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
-import { rescueApi, type RescueConnection, type RescueSession } from "./rescueApi";
+import { KeyboardArrowDownIcon, SearchIcon, StorageIcon } from "../components/icons";
+import { ModelCaps } from "../pages/chat/ModelCaps";
+import type { ChatModelCapabilities } from "../types";
+import type { RescueConnection, RescueSession } from "./rescueApi";
+import { rescueApi } from "./rescueApi";
 
 type PolicyMode = "inherit" | "preferred" | "enforced";
-
 type PoolEntry = { connectionId?: string; model: string };
+type Props = {
+  open: boolean;
+  session: RescueSession | null;
+  connections: RescueConnection[];
+  onClose: () => void;
+  onUpdated: (session: RescueSession) => void;
+  onError: (message: string) => void;
+};
 
-function poolKey(e: PoolEntry): string {
-  return (e.connectionId ?? "") + "\0" + e.model;
+const SEP = "\u0000";
+const UNKNOWN_CAPS: ChatModelCapabilities = {
+  vision: false, files: false, reasoning: false, tools: true,
+  maxContext: 0, maxOutput: 0, source: "unknown",
+} as ChatModelCapabilities;
+
+function entryKey(e: PoolEntry): string {
+  return `${e.connectionId ?? ""}${SEP}${e.model}`;
 }
 
 function resolveMode(session: RescueSession | null): PolicyMode {
-  if (!session) return "inherit";
-  const m = session.subagentModelMode;
-  if (m === "enforced") return "enforced";
-  if (m === "preferred") return "preferred";
-  return "inherit";
+  if (!session || !session.subagentModel) return "inherit";
+  return session.subagentModelMode === "preferred" ? "preferred" : "enforced";
 }
 
-function resolvePool(session: RescueSession | null): PoolEntry[] {
+function initialPool(session: RescueSession | null): PoolEntry[] {
   if (!session) return [];
   if (session.subagentModelPool && session.subagentModelPool.length > 0) {
-    return session.subagentModelPool;
+    return session.subagentModelPool.map((e) => ({ connectionId: e.connectionId, model: e.model }));
   }
-  // Fallback: if there is a single subagentModel, seed the pool with it.
   if (session.subagentModel) {
     return [{ connectionId: session.subagentModelConnectionId, model: session.subagentModel }];
   }
   return [];
 }
 
-/// 会话级「子 Agent 模型策略」弹窗（懒加载 chunk，不进首屏同步 bundle）：
-/// - inherit：跟随主会话模型；
-/// - preferred：常用子 Agent 模型多选候选池（第一个为默认）；
-/// - enforced：强制锁定（单选），传其它模型会被拒绝。
+/// 会话级「子 Agent 模型策略」弹窗（懒加载 chunk，不进首屏同步 bundle）。
+/// 直接在对话框里内联展开模型复选树：常用模式每行 checkbox 多选即时生效，
+/// 强制模式每行 radio 单选即时生效，不再有二次弹窗或额外保存按钮。
 export function SubagentModelPolicyDialog({
   open,
   session,
   connections,
-  groups,
   onClose,
   onUpdated,
   onError,
-}: {
-  open: boolean;
-  session: RescueSession | null;
-  connections: RescueConnection[];
-  groups: ModelGroup[];
-  onClose: () => void;
-  onUpdated: (session: RescueSession) => void;
-  onError: (message: string) => void;
-}) {
+}: Props) {
   const serverMode = resolveMode(session);
-  const serverPool = resolvePool(session);
-  const serverEnforced: PoolEntry | null =
-    serverMode === "enforced" && session?.subagentModel
-      ? { connectionId: session.subagentModelConnectionId, model: session.subagentModel }
-      : null;
+  const serverPool = initialPool(session);
 
   const [pendingMode, setPendingMode] = useState<PolicyMode | null>(null);
-  const [localPool, setLocalPool] = useState<PoolEntry[] | null>(null);
+  const [draftPool, setDraftPool] = useState<PoolEntry[] | null>(null);
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(connections.slice(0, 1).map((c) => c.id)));
   const [saving, setSaving] = useState(false);
 
   const mode = pendingMode ?? serverMode;
-  const pool = localPool ?? serverPool;
+  const pool = draftPool ?? (mode === "enforced" && serverMode === "preferred"
+    ? serverPool.slice(0, 1) : serverPool);
 
-  const connName = (cid?: string) => {
-    if (!cid) return "";
-    const c = connections.find((x) => x.id === cid);
-    return c?.displayName ?? cid;
-  };
+  const groups = useMemo(() => {
+    return connections.map((c) => {
+      const ids = Array.from(new Set([
+        ...(c.models ?? []),
+        ...(c.defaultModel ? [c.defaultModel] : []),
+      ])).filter(Boolean);
+      return {
+        name: c.id,
+        label: c.displayName,
+        models: ids.map((id) => ({ id, capabilities: c.modelCapabilities?.[id] ?? UNKNOWN_CAPS })),
+      };
+    }).filter((g) => g.models.length > 0);
+  }, [connections]);
 
-  const save = async (nextMode: PolicyMode, models: PoolEntry[]) => {
+  const isChecked = (cid: string, model: string) =>
+    pool.some((p) => entryKey(p) === entryKey({ connectionId: cid || undefined, model }));
+
+  const persist = async (nextMode: PolicyMode, nextPool: PoolEntry[]) => {
     if (!session || saving) return;
-    const prevMode = pendingMode;
-    const prevPool = localPool;
-    // inherit → 后端用 "preferred" + 空 models 表示
     const apiMode = nextMode === "inherit" ? "preferred" : nextMode;
     setPendingMode(nextMode);
-    if (nextMode === "preferred") setLocalPool(models);
+    setDraftPool(nextPool);
     setSaving(true);
     try {
-      const updated = await rescueApi.setSubagentModelPolicy(session.id, apiMode, models);
+      const updated = await rescueApi.setSubagentModelPolicy(session.id, apiMode, nextPool);
       onUpdated(updated);
       setPendingMode(null);
-      setLocalPool(null);
+      setDraftPool(null);
     } catch (err) {
-      setPendingMode(prevMode);
-      setLocalPool(prevPool);
+      setPendingMode(null);
+      setDraftPool(null);
       onError(err instanceof Error ? err.message : "保存子 Agent 模型设置失败");
     } finally {
       setSaving(false);
     }
   };
 
-  const toggleModel = (account: string, model: string) => {
-    const entry: PoolEntry = { connectionId: account || undefined, model };
-    const key = poolKey(entry);
-    const exists = pool.some((p) => poolKey(p) === key);
-    if (exists) {
-      setLocalPool(pool.filter((p) => poolKey(p) !== key));
-    } else {
-      setLocalPool([...pool, entry]);
+  const toggle = (cid: string, model: string) => {
+    if (mode === "inherit") return;
+    if (mode === "enforced") {
+      void persist("enforced", [{ connectionId: cid || undefined, model }]);
+      return;
     }
+    const key = entryKey({ connectionId: cid || undefined, model });
+    const exists = pool.some((p) => entryKey(p) === key);
+    const next = exists
+      ? pool.filter((p) => entryKey(p) !== key)
+      : [...pool, { connectionId: cid || undefined, model }];
+    void persist("preferred", next);
   };
 
-  const removeModel = (idx: number) => {
-    setLocalPool(pool.filter((_, i) => i !== idx));
+  const removeEntry = (idx: number) => {
+    if (mode === "preferred") void persist("preferred", pool.filter((_, i) => i !== idx));
   };
 
-  const promoteModel = (idx: number) => {
-    if (idx <= 0) return;
+  const makeDefault = (idx: number) => {
+    if (mode !== "preferred" || idx <= 0) return;
     const next = [...pool];
-    const [item] = next.splice(idx, 1);
-    next.unshift(item);
-    setLocalPool(next);
+    const [it] = next.splice(idx, 1);
+    next.unshift(it);
+    void persist("preferred", next);
   };
 
-  const handleModeChange = (value: PolicyMode) => {
-    if (value === "inherit") {
-      // 立即保存：发空 models 数组恢复跟随
-      void save("inherit", []);
-    } else {
-      // preferred / enforced：先切 UI，不立即保存
-      setPendingMode(value);
-    }
+  const q = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    return groups
+      .map((g) => {
+        const hit = !q || g.label.toLowerCase().includes(q);
+        return { g, models: hit ? g.models : g.models.filter((m) => m.id.toLowerCase().includes(q)) };
+      })
+      .filter((x) => x.models.length > 0);
+  }, [groups, q]);
+
+  const toggleGroup = (name: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
   };
 
-  const mainAccount = connections.find((c) => c.id === session?.connectionId)?.displayName;
-  const dirty = localPool !== null;
+  const labelFor = (cid?: string) => connections.find((c) => c.id === cid)?.displayName ?? "";
 
   return (
-    <Dialog open={open} title="子 Agent 模型策略" onClose={() => { setPendingMode(null); setLocalPool(null); onClose(); }} wide>
-      <div style={{ display: "flex", flexDirection: "column", gap: 12, fontSize: 13 }}>
-        {/* 顶部三个单选 radio */}
+    <Dialog open={open} title="子 Agent 模型策略" onClose={() => { setPendingMode(null); setDraftPool(null); onClose(); }} wide>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 14 }}>
           {([
             ["inherit", "跟随主会话模型"],
             ["preferred", "常用子 Agent 模型（多选候选池）"],
             ["enforced", "强制限定（单选）"],
           ] as Array<[PolicyMode, string]>).map(([value, label]) => (
-            <label key={value} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <label key={value} style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
               <input
                 type="radio"
                 name="subagent-model-mode"
                 checked={mode === value}
                 disabled={!session || saving}
-                onChange={() => handleModeChange(value)}
+                onChange={() => {
+                  if (value === "inherit") void persist("inherit", []);
+                  else setPendingMode(value);
+                }}
               />
               {label}
             </label>
           ))}
         </div>
 
-        {/* preferred：多选候选池 UI */}
-        {mode === "preferred" && (
-          <>
-            <ModelPicker
-              groups={groups}
-              account={null}
-              model={null}
-              disabled={!session || saving}
-              onPick={(account, m) => toggleModel(account, m)}
-              onManage={() => {}}
-              onAdd={() => {}}
-            />
-            <div style={{ marginTop: 4 }}>
-              <div style={{ fontWeight: 500, marginBottom: 6 }}>
-                已选常用模型（按勾选顺序，第一个为默认）：
-                {pool.length > 0 ? ` ${pool.length} 个` : " 无"}
-              </div>
-              {pool.length === 0 && (
-                <div style={{ color: "var(--monet-on-surface-variant, #888)", fontSize: 12 }}>
-                  点击上方模型树添加候选模型，或切换回「跟随主会话模型」。
-                </div>
-              )}
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {pool.map((entry, idx) => (
-                  <span
-                    key={poolKey(entry) + "#" + idx}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "3px 8px",
-                      borderRadius: 4,
-                      background: idx === 0
-                        ? "var(--monet-primary-container, #d8e0ff)"
-                        : "var(--monet-surface-variant, #e8e8e8)",
-                      fontSize: 12,
-                    }}
-                  >
-                    {idx === 0 && <span style={{ fontSize: 10, opacity: 0.7 }}>★</span>}
-                    <span>{entry.model}</span>
-                    {entry.connectionId && (
-                      <span style={{ opacity: 0.6, fontSize: 11 }}>({connName(entry.connectionId)})</span>
-                    )}
-                    {idx !== 0 && (
-                      <button
-                        type="button"
-                        title="设为首选（排第一）"
-                        disabled={saving}
-                        onClick={() => promoteModel(idx)}
-                        style={{ background: "none", border: "none", cursor: "pointer", padding: "0 2px", fontSize: 12 }}
-                      >
-                        ↑
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      title="移除"
-                      disabled={saving}
-                      onClick={() => removeModel(idx)}
-                      style={{ background: "none", border: "none", cursor: "pointer", padding: "0 2px", fontSize: 13, opacity: 0.7 }}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center" }}>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void save("preferred", pool)}
-                  style={{
-                    padding: "4px 14px",
-                    borderRadius: 4,
-                    background: "var(--monet-primary, #4a64cf)",
-                    color: "#fff",
-                    border: "none",
-                    cursor: saving ? "wait" : "pointer",
-                    fontSize: 12,
-                  }}
-                >
-                  {saving ? "保存中…" : "保存常用候选池"}
-                </button>
-                {dirty && (
-                  <span style={{ fontSize: 11, color: "var(--monet-on-surface-variant, #888)" }}>
-                    （有未保存的改动）
-                  </span>
-                )}
-              </div>
+        {mode !== "inherit" && (
+          <div style={{ border: "1px solid var(--monet-outline-variant)", borderRadius: 4, overflow: "hidden" }}>
+            <div className="chat-model-popup-head">
+              <SearchIcon size={14} />
+              <input
+                value={query}
+                placeholder={mode === "preferred" ? "搜索并勾选多个常用模型（勾上即生效）" : "搜索模型（单选锁定）"}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {mode === "preferred" && <span style={{ fontSize: 11, flex: "none" }}>已选 {pool.length} 个</span>}
             </div>
-          </>
-        )}
 
-        {/* enforced：单选 */}
-        {mode === "enforced" && (
-          <div>
-            <div style={{ marginBottom: 6, fontSize: 12, color: "var(--monet-on-surface-variant, #666)" }}>
-              {serverEnforced?.model
-                ? <>当前强制模型：<strong>{serverEnforced.model}</strong>{serverEnforced.connectionId ? ` (${connName(serverEnforced.connectionId)})` : ""}</>
-                : "尚未选择强制模型，请从下方选择："}
+            <div className="chat-model-popup-list" style={{ maxHeight: 320, overflowY: "auto" }}>
+              {filtered.length === 0 && (
+                <div style={{ padding: 10, fontSize: 12, color: "var(--monet-on-surface-variant)" }}>没有匹配的模型</div>
+              )}
+              {filtered.map(({ g, models }) => {
+                const openGroup = q ? true : expanded.has(g.name);
+                const checkedInGroup = models.filter((m) => isChecked(g.name, m.id)).length;
+                return (
+                  <div key={g.name} className="chat-model-popup-tree" style={{ marginBottom: 4 }}>
+                    <div className="chat-model-tree-row chat-model-tree-source">
+                      <button type="button" className="chat-model-tree-toggle" onClick={() => toggleGroup(g.name)}>
+                        <KeyboardArrowDownIcon
+                          size={14}
+                          className={`chat-model-popup-chevron${openGroup ? "" : " collapsed"}`}
+                        />
+                        <StorageIcon size={14} />
+                        <span className="chat-model-tree-label">{g.label}</span>
+                        {checkedInGroup > 0 && <span style={{ fontSize: 10, color: "var(--monet-primary)" }}>已勾 {checkedInGroup}</span>}
+                        <span className="chat-model-popup-count">{models.length}</span>
+                      </button>
+                    </div>
+                    {openGroup && models.map((m) => {
+                      const checked = isChecked(g.name, m.id);
+                      return (
+                        <label
+                          key={`${g.name}${SEP}${m.id}`}
+                          className={`chat-model-popup-item${checked ? " selected" : ""}`}
+                          style={{ cursor: "pointer", paddingLeft: 24 }}
+                          title={`${g.label} / ${m.id}`}
+                        >
+                          <input
+                            type={mode === "preferred" ? "checkbox" : "radio"}
+                            name={mode === "preferred" ? undefined : "subagent-enforced-model"}
+                            checked={checked}
+                            disabled={saving}
+                            onChange={() => toggle(g.name, m.id)}
+                          />
+                          <span className="chat-model-popup-id">{m.id}</span>
+                          <span className="chat-model-popup-caps"><ModelCaps caps={m.capabilities} /></span>
+                          {mode === "preferred" && pool.length > 0 && entryKey(pool[0]) === entryKey({ connectionId: g.name, model: m.id }) && (
+                            <span style={{ fontSize: 10, color: "var(--monet-primary)", flex: "none" }}>★默认</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
-            <ModelPicker
-              groups={groups}
-              account={serverEnforced?.connectionId ?? null}
-              model={serverEnforced?.model || null}
-              disabled={!session || saving}
-              onPick={(account, m) => void save("enforced", [{ connectionId: account || undefined, model: m }])}
-              onManage={() => {}}
-              onAdd={() => {}}
-            />
           </div>
         )}
 
-        <div style={{ fontSize: 12, color: "var(--monet-on-surface-variant, #666)", lineHeight: 1.6 }}>
-          常用候选池 = 子 Agent 不传 model 时默认用第一个（★），主 Agent 也可按任务需要显式选择候选池内其它模型或池外模型；
-          强制 = 锁定，传其它模型会被拒绝。
-          {mainAccount ? ` 主会话账户：${mainAccount}` : ""}
+        {mode === "preferred" && pool.length > 0 && (
+          <div style={{ fontSize: 12 }}>
+            <span style={{ color: "var(--monet-on-surface-variant)" }}>已选顺序（点名称设为默认）：</span>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 4 }}>
+              {pool.map((entry, i) => (
+                <span
+                  key={`${entryKey(entry)}#${i}`}
+                  style={{
+                    display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 7px",
+                    borderRadius: 4, background: i === 0 ? "var(--monet-primary-container)" : "var(--monet-surface-variant)",
+                    fontSize: 11,
+                  }}
+                >
+                  <button type="button" style={{ background: "none", border: "none", cursor: i > 0 ? "pointer" : "default", padding: 0, font: "inherit" }}
+                    title={i === 0 ? "当前默认模型" : "设为默认"} onClick={() => makeDefault(i)}>
+                    {i === 0 ? "★ " : ""}{entry.model}{labelFor(entry.connectionId) ? ` (${labelFor(entry.connectionId)})` : ""}
+                  </button>
+                  <button type="button" style={{ background: "none", border: "none", cursor: "pointer", padding: "0 2px", font: "inherit", opacity: 0.65 }}
+                    title="移除" disabled={saving} onClick={() => removeEntry(i)}>×</button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div style={{ fontSize: 11.5, color: "var(--monet-on-surface-variant)" }}>
+          {mode === "preferred"
+            ? "多选池：勾上立即生效。子 Agent 不传 model 默认用 ★ 首选，主 Agent 也可从池中或其它模型显式改派。"
+            : mode === "enforced"
+              ? "强制限定：单选，选上立即生效；本会话所有子 Agent 只能用该模型，传其它模型会被拒绝。"
+              : "跟随主会话：子 Agent 默认与主会话当前模型一致。"}
         </div>
       </div>
     </Dialog>
