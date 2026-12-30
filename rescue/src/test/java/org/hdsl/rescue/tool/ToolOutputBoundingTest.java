@@ -104,4 +104,23 @@ class ToolOutputBoundingTest {
             }
         }
     }
+
+    @Test
+    void slicedUtf8BytesInCommandOutputDoNotFailTheCall() throws Exception {
+        // `cut -c1-42` cuts 3 bytes into 40 'a's + the middle of a Chinese char.
+        // Previously Files.readString(REPORT) threw MalformedInputException
+        // ("Input length = 3") and discarded the entire tool result.
+        JsonObject o = run("printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa中文中文中文\\n' | cut -c1-42");
+        assertEquals(0, o.get("exitCode").getAsInt());
+        assertFalse(o.get("truncated").getAsBoolean());
+        assertTrue(o.get("output").getAsString().contains("\uFFFD"), "sliced char replaced by U+FFFD");
+        assertTrue(o.get("output").getAsString().startsWith("aaaaaaaa"));
+    }
+
+    @Test
+    void readOutputLogDecodesLenientlyWithoutThrowing() throws Exception {
+        Path log = workspace.resolve("output.log");
+        Files.write(log, new byte[] {'a', 'b', (byte) 0xE4, (byte) 0xB8});
+        assertTrue(ToolSupport.readOutputLog(log).startsWith("ab"));
+    }
 }

@@ -238,7 +238,7 @@ final class ToolSupport {
         String preview;
         try {
             if (byteSize <= maxChars) {
-                return new BoundedResult(Files.readString(logFile, java.nio.charset.StandardCharsets.UTF_8), null);
+                return new BoundedResult(readOutputLog(logFile), null);
             }
             preview = boundHeadTailBytes(logFile, maxChars);
         } catch (Exception e) {
@@ -260,6 +260,16 @@ final class ToolSupport {
 
     private static String textFallbackNote(Path p) {
         return "(output saved to " + p + " but preview decoding failed)";
+    }
+
+    /// Decodes subprocess/task output logs leniently (U+FFFD on undecodable bytes).
+    /// `Files.readString` uses REPORT semantics and throws MalformedInputException
+    /// when `cut`/`head -c` slices a UTF-8 character in half. Log/output preview
+    /// paths must never fail on a sliced byte, while file-editing tools keep strict
+    /// decoding so non-UTF-8 bytes are never rewritten as U+FFFD.
+    static String readOutputLog(Path logFile) throws IOException {
+        byte[] bytes = Files.readAllBytes(logFile);
+        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private static String boundHeadTailBytes(Path file, int maxChars) throws IOException {

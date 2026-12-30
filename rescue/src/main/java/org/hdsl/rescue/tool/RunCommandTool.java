@@ -316,7 +316,7 @@ public final class RunCommandTool implements Tool {
         if (scratchFile != null && Files.exists(scratchFile)) {
             long rawSize = Files.size(scratchFile);
             if (rawSize <= MAX_OUTPUT && !overflow[0]) {
-                outputPreview = Files.readString(scratchFile, StandardCharsets.UTF_8);
+                outputPreview = decodeCommandOutput(scratchFile);
                 truncated = false;
             } else {
                 truncated = true;
@@ -374,7 +374,7 @@ public final class RunCommandTool implements Tool {
     private static String readHeadTailFromFile(Path file, int maxChars) throws IOException {
         long size = Files.size(file);
         if (size <= maxChars) {
-            return Files.readString(file, StandardCharsets.UTF_8);
+            return decodeCommandOutput(file);
         }
         int half = maxChars / 2;
         byte[] headBytes = new byte[half];
@@ -403,6 +403,14 @@ public final class RunCommandTool implements Tool {
         return new String(headBytes, StandardCharsets.UTF_8)
                 + "\n\n… (oversized file: middle omitted from read-back) …\n\n"
                 + new String(tailBytes, StandardCharsets.UTF_8);
+    }
+
+    /// Lenient UTF-8 decode for subprocess output (U+FFFD on sliced multibyte
+    /// characters from `cut`/`head -c` or non-UTF-8 bytes). Unlike
+    /// `Files.readString`, this never throws MalformedInputException and never
+    /// discards the command's exit code and output.
+    private static String decodeCommandOutput(Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
     private static List<String> buildArgv(Runtime runtime, String command, boolean scriptFileMode)

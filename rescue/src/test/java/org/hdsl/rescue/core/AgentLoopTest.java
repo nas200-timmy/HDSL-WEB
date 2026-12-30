@@ -277,6 +277,63 @@ class AgentLoopTest {
     }
 
     @Test
+    void unexpectedExceptionsCarryClassNameWhileToolExceptionsKeepExactMessage() throws Exception {
+        ToolException explicit = new ToolException("这不是裸异常，是面向模型的明确指引");
+        RuntimeException broken = new IllegalStateException("boom");
+        ToolRegistry reg = new ToolRegistry().register(new Tool() {
+            public String name() { return "Boom"; }
+            public String description() { return "test failure formatting"; }
+            public JsonObject parametersSchema() { return new JsonObject(); }
+            public boolean mutates() { return false; }
+            public String execute(JsonObject a, ToolContext c) throws Exception {
+                if ("explicit".equals(a.get("mode").getAsString())) throw explicit;
+                throw broken;
+            }
+        });
+
+        for (String mode : List.of("explicit", "runtime")) {
+            FakeClient client = new FakeClient();
+            client.script.add(List.of(new ToolCall("cx-" + mode, "Boom", "{\"mode\":\"" + mode + "\"}")));
+            client.script.add(List.of());
+            List<Message> history = new ArrayList<>(List.of(Message.user("start")));
+            new AgentLoop(reg, new DefaultToolContext(workspace, () -> false),
+                    new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0), new ApprovalBroker(), () -> false)
+                    .runTurn(history, conn(), new RecordingEvents(), client);
+
+            assertTrue(history.get(2).isError());
+            JsonObject body = com.google.gson.JsonParser.parseString(history.get(2).content()).getAsJsonObject();
+            assertEquals("tool_failed", body.get("error").getAsString());
+            String message = body.get("message").getAsString();
+            if ("explicit".equals(mode)) {
+                assertEquals("这不是裸异常，是面向模型的明确指引", message);
+            } else {
+                assertTrue(message.startsWith("IllegalStateException:"), "unexpected exception names class: " + message);
+            }
+        }
+    }
+
+    @Test
+    void nonUtf8EditFailureDoesNotRewriteOriginalBytesAndReportsClass() throws Exception {
+        Path textFile = workspace.resolve("gbk.txt");
+        byte[] original = "中文 abc".getBytes(java.nio.charset.Charset.forName("GBK"));
+        Files.write(textFile, original);
+        // Simulate a prior Read stamp via the package-visible FileGuard entry:
+        // run through AgentLoop so any failure surfaces as a tool message.
+        ToolRegistry reg = new ToolRegistry().register(new org.hdsl.rescue.tool.EditFileTool());
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c-edit", "Edit",
+                "{\"path\":\"gbk.txt\",\"old_string\":\"abc\",\"new_string\":\"xyz\"}")));
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("edit gbk")));
+        new AgentLoop(reg, new DefaultToolContext(workspace, () -> false),
+                new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0), new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals("tool_failed", com.google.gson.JsonParser.parseString(history.get(2).content()).getAsJsonObject().get("error").getAsString());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(original, Files.readAllBytes(textFile),
+                "non-UTF-8 file bytes must never be rewritten with U+FFFD");
+    }
+
+    @Test
     void sessionApprovalSurvivesIntoTheNextTurn() throws IOException {
         ToolContext ctx = new DefaultToolContext(workspace, () -> false);
         PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);

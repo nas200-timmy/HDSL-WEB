@@ -557,8 +557,7 @@ public final class RuntimeTools {
             if (task.outputFile != null && java.nio.file.Files.isRegularFile(task.outputFile)
                     && !"running".equals(task.status)) {
                 try {
-                    outputText = java.nio.file.Files.readString(task.outputFile,
-                            java.nio.charset.StandardCharsets.UTF_8);
+                    outputText = ToolSupport.readOutputLog(task.outputFile);
                     complete = true;
                 } catch (java.io.IOException e) {
                     outputText = rt.tasks().output(id) + "\n…\n" + rt.tasks().tailOutput(id, 64_000);

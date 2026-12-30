@@ -4117,8 +4117,7 @@ public final class RescueService {
     }
 
     private void onTaskFinished(RescueSession session, org.hdsl.rescue.core.BackgroundTasks.Task task) {
-        String output = session.runtime.tasks().output(task.id);
-        if (output.length() > 16_000) output = output.substring(0, 16_000) + "\n…(truncated)";
+        String output = boundNotificationOutput(session.runtime.tasks().output(task.id), task.id);
         boolean agent = "agent".equals(task.kind);
         String notificationType = "done".equals(task.status) ? "task.completed" : "task.failed";
         String text;
@@ -4154,6 +4153,23 @@ public final class RescueService {
             return;
         }
         submitTurn(session, text, null, null);
+    }
+
+    private static String boundNotificationOutput(String output, String taskId) {
+        if (output == null || output.length() <= 12_000) return output == null ? "" : output;
+        // Keep both the head (context of what ran) and the tail (the final error
+        // summary that usually explains a failure) instead of slicing off the
+        // entire tail at 16,000 chars. Full log remains on disk via outputFile.
+        int head = 2_000;
+        int tailBudget = 8_000;
+        int tailStart = output.length() - tailBudget;
+        int nl = output.indexOf('\n', tailStart);
+        if (nl >= 0 && nl + 1 < output.length()) tailStart = nl + 1;
+        return output.substring(0, head)
+                + "\n\n… (middle omitted in notification: " + (tailStart - head) + " of "
+                + output.length() + " chars — use TaskOutput(task_id=\"" + taskId
+                + "\") or Read outputFile for the full log) …\n\n"
+                + output.substring(tailStart);
     }
 
     private static String xmlAttr(String value) {

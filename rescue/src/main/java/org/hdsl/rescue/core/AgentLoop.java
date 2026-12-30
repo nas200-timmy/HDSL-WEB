@@ -772,11 +772,9 @@ public final class AgentLoop {
             } catch (CancellationException e) {
                 throw new InterruptedException("cancelled");
             } catch (ExecutionException e) {
-                String message = e.getCause() == null ? "tool failed"
-                        : e.getCause().getMessage() == null ? String.valueOf(e.getCause())
-                                : e.getCause().getMessage();
-                return Message.toolResult(call.id(), call.name(),
-                        "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}", true);
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                String body = failureBody(cause);
+                return Message.toolResult(call.id(), call.name(), body, true);
             }
         }
     }
@@ -792,8 +790,7 @@ public final class AgentLoop {
             return Message.toolResult(call.id(), call.name(),
                     "{\"error\":\"cancelled\",\"message\":\"interrupted\"}", true);
         } catch (RuntimeException e) {
-            String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
-            String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
+            String body = failureBody(e);
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
         }
@@ -1147,8 +1144,7 @@ public final class AgentLoop {
                 throw new InterruptedException("cancelled");
             }
             guards.observe(call.name(), args, false);
-            String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
-            String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
+            String body = failureBody(e);
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
         } finally {
@@ -1503,6 +1499,25 @@ public final class AgentLoop {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /// Builds the `tool_failed` body. ToolException messages are authored for
+    /// the model and stay byte-for-byte unchanged. Unexpected exceptions get
+    /// their class name prepended (e.g. `MalformedInputException: ...`) so a bare
+    /// JDK message like "Input length = 3" cannot mislead the model into thinking
+    /// its command failed rather than a harness decoding step.
+    private static String failureBody(Throwable e) {
+        String message;
+        if (e instanceof ToolException) {
+            message = e.getMessage() == null ? e.toString() : e.getMessage();
+        } else {
+            String raw = e.getMessage();
+            String prefix = e.getClass().getSimpleName();
+            if (prefix.isEmpty()) prefix = e.getClass().getName();
+            message = (raw == null || raw.isBlank() || raw.equals(prefix))
+                    ? e.toString() : prefix + ": " + raw;
+        }
+        return "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
     }
 
     private static String jsonEscape(String value) {
