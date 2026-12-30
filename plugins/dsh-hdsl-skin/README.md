@@ -61,19 +61,20 @@ dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.16.tgz
 | `0.1.7-rc.2` | ✅ 依赖 + bundles | ✅ RUNNING | ✅ | ✅ 200 / 20 KB | token 与 `logoRow`/`brandMark`/`sidebarCol` 均在 |
 | `0.2.1-rc.5` | ✅ | ✅ RUNNING | ✅ | ✅ 200 / 20 KB | 同 0.2 线 |
 | `0.2.3-alpha.4` | ✅ | ✅ RUNNING | ✅ | ✅ 200 / 20 KB | 同 0.2 线 |
+| `0.4.0-rc.2` | ✅ | ✅ RUNNING | ✅ | ✅ 组合 bundle 200 | 浏览器实测 `overrideTokens`、顶栏与主色生效 |
 
 - 卸载（`dsh plugin remove`）会把依赖与 `dsh.profile.bundles` 一起摘干净，重装/重启无残留。
 - **0.1.x 是实验性支持**：0.1.7-rc.2 实测能装、能启动、boot 图与 bundle 都正常，`ctx.theme`
   的 `overrideTokens`、皮肤用到的 `--dsw-*` token、以及 `logoRow`/`brandIdentity`/
   `brandMark`、`sidebarCol`/`centerCol` 这些类名在 0.1.7 里都存在。`engines.dsh` 从
-  0.1.16 起放宽到 `>=0.1.7-rc.2 <0.3.0-0`，但 0.1 线没有在浏览器里逐像素验证，按实验性
-  对待；0.2.x 仍是正式支持。
-- `0.3.x` 未验证。
+  0.1.20 起放宽到 `>=0.1.7-rc.2 <0.5.0-0`；0.2.x / 0.3.x / 0.4.x 正式支持（0.4.0-rc.2
+  已在真实浏览器里核过顶栏、主色与组合 bundle）。直连实例端口绕过面板打开时，皮肤请求的
+  面板侧 `/api/wallpapers` 会 404 并退回内置渐变背景，走面板 `/i/<id>/` 入口则无此问题。
 
 ## 边界
 
-- **只认 0.2.x 的网页半边**：`dsh.client` + `ctx.theme` 是 0.2 线的接口，`engines.dsh`
-  钉在 `>=0.2.0-rc.2 <0.3.0-0`。
+- **网页半边接口**：`dsh.client` + `ctx.theme` 在 0.2–0.4 线一致，`engines.dsh`
+  钉在 `>=0.1.7-rc.2 <0.5.0-0`。
 - **不改功能**：没有服务、没有配置项、没有 host 侧逻辑（`lib/index.js` 是空实现，
   只为让 cordis 有一行可加载）。
 - **不碰凭据与网络**：唯一一次网络请求是面板自己的 `/api/wallpapers`，带同源 cookie；

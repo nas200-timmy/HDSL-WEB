@@ -114,6 +114,13 @@ public final class InstanceTerminal {
     ///
     /// @throws Refused with the status and code the caller should answer
     public void authorize(HttpServletRequest request) {
+        // An agent grant cannot attach to a dsh/brand PTY socket: TerminalWebSocket deliberately
+        // admits only mc tickets with `mc-console`. Letting the request through here would stop
+        // the web runtime and spawn a PTY for a ticket the WebSocket must refuse.
+        if (AuthFilter.agentGrant(request) != null) {
+            throw new Refused(403, "agent_terminal_scope_refused: agent grants can only attach to MC "
+                    + "consoles; instance terminals are reserved for human browser sessions");
+        }
         if (emergency.isEngaged()) {
             throw new Refused(503, "emergency_stop: the panel is in emergency stop; terminals are frozen");
         }
@@ -130,9 +137,7 @@ public final class InstanceTerminal {
         String token = sessionToken(request);
         boolean sessionAlive = token == null || token.isBlank() || auth.isAlive(token);
         String key = DeveloperElevation.key(token, request.getRemoteAddr());
-        // 终端对 agent 也开放（scope 已经在 AuthFilter 验过）：它能管别的实例，
-        // 就能在那个实例里开终端；自己的实例由 `selfFatal` 挡掉，因为开终端会先
-        // 停掉正在服务的 web runtime。要求它输开发者密码只会让它永远做不到。
+        // 浏览器会话（含 Rescue 页面里的会话）走开发者提权校验；agent grant 已在上面拒绝。
         if (!AuthFilter.elevationSatisfied(
                 request, developerElevation, key, sessionAlive)) {
             throw new Refused(403, "developer_elevation_required: elevate with the developer password first");

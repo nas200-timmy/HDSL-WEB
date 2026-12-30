@@ -6,7 +6,7 @@
  * registry, the live session log and the streaming assistant feed directly. That
  * is what makes it the fuller interface — token-level text, live reasoning,
  * approval prompts, questions, real compaction — and it is also why it is pinned
- * to the lines those seams were verified on (0.2.x, and 0.3.x from 0.2.4 on):
+ * to the lines those seams were verified on (0.2.x, 0.3.x and 0.4.x):
  * they are internal services, not the ACP contract the other terminal uses.
  *
  * Rendering, key decoding, the composer and the dialogs come from

@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -277,5 +278,46 @@ class DshDefaultModelTest {
             assertEquals("deepseek", DshDefaultModel.providerOf(home),
                     "the provider must be readable back from <" + shape.replace("\n", "\\n") + ">");
         }
+    }
+
+    @Test
+    void profilePatchBoundaryMatchesDsh04RemovalOfSettingsYaml() {
+        assertFalse(DshDefaultModel.usesProfilePatch(null));
+        assertFalse(DshDefaultModel.usesProfilePatch("0.3.0-rc.5"));
+        assertTrue(DshDefaultModel.usesProfilePatch("0.4.0-alpha.1"));
+        assertTrue(DshDefaultModel.usesProfilePatch("0.4.0-rc.2"));
+        assertTrue(DshDefaultModel.usesProfilePatch("0.4.0"));
+        assertTrue(DshDefaultModel.usesProfilePatch("0.5.0-alpha.1"));
+    }
+
+    @Test
+    void dsh04DefaultModelLivesInProfilePatchAndCleansOnlyLauncherRoutes() throws Exception {
+        Path home = homeWith(null);
+        assertTrue(DshDefaultModel.applyForProfile(home, "web", "0.4.0-rc.2", "routeA", "m1"));
+        assertFalse(Files.exists(home.resolve("settings.yaml")), "0.4 must not write settings.yaml");
+        Path patch = DshPluginPatch.patchFile(home, "web");
+        assertEquals("routeA", DshProfilePatch.scalar(patch, "agent-default-model", "provider"));
+
+        // A default the person set by hand (provider not in launcher routes) is never cleaned.
+        assertFalse(DshDefaultModel.cleanProfileDefault(home, "web", Set.of("routeB"), null));
+        assertEquals("routeA", DshProfilePatch.scalar(patch, "agent-default-model", "provider"));
+
+        assertTrue(DshDefaultModel.cleanProfileDefault(home, "web", Set.of("routeA"), null));
+        assertNull(DshProfilePatch.scalar(patch, "agent-default-model", "provider"));
+    }
+
+    @Test
+    void acpDefaultIsWrittenOnTheAcpRowAndRemovedOnlyForItsOwnRoute() throws Exception {
+        Path home = homeWith(null);
+        assertTrue(DshDefaultModel.applyAcpDefault(home, "acp", "moonshot", "kimi-k3"));
+        assertFalse(DshDefaultModel.applyAcpDefault(home, "acp", "moonshot", null));
+        Path patch = DshPluginPatch.patchFile(home, "acp");
+        assertEquals("moonshot", DshProfilePatch.scalar(patch, "acp", "provider"));
+        assertEquals("kimi-k3", DshProfilePatch.scalar(patch, "acp", "model"));
+
+        assertFalse(DshDefaultModel.removeAcpDefaultForRoute(home, "acp", "somebody-else"));
+        assertEquals("moonshot", DshProfilePatch.scalar(patch, "acp", "provider"));
+        assertTrue(DshDefaultModel.removeAcpDefaultForRoute(home, "acp", "moonshot"));
+        assertNull(DshProfilePatch.scalar(patch, "acp", "provider"));
     }
 }

@@ -124,7 +124,7 @@ class DshTuiTest {
 
     @Test
     void aPluginThatShipsItsOwnExecutableIsStartedWithNode(@TempDir Path home) throws Exception {
-        DshInstance instance = instanceWith(home, "web");
+        DshInstance instance = instanceWith(home, "web", "0.2.1-rc.3");
         DshTuiPlugins.Entry plugin = DshTuiPlugins.find("@deepseek-harness-tui/dsh-tui").orElseThrow();
         assertEquals("dsh-tui", plugin.profile(), "the profile is the plugin's own, not the instance's");
         assertTrue(plugin.hasExecutable());

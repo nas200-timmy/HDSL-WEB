@@ -180,8 +180,13 @@ class PluginApiTest {
     // ------------------------------------------------- install / remove / list --
 
     private String createInstance(HttpClient client, String base, String name) throws Exception {
+        return createInstance(client, base, name, VERSION);
+    }
+
+    private String createInstance(HttpClient client, String base, String name, String version)
+            throws Exception {
         HttpResponse<String> response = post(client, base + "/api/instances",
-                "{\"name\":\"" + name + "\",\"version\":\"" + VERSION + "\",\"autoInstall\":false}");
+                "{\"name\":\"" + name + "\",\"version\":\"" + version + "\",\"autoInstall\":false}");
         assertEquals(201, response.statusCode(), response.body());
         String id = json(response).getAsJsonObject("instance").get("id").getAsString();
         created.add(id);
@@ -568,7 +573,8 @@ class PluginApiTest {
         try (TestSupport.RunningServer running = startServer()) {
             HttpClient client = TestSupport.client();
             String base = running.baseUrl();
-            String id = createInstance(client, base, "tui");
+            // 0.2.1-rc.3 is one of the builds @deepseek-harness-tui/dsh-tui@0.17.0 declares for.
+            String id = createInstance(client, base, "tui", "0.2.1-rc.3");
             DshInstance instance = DshInstanceManager.find(id);
 
             HttpResponse<String> state = get(client, base + "/api/instances/" + id + "/tui-plugins");
@@ -783,7 +789,7 @@ class PluginApiTest {
         try (TestSupport.RunningServer running = startServer()) {
             HttpClient client = TestSupport.client();
             String base = running.baseUrl();
-            String id = createInstance(client, base, "nofiles");
+            String id = createInstance(client, base, "nofiles", "0.2.1-rc.3");
 
             NodeDshStub.installPluginCapableLayingNothing(DshInstanceManager.find(id));
 
@@ -822,9 +828,9 @@ class PluginApiTest {
             assertEquals(409, refused.statusCode(), refused.body());
             String error = json(refused).get("error").getAsString();
             assertTrue(error.contains("@tomowang/dsh-tui"), error);
-            assertTrue(error.contains(">=0.2.1-rc.3"), error);
+            assertTrue(error.contains("0.2.1-rc.3"), error);
             assertTrue(error.contains("agent-preset"), "the reason travels with the refusal: " + error);
-            assertTrue(error.contains("@deepseek-harness-tui/dsh-tui"),
+            assertTrue(error.contains("@nas200-timmy/dsh-acp-tui"),
                     "and it names the entry that does work here: " + error);
 
             // The row is still listed — greyed out is not the same as hidden — and it says
@@ -840,7 +846,7 @@ class PluginApiTest {
             }
             assertNotNull(row, rows.toString());
             assertFalse(row.get("fitsHost").getAsBoolean(), row.toString());
-            assertEquals(">=0.2.1-rc.3", row.get("requiresDsh").getAsString());
+            assertEquals("0.2.1-rc.3", row.get("requiresDsh").getAsString());
         }
     }
 

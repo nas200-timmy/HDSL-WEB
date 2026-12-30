@@ -6,7 +6,7 @@
  * session log directly. That is what buys token-level streaming, live reasoning,
  * approval prompts and model switching without a protocol in between — at the
  * price of only working on the harness lines whose agent/session seams were
- * verified (0.2.x, and 0.3.x from 0.2.4 on), which is the trade this plugin
+ * verified (0.2.x, 0.3.x and 0.4.x), which is the trade this plugin
  * deliberately makes.
  *
  * @module agent

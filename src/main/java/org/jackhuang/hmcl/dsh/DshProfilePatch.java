@@ -26,7 +26,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -290,6 +292,221 @@ public final class DshProfilePatch {
         }
         lines.subList(block[0], block[1]).clear();
         return changed(lines, text);
+    }
+
+    /// Sets scalar keys directly under an entry's `config` mapping, adding the entry row when
+    /// the file does not mention it yet.
+    ///
+    /// @param patch the profile's patch layer
+    /// @param entry the loader entry id
+    /// @param name  the package name to record when a new row is created, or `null` to omit it
+    /// @param values the scalar key/value pairs to set, written in map iteration order
+    /// @return what the pass produced
+    /// @throws DshException when the file or its `config` block is written inline and will not be rewritten
+    public static Edit putScalars(Path patch, String entry, @Nullable String name,
+                                  Map<String, String> values) throws DshException {
+        String text = read(patch);
+        Edit edit = putScalars(text, entry, name, values);
+        if (edit.changed()) {
+            write(patch, edit.text());
+        }
+        return edit;
+    }
+
+    /// Returns the patch with scalar keys under `entry.config`, leaving every other byte alone.
+    ///
+    /// @param text   the patch
+    /// @param entry  the loader entry id
+    /// @param name   the package name to record when a new row is created, or `null` to omit it
+    /// @param values the scalar key/value pairs to set
+    /// @return what the pass produced
+    /// @throws DshException when the entry's `config` is an inline mapping or scalar
+    public static Edit putScalars(String text, String entry, @Nullable String name,
+                                  Map<String, String> values) throws DshException {
+        if (values.isEmpty()) {
+            return new Edit(text, false, List.of());
+        }
+        List<String> lines = new ArrayList<>(List.of(text.split("\n", -1)));
+        int item = lastEntryItem(lines, entry);
+        if (item < 0) {
+            StringBuilder block = new StringBuilder();
+            block.append("- id: ").append(YamlScalar.of(entry)).append("\n");
+            if (name != null && !name.isBlank()) {
+                block.append("  name: ").append(YamlScalar.of(name)).append("\n");
+            }
+            block.append("  config:\n");
+            for (Map.Entry<String, String> field : values.entrySet()) {
+                block.append("    ").append(YamlScalar.of(field.getKey())).append(": ")
+                        .append(YamlScalar.of(field.getValue())).append("\n");
+            }
+            String updated = DshPluginPatch.appendEntry(text, block.toString());
+            return new Edit(updated, !updated.equals(text), List.of());
+        }
+
+        int end = itemEnd(lines, item);
+        int body = childIndent(lines, item, end, indentOf(lines.get(item)));
+        int config = keyAtIndent(lines, item, end, "config", body);
+        if (config < 0) {
+            List<String> addition = new ArrayList<>();
+            addition.add(pad(body) + "config:");
+            for (Map.Entry<String, String> field : values.entrySet()) {
+                addition.add(pad(body + 2) + YamlScalar.of(field.getKey()) + ": "
+                        + YamlScalar.of(field.getValue()));
+            }
+            lines.addAll(beforeBlanks(lines, end), addition);
+            return changed(lines, text);
+        }
+
+        String configLine = contentOf(lines.get(config));
+        if (!configLine.equals("config:") && !isEmptyMapping(configLine, "config")) {
+            throw new DshException("The entry " + entry + " has its config written inline ("
+                    + configLine + "); keys cannot be added without dropping them. Write that entry's"
+                    + " config as a block first.");
+        }
+        int configIndent = indentOf(lines.get(config));
+        if (!configLine.equals("config:")) {
+            lines.set(config, pad(configIndent) + "config:");
+        }
+
+        for (Map.Entry<String, String> field : values.entrySet()) {
+            end = itemEnd(lines, item);
+            int configEnd = blockEnd(lines, config + 1, end, configIndent);
+            int child = childIndent(lines, config + 1, configEnd, configIndent);
+            int existing = keyAtIndent(lines, config + 1, configEnd, field.getKey(), child);
+            String line = pad(child) + YamlScalar.of(field.getKey()) + ": " + YamlScalar.of(field.getValue());
+            if (existing < 0) {
+                lines.add(beforeBlanks(lines, configEnd), line);
+            } else {
+                int existingEnd = beforeBlanks(lines,
+                        blockEnd(lines, existing + 1, configEnd, indentOf(lines.get(existing))));
+                lines.subList(existing, existingEnd).clear();
+                lines.add(existing, line);
+            }
+        }
+        return changed(lines, text);
+    }
+
+    /// Removes scalar keys from an entry's `config`, dropping an empty `config` or an item left
+    /// holding nothing but its `id`/`name` so a patch never resolves `config` to YAML null.
+    ///
+    /// @param patch the profile's patch layer
+    /// @param entry the loader entry id
+    /// @param keys  the scalar keys to remove
+    /// @return what the pass produced
+    /// @throws DshException when the file cannot be read or written
+    public static Edit removeScalars(Path patch, String entry, Collection<String> keys)
+            throws DshException {
+        String text = read(patch);
+        Edit edit = removeScalars(text, entry, keys);
+        if (edit.changed()) {
+            write(patch, edit.text());
+        }
+        return edit;
+    }
+
+    /// Returns the patch without the named keys of `entry.config`.
+    ///
+    /// @param text  the patch
+    /// @param entry the loader entry id
+    /// @param keys  the scalar keys to remove
+    /// @return what the pass produced
+    public static Edit removeScalars(String text, String entry, Collection<String> keys) {
+        List<String> lines = new ArrayList<>(List.of(text.split("\n", -1)));
+        for (String key : keys) {
+            int[] span = scalarSpan(lines, entry, key);
+            if (span != null) {
+                lines.subList(span[0], span[1]).clear();
+            }
+        }
+
+        int item = lastEntryItem(lines, entry);
+        if (item >= 0) {
+            int end = itemEnd(lines, item);
+            int body = childIndent(lines, item, end, indentOf(lines.get(item)));
+            int config = keyAtIndent(lines, item, end, "config", body);
+            if (config >= 0) {
+                int configIndent = indentOf(lines.get(config));
+                int configEnd = beforeBlanks(lines,
+                        blockEnd(lines, config + 1, end, configIndent));
+                boolean onlyBlanks = true;
+                for (int i = config + 1; i < configEnd; i++) {
+                    if (!lines.get(i).isBlank()) {
+                        onlyBlanks = false;
+                        break;
+                    }
+                }
+                if (onlyBlanks) {
+                    lines.subList(config, beforeBlanks(lines, blockEnd(lines, config + 1, end, configIndent))).clear();
+                }
+            }
+
+            int cleanEnd = beforeBlanks(lines, itemEnd(lines, item));
+            int bodyIndent = childIndent(lines, item, cleanEnd, indentOf(lines.get(item)));
+            boolean onlyIdentity = true;
+            for (int i = item; i < cleanEnd; i++) {
+                String trimmed = lines.get(i).trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue;
+                }
+                String content = contentOf(lines.get(i));
+                boolean isKey = i == item || indentOf(lines.get(i)) == bodyIndent;
+                if (!isKey || (!content.startsWith("id:") && !content.startsWith("name:"))) {
+                    onlyIdentity = false;
+                    break;
+                }
+            }
+            if (onlyIdentity) {
+                lines.subList(item, cleanEnd).clear();
+            }
+        }
+        String updated = DshPluginPatch.withPlaceholderRestored(String.join("\n", lines));
+        return new Edit(updated, !updated.equals(text), List.of());
+    }
+
+    /// Reads one scalar under `entry.config`, or `null` when the entry or key is absent.
+    ///
+    /// @param patch the profile's patch layer
+    /// @param entry the loader entry id
+    /// @param key   the scalar key under `config`
+    /// @return the unquoted scalar, or `null`
+    /// @throws DshException when the file exists and cannot be read
+    public static @Nullable String scalar(Path patch, String entry, String key) throws DshException {
+        String text = read(patch);
+        List<String> lines = List.of(text.split("\n", -1));
+        int[] span = scalarSpan(lines, entry, key);
+        if (span == null) {
+            return null;
+        }
+        String content = contentOf(lines.get(span[0]));
+        String raw = content.substring(key.length() + 1).trim();
+        int comment = raw.indexOf(" #");
+        if (comment >= 0) {
+            raw = raw.substring(0, comment).trim();
+        }
+        return raw.isEmpty() ? null : unquote(raw);
+    }
+
+    /// The `[from, to)` line span of one scalar key block, trailing blanks excluded.
+    private static int @Nullable [] scalarSpan(List<String> lines, String entry, String key) {
+        int item = lastEntryItem(lines, entry);
+        if (item < 0) {
+            return null;
+        }
+        int end = itemEnd(lines, item);
+        int body = childIndent(lines, item, end, indentOf(lines.get(item)));
+        int config = keyAtIndent(lines, item, end, "config", body);
+        if (config < 0) {
+            return null;
+        }
+        int configIndent = indentOf(lines.get(config));
+        int configEnd = blockEnd(lines, config + 1, end, configIndent);
+        int child = childIndent(lines, config + 1, configEnd, configIndent);
+        int at = keyAtIndent(lines, config + 1, configEnd, key, child);
+        if (at < 0) {
+            return null;
+        }
+        int to = beforeBlanks(lines, blockEnd(lines, at + 1, configEnd, indentOf(lines.get(at))));
+        return new int[]{at, to};
     }
 
     /// Returns where one route's block sits: its first line, and the line after its last.

@@ -533,7 +533,13 @@ public final class DshLauncher {
         if (account != null && account.carriesAKey()
                 && account.kind() != DshAccount.AccountKind.OFFICIAL) {
             try {
-                DshDefaultModel.apply(home, account.displayName(), account.modelOrDefault());
+                DshDefaultModel.applyForProfile(home, profile, instance.version(),
+                        account.displayName(), account.modelOrDefault());
+                if (DshSurface.ACP.profileName().equals(profile)) {
+                    // ACP sessions start on `acp.config.provider/model`, not `agent-default-model`.
+                    DshDefaultModel.applyAcpDefault(home, profile,
+                            account.displayName(), account.modelOrDefault());
+                }
             } catch (DshException e) {
                 // Not fatal: the route is still there and can be chosen by hand. What must not
                 // happen is a launch that does not start because a convenience could not be set.

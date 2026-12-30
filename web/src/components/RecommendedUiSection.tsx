@@ -75,12 +75,12 @@ const RECOMMENDED: RecommendedUi[] = [
     name: "HDSL 皮肤（第一方）",
     description:
       "跟随面板的种子色与壁纸，把 dsh 网页换成面板观感：全宽顶栏、玻璃卡片、面板字体与圆角。"
-      + "0.2.x 正式支持，0.1.7+ 实验性。",
+      + "0.2.x / 0.3.x / 0.4.x 正式支持，0.1.7+ 实验性。",
     spec: "@nas200-timmy/dsh-hdsl-skin",
     pkg: "@nas200-timmy/dsh-hdsl-skin",
     kind: "皮肤",
     firstParty: true,
-    requiresDsh: ">=0.1.7-rc.2 <0.4.0-0",
+    requiresDsh: ">=0.1.7-rc.2 <0.5.0-0",
   },
   {
     key: "wallpaper-engine",

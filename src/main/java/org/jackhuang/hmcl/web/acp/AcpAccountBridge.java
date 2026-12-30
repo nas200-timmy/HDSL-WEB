@@ -136,6 +136,7 @@ public final class AcpAccountBridge implements AcpSessionManager.Connector {
         }
         try {
             DshAccountRoute.remove(instance.homeDirectory(), PROFILE, route);
+            DshDefaultModel.removeAcpDefaultForRoute(instance.homeDirectory(), PROFILE, route);
         } catch (DshException e) {
             LOG.warning("[acp] could not take the account route " + route + " back out of the console"
                     + " profile of " + instance.id(), e);
@@ -198,7 +199,12 @@ public final class AcpAccountBridge implements AcpSessionManager.Connector {
             boolean defaultModel = false;
             if (account.kind() != DshAccount.AccountKind.OFFICIAL) {
                 try {
-                    defaultModel = DshDefaultModel.apply(home, route, account.modelOrDefault());
+                    // ACP reads its default model from the `acp` row's own config, never from
+                    // `agent-default-model`; write both so neither session factory misses it.
+                    defaultModel = DshDefaultModel.applyAcpDefault(home, PROFILE, route,
+                            account.modelOrDefault());
+                    DshDefaultModel.applyForProfile(home, PROFILE, instance.version(), route,
+                            account.modelOrDefault());
                 } catch (DshException e) {
                     LOG.warning("[acp] could not set the default model for the console of "
                             + instance.id(), e);

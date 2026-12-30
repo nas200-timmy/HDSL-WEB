@@ -22,10 +22,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The repair a pack needs when it both lists a plugin as a bundle and inserts it.
@@ -302,5 +306,72 @@ class DshProfilePatchTest {
                             DeepSeek:
                                 apiKeyEnv: NEW
                 """), edit.text());
+    }
+
+    @Test
+    void putScalarsAppendsARowToThePlaceholderAndIsIdempotent() throws Exception {
+        Path file = patch("# Your patch layer\n# []\n");
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("provider", "mockroute");
+        values.put("model", "mock-1");
+
+        DshProfilePatch.Edit first = DshProfilePatch.putScalars(file, "acp",
+                "@deepseek-ai/dsh-acp", values);
+        assertTrue(first.changed());
+        assertEquals("mockroute", DshProfilePatch.scalar(file, "acp", "provider"));
+        assertEquals("mock-1", DshProfilePatch.scalar(file, "acp", "model"));
+        assertFalse(DshProfilePatch.putScalars(file, "acp",
+                "@deepseek-ai/dsh-acp", values).changed(), "same values must not rewrite the file");
+    }
+
+    @Test
+    void putScalarsMergesIntoAnExistingConfigWithoutDroppingOtherKeys() throws Exception {
+        Path file = patch("""
+                - id: acp
+                  config:
+                    sessionListPageSize: 50
+                - id: other
+                  config:
+                    keep: 1
+                """);
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("provider", "p1");
+        values.put("model", "m1");
+        DshProfilePatch.putScalars(file, "acp", "@deepseek-ai/dsh-acp", values);
+
+        values.put("model", "m2");
+        DshProfilePatch.putScalars(file, "acp", "@deepseek-ai/dsh-acp", values);
+
+        assertEquals("m2", DshProfilePatch.scalar(file, "acp", "model"));
+        assertEquals("p1", DshProfilePatch.scalar(file, "acp", "provider"));
+        assertEquals(1, Files.readString(file).split("model:", -1).length - 1);
+        assertEquals("1", DshProfilePatch.scalar(file, "other", "keep"));
+        assertTrue(Files.readString(file).contains("sessionListPageSize: 50"));
+    }
+
+    @Test
+    void putScalarsRefusesInlineConfigRatherThanDroppingIt() throws Exception {
+        Path file = patch("- id: acp\n  config: {provider: hand}\n");
+        assertThrows(DshException.class, () -> DshProfilePatch.putScalars(file, "acp", null,
+                Map.of("model", "m2")));
+        assertTrue(Files.readString(file).contains("{provider: hand}"));
+    }
+
+    @Test
+    void removeScalarsDropsEmptyRowAndRestoresPlaceholder() throws Exception {
+        Path file = patch("[]\n");
+        DshProfilePatch.putScalars(file, "acp", "@deepseek-ai/dsh-acp",
+                Map.of("provider", "p1", "model", "m1"));
+        DshProfilePatch.Edit removed = DshProfilePatch.removeScalars(file, "acp",
+                List.of("provider", "model"));
+        assertTrue(removed.changed());
+        assertEquals("[]", Files.readString(file).replaceAll("(?m)^#.*$", "").trim());
+        assertNull(DshProfilePatch.scalar(file, "acp", "provider"));
+
+        Path existing = patch("- id: agent-default-model\n  name: kept\n  config:\n"
+                + "    provider: mine\n    model: x\n    reasoningEffort: high\n");
+        DshProfilePatch.removeScalars(existing, "agent-default-model", List.of("provider", "model"));
+        assertEquals("high", DshProfilePatch.scalar(existing, "agent-default-model", "reasoningEffort"));
+        assertNull(DshProfilePatch.scalar(existing, "agent-default-model", "provider"));
     }
 }
