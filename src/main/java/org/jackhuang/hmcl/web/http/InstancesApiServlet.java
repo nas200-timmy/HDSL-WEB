@@ -1015,7 +1015,7 @@ public final class InstancesApiServlet extends HttpServlet {
                          String[] segments) throws IOException, DshException {
         if (segments.length == 2) {
             if ("GET".equals(request.getMethod())) {
-                listPlugins(response, id);
+                listPlugins(request, response, id);
             } else {
                 Json.error(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, "method not allowed");
             }
@@ -1023,6 +1023,10 @@ public final class InstancesApiServlet extends HttpServlet {
         }
         if (segments.length == 3 && "updates".equals(segments[2]) && "GET".equals(request.getMethod())) {
             listPluginUpdates(response, id);
+            return;
+        }
+        if (segments.length == 3 && "icon".equals(segments[2]) && "GET".equals(request.getMethod())) {
+            pluginIcon(request, response, id);
             return;
         }
         if (segments.length != 3 || !"POST".equals(request.getMethod())) {
@@ -1307,7 +1311,8 @@ public final class InstancesApiServlet extends HttpServlet {
     /// (`requiresDsh`). Without that, a plugin DSH skips at boot — the whole 0.3.0
     /// upgrade, for example — reads as installed and fine on this page while doing
     /// nothing.
-    private void listPlugins(HttpServletResponse response, String id) throws IOException, DshException {
+    private void listPlugins(HttpServletRequest request, HttpServletResponse response, String id)
+            throws IOException, DshException {
         DshInstance instance = DshInstanceManager.find(id);
         if (instance == null) {
             Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
@@ -1347,6 +1352,19 @@ public final class InstancesApiServlet extends HttpServlet {
             }
             JsonObject manifest = org.jackhuang.hmcl.dsh.DshPluginRequirements
                     .readManifest(profile, dependency.getKey());
+            java.nio.file.Path packageDir = profile.resolve("node_modules").resolve(dependency.getKey());
+            java.util.Locale locale = request.getLocale() != null ? request.getLocale() : java.util.Locale.getDefault();
+            String title = org.jackhuang.hmcl.dsh.DshPluginTitles.titleOf(packageDir, locale);
+            if (title != null && !title.equals(dependency.getKey())) {
+                entry.addProperty("title", title);
+            }
+            if (org.jackhuang.hmcl.dsh.DshPluginIcons.iconFile(packageDir) != null) {
+                // Relative to the document's <base> (like the account skin image), so root and
+                // subpath mounts both resolve to the panel's own API.
+                entry.addProperty("iconUrl", "api/instances/" + id + "/plugins/icon?name="
+                        + java.net.URLEncoder.encode(dependency.getKey(),
+                                java.nio.charset.StandardCharsets.UTF_8));
+            }
             boolean active = org.jackhuang.hmcl.dsh.DshPluginRequirements
                     .loads(manifest, core, instance.version());
             entry.addProperty("active", active);
@@ -1386,6 +1404,48 @@ public final class InstancesApiServlet extends HttpServlet {
         body.add("plugins", plugins);
         body.add("bundles", bundleArray);
         Json.write(response, body);
+    }
+
+    /// Serves one declared plugin's icon file after package containment, size and format checks.
+    ///
+    /// Only packages named in the instance's own profile dependencies can be queried, so this
+    /// cannot be used to read arbitrary paths. Icons are served like avatars: `nosniff`, private
+    /// short cache and a `default-src 'none'` policy so even a malicious SVG cannot run scripts.
+    private void pluginIcon(HttpServletRequest request, HttpServletResponse response, String id)
+            throws IOException, DshException {
+        DshInstance instance = DshInstanceManager.find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
+            return;
+        }
+        String name = request.getParameter("name");
+        if (name == null || name.isBlank() || name.contains("..") || name.contains("\\")) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "plugin icon not found");
+            return;
+        }
+        java.nio.file.Path home = instance.homeDirectory();
+        java.util.Map<String, String> dependencies =
+                DshPluginInstaller.readDependencies(home, instance.profile());
+        if (!dependencies.containsKey(name)) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "plugin icon not found");
+            return;
+        }
+        java.nio.file.Path packageDir = home.resolve("profiles").resolve(instance.profile())
+                .resolve("node_modules").resolve(name);
+        java.nio.file.Path icon = org.jackhuang.hmcl.dsh.DshPluginIcons.iconFile(packageDir);
+        if (icon == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "plugin icon not found");
+            return;
+        }
+        response.setStatus(200);
+        response.setContentType(org.jackhuang.hmcl.dsh.DshPluginIcons.mimeType(icon));
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Cache-Control", "private, max-age=60");
+        response.setHeader("Content-Security-Policy", "default-src 'none'");
+        response.setContentLengthLong(java.nio.file.Files.size(icon));
+        try (java.io.InputStream input = java.nio.file.Files.newInputStream(icon)) {
+            input.transferTo(response.getOutputStream());
+        }
     }
 
     // ------------------------------------------------------------ tui plugins --

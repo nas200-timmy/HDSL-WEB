@@ -148,6 +148,10 @@ export interface PluginCatalogItem {
 
 export interface InstalledPlugin {
   name: string;
+  /** 插件在 locale/*.json 里自发布的本地化显示名（没有或与包名相同则不返回） */
+  title?: string;
+  /** 插件自声明图标的相对读取地址（未声明或不合规时不返回），经页面 <base> 解析 */
+  iconUrl?: string;
   version: string;
   bundled?: boolean;
   pending?: boolean;

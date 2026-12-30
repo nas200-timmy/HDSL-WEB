@@ -627,6 +627,14 @@ select.input {
   justify-content: center;
 }
 
+.tlli-plugin-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: contain;
+  display: block;
+}
+
 .tlli .tlli-text {
   flex: 1;
   min-width: 0;

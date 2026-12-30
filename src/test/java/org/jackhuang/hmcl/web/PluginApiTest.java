@@ -850,6 +850,85 @@ class PluginApiTest {
         }
     }
 
+    @Test
+    void installedPluginsExposeLocalizedTitleAndServeIconSafely() throws Exception {
+        try (TestSupport.RunningServer running = startServer()) {
+            HttpClient client = TestSupport.client();
+            String base = running.baseUrl();
+            String id = createInstance(client, base, "meta-plugins", "0.4.0-rc.2");
+            DshInstance instance = DshInstanceManager.find(id);
+            Path profile = instance.homeDirectory().resolve("profiles").resolve(instance.profile());
+            Path nm = profile.resolve("node_modules");
+
+            Path titled = nm.resolve("@acme/titled");
+            Files.createDirectories(titled.resolve("locale"));
+            byte[] png = new byte[]{(byte) 0x89, 'P', 'N', 'G', 1, 2, 3, 4};
+            Files.write(titled.resolve("icon.png"), png);
+            Files.writeString(titled.resolve("package.json"),
+                    "{\"name\":\"@acme/titled\",\"version\":\"1.2.3\",\"icon\":\"./icon.png\"}");
+            Files.writeString(titled.resolve("locale/zh.json"), "{\"meta\":{\"title\":\"中文插件名\"}}");
+            Files.writeString(titled.resolve("locale/en.json"), "{\"meta\":{\"title\":\"English Plugin\"}}");
+
+            Path plain = nm.resolve("@acme/plain");
+            Files.createDirectories(plain);
+            Files.writeString(plain.resolve("package.json"),
+                    "{\"name\":\"@acme/plain\",\"version\":\"2.0.0\"}");
+
+            Path escaping = nm.resolve("@acme/escaping");
+            Files.createDirectories(escaping);
+            Files.write(nm.resolve("outside.png"), new byte[32]);
+            Files.writeString(escaping.resolve("package.json"),
+                    "{\"name\":\"@acme/escaping\",\"version\":\"1.0.0\",\"icon\":\"../outside.png\"}");
+
+            Files.writeString(profile.resolve("package.json"),
+                    "{\"name\":\"p\",\"private\":true,\"dependencies\":{"
+                            + "\"@acme/titled\":\"1.2.3\",\"@acme/plain\":\"2.0.0\","
+                            + "\"@acme/escaping\":\"1.0.0\"}}");
+
+            HttpResponse<String> list = client.send(HttpRequest.newBuilder(
+                            URI.create(base + "/api/instances/" + id + "/plugins"))
+                            .header("Accept-Language", "zh-CN,zh;q=0.9").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, list.statusCode(), list.body());
+            JsonArray rows = json(list).getAsJsonArray("plugins");
+
+            JsonObject tRow = null;
+            JsonObject pRow = null;
+            JsonObject eRow = null;
+            for (int i = 0; i < rows.size(); i++) {
+                JsonObject r = rows.get(i).getAsJsonObject();
+                switch (r.get("name").getAsString()) {
+                    case "@acme/titled" -> tRow = r;
+                    case "@acme/plain" -> pRow = r;
+                    case "@acme/escaping" -> eRow = r;
+                    default -> { }
+                }
+            }
+            assertNotNull(tRow);
+            assertNotNull(pRow);
+            assertNotNull(eRow);
+            assertEquals("中文插件名", tRow.get("title").getAsString());
+            String iconUrl = tRow.get("iconUrl").getAsString();
+            assertTrue(iconUrl.startsWith("api/instances/"), iconUrl);
+            assertFalse(pRow.has("title"), pRow.toString());
+            assertFalse(pRow.has("iconUrl"), pRow.toString());
+            assertFalse(eRow.has("iconUrl"), eRow.toString());
+
+            HttpResponse<byte[]> iconResp = client.send(HttpRequest.newBuilder(
+                            URI.create(base + "/" + iconUrl)).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, iconResp.statusCode());
+            assertEquals("image/png", iconResp.headers().firstValue("Content-Type").orElse(null));
+            assertEquals("default-src 'none'",
+                    iconResp.headers().firstValue("Content-Security-Policy").orElse(null));
+            assertEquals(png.length, iconResp.body().length);
+
+            HttpResponse<String> undeclared = get(client,
+                    base + "/api/instances/" + id + "/plugins/icon?name=%40acme%2Fnotinstalled");
+            assertEquals(404, undeclared.statusCode(), undeclared.body());
+        }
+    }
+
     // ----------------------------------------------------------------- helpers --
 
     private static JsonObject awaitTask(HttpClient client, String base, String taskId) throws Exception {

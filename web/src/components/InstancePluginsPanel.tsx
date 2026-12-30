@@ -62,6 +62,8 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   const id = instance.id;
 
   const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null);
+  /// 图标加载失败过的包名：落到默认方块图标，不再重复请求坏图
+  const [brokenIcons, setBrokenIcons] = useState<Record<string, boolean>>({});
   /// profile 的 `dsh.profile.bundles`：只有包名，版本不在这里（版本在安装树里）。
   const [bundles, setBundles] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -102,6 +104,7 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setBrokenIcons({});
     try {
       const r = await api.instancePlugins(id);
       setPlugins(r.plugins ?? []);
@@ -251,7 +254,13 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   const filtered = useMemo(() => {
     let list = plugins ?? [];
     const q = query.trim().toLowerCase();
-    if (q) list = list.filter((p) => p.name.toLowerCase().includes(q));
+    if (q) {
+      list = list.filter((p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.title ?? "").toLowerCase().includes(q) ||
+        (p.installedVersion ?? "").toLowerCase().includes(q),
+      );
+    }
     return list;
   }, [plugins, query]);
 
@@ -528,6 +537,9 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
           ) : (
             filtered.map((p, idx) => {
               const checked = selected.includes(p.name);
+              const localizedTitle = p.title && p.title !== p.name ? p.title : null;
+              const versionLabel =
+                p.installedVersion ?? (p.version.startsWith("file:") ? "本地包" : p.version);
               return (
                 <div key={p.name}>
                   <div
@@ -551,11 +563,25 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                       />
                     </label>
                     <span className="tlli-graphic">
-                      <Package2Icon size={32} />
+                      {p.iconUrl && !brokenIcons[p.name] ? (
+                        <img
+                          className="tlli-plugin-icon"
+                          src={p.iconUrl}
+                          alt=""
+                          width={32}
+                          height={32}
+                          onError={() => setBrokenIcons((cur) => ({ ...cur, [p.name]: true }))}
+                        />
+                      ) : (
+                        <Package2Icon size={32} />
+                      )}
                     </span>
                     <span className="tlli-text">
                       <span className="tlli-title">
-                        {p.name}
+                        {localizedTitle ?? p.name}
+                        <span className="tag plain" title="已安装版本">
+                          {versionLabel}
+                        </span>
                         {p.pending && <span className="tag warn">待生效</span>}
                         {p.bundled && <span className="tag plain">内置</span>}
                         {p.active === false && (
@@ -588,14 +614,12 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                         )}
                       </span>
                       <span className="tlli-subtitle">
+                        {localizedTitle ? `${p.name} · ` : ""}
                         {sourceLabel(p.version)}
                         {p.active === false && p.requiresDsh
                           ? ` · 要求 dsh ${p.requiresDsh}，本实例 ${instance.version}`
                           : ""}
                       </span>
-                    </span>
-                    <span className="tag" style={{ flex: "none" }}>
-                      {p.installedVersion ?? p.version}
                     </span>
                     <span className="row-actions" onClick={(e) => e.stopPropagation()}>
                       <button
