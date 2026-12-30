@@ -13,6 +13,7 @@ import {
   AddCircleIcon, CheckIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, LightbulbIcon, PublicIcon, SearchIcon, TerminalIcon,
 } from "../components/icons";
 import { DiffView, diffStats } from "./DiffView";
+import { WriteFileCard } from "./WriteFileCard";
 import { ShellStep, shellCommandSummary, shellStepState } from "./ShellStep";
 
 export type TimelineEntry =
@@ -320,7 +321,12 @@ function ToolGroup({
   autoOpen: boolean;
   onOpenAgent?: (callId: string) => void;
 }) {
-  const [open, toggle] = useLiveOpen(autoOpen, live);
+  // 新建文件完成的那一下（该组是回合最后一块且整轮仍在跑）保持组展开，下一步开始就折回。
+  const hasCreatedWrite = items.some((item) =>
+    item.name === "Write" && !item.pending && !isFailure(item)
+    && (typeof item.args?.content === "string"
+        || (typeof item.result?.output === "string" && item.result.output.startsWith("created "))));
+  const [open, toggle] = useLiveOpen(autoOpen || (hasCreatedWrite && live), live);
   // 只有整轮仍在进行且项仍 pending 才算活跃运行；历史里残留的 pending 是中断孤儿。
   const activePending = turnLive ? items.filter((item) => item.pending).length : 0;
   const pendingCount = items.filter((item) => item.pending).length;
@@ -512,8 +518,13 @@ function ToolRow({
   const orphaned = item.pending && !turnLive;
   const interrupted = !!result.interrupted;
   const failed = isFailure(item);
-  // 失败行默认展开给人看原因（可手动折叠）；diff 仅在当前步骤自动展开。
-  const [open, toggle] = useLiveOpen(failed || diff !== "", live && !failed);
+  const createdWrite = item.name === "Write" && !diff && !failed
+    && (typeof item.args?.content === "string"
+        || (typeof result.output === "string" && result.output.startsWith("created ")));
+  const writePath = typeof item.args?.path === "string" ? item.args.path : "";
+  const writeContent = typeof item.args?.content === "string" ? item.args.content : null;
+  // 新建文件在运行期间及刚完成那一下保持展开并展示正文；diff 仅在该步骤 live 时自动展开（方案 2）。
+  const [open, toggle] = useLiveOpen(failed || diff !== "" || createdWrite, live && !failed);
   const plainOutput = Object.keys(result).every((key) => key === "output" || key === "truncated");
   const stats = diff ? diffStats(diff) : null;
   const created = item.name === "Write" && !diff && output.startsWith("created ");
@@ -583,7 +594,9 @@ function ToolRow({
           {(item.prepared && turnLive) ? (
             <div className="studio-muted studio-toolrow-waiting">等模型把参数写完…</div>
           ) : running ? (
-            Object.keys(item.args ?? {}).length > 0 ? (
+            createdWrite && writeContent !== null ? (
+              <WriteFileCard path={writePath} content={writeContent} />
+            ) : Object.keys(item.args ?? {}).length > 0 ? (
               <pre className="studio-step-result">{JSON.stringify(item.args, null, 2)}</pre>
             ) : (
               <div className="studio-muted studio-toolrow-waiting">没有参数。</div>
@@ -606,6 +619,8 @@ function ToolRow({
             <ShellStep result={{ ...result, output: formatToolOutputForDisplay(output) }} />
           ) : diff ? (
             <DiffView diff={diff} />
+          ) : createdWrite && writeContent !== null ? (
+            <WriteFileCard path={writePath} content={writeContent} />
           ) : plainOutput && output !== "" ? (
             <pre className="studio-step-result">{formatToolOutputForDisplay(output)}</pre>
           ) : (

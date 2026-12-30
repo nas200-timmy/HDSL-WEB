@@ -79,6 +79,7 @@ import {
   type ToolApprovalRequest,
 } from "../studio/ToolApprovalDock";
 import { DiffView } from "../studio/DiffView";
+import { WriteFileCard } from "../studio/WriteFileCard";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -1584,7 +1585,7 @@ export function RescueWorkbench() {
   };
 
   const changedFiles = useMemo(() => {
-    const map = new Map<string, { kind: string; diff: string }>();
+    const map = new Map<string, { kind: string; diff: string; content?: string }>();
     for (const item of chatItems) {
       if (item.role !== "assistant") continue;
       for (const entry of item.entries) {
@@ -1595,7 +1596,9 @@ export function RescueWorkbench() {
         const diff = typeof result.diff === "string" ? result.diff
           : typeof result.output === "string" && result.output.includes("--- a/")
             ? result.output.slice(result.output.indexOf("--- a/")) : "";
-        map.set(path, { kind: entry.name === "Write" ? "写入" : "编辑", diff });
+        const content = entry.name === "Write" && typeof entry.args?.content === "string"
+          ? entry.args.content : undefined;
+        map.set(path, { kind: entry.name === "Write" ? "写入" : "编辑", diff, content });
       }
     }
     return Array.from(map.entries());
@@ -3274,7 +3277,9 @@ export function RescueWorkbench() {
                     {diffPath === path && (
                       info.diff
                         ? <DiffPre text={info.diff} />
-                        : <div className="rw-empty-small">该工具没有附带 diff（可能是新建文件或旧会话）</div>
+                        : info.content !== undefined
+                          ? <WriteFileCard path={path} content={info.content} />
+                          : <div className="rw-empty-small">该工具没有附带 diff（旧会话未保留正文）</div>
                     )}
                   </div>
                 ))

@@ -2307,6 +2307,107 @@
 [data-theme="dark"] .studio-diff-line.add { background: rgb(34 197 94 / 18%); color: #86efac; }
 [data-theme="dark"] .studio-diff-line.add .studio-diff-mark { color: #4ade80; }
 [data-theme="dark"] .studio-diff-line.del { background: rgb(239 68 68 / 18%); color: #fca5a5; }
+
+/* 新建文件代码预览卡片（WriteFileCard）：带行号、普通代码灰字、限高内部滚动。 */
+.write-file-card {
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 8px;
+  background: var(--monet-surface-container-low);
+  overflow: hidden;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.write-file-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--monet-surface-container);
+  border-bottom: 1px solid var(--monet-outline-variant);
+  color: var(--monet-on-surface-variant);
+}
+
+.write-file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--monet-on-surface);
+  direction: rtl; /* 长路径优先截断中间左侧目录，保留末尾文件名可见 */
+  text-align: left;
+}
+
+.write-file-meta {
+  flex: none;
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.write-file-copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--monet-on-surface-variant);
+  cursor: pointer;
+}
+
+.write-file-copy:hover { background: var(--monet-surface-container-high); color: var(--monet-on-surface); }
+.write-file-copy.is-copied { color: #16a34a; }
+
+.write-file-body {
+  max-height: 300px;
+  overflow: auto;
+  padding: 6px 0;
+  background: var(--monet-surface-container-lowest);
+  color: var(--monet-on-surface-variant);
+}
+
+.write-file-line {
+  display: flex;
+  white-space: pre;
+}
+
+.write-file-ln {
+  flex: none;
+  width: 44px;
+  padding-right: 12px;
+  text-align: right;
+  user-select: none;
+  opacity: 0.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.write-file-code {
+  flex: 1;
+  min-width: 0;
+  padding-right: 12px;
+  white-space: pre;
+}
+
+.write-file-more {
+  display: block;
+  width: 100%;
+  border: none;
+  border-top: 1px dashed var(--monet-outline-variant);
+  background: var(--monet-surface-container-low);
+  color: var(--monet-primary);
+  padding: 6px 12px;
+  font-size: 11.5px;
+  font-family: var(--font, system-ui, sans-serif);
+  cursor: pointer;
+  text-align: center;
+}
+
+.write-file-more:hover { background: var(--monet-surface-container); }
 [data-theme="dark"] .studio-diff-line.del .studio-diff-mark { color: #f87171; }
 
 /* 正在跑：底部状态行 + 转圈。 */
