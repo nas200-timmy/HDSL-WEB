@@ -69,6 +69,32 @@ class DiagnosticAndDownloadToolsTest {
         assertTrue(threads.get("threadCount").getAsInt() > 0);
         assertTrue(threads.has("stateCounts"));
         assertTrue(threads.has("deadlocked"));
+        assertEquals(0, threads.getAsJsonArray("stacksShown").size(), "default threads action is summary-only");
+
+        // Regression: filter/all must return non-empty stack frames (previously reused maxDepth=0 ThreadInfo).
+        String selfName = Thread.currentThread().getName();
+        JsonObject filterArgs = args("action", "threads", "filter", selfName);
+        JsonObject byFilter = runTool(jvm, filterArgs, ctx(null));
+        boolean foundSelf = false;
+        for (var el : byFilter.getAsJsonArray("stacksShown")) {
+            JsonObject o = el.getAsJsonObject();
+            if (o.get("name").getAsString().equals(selfName)) {
+                foundSelf = true;
+                assertTrue(o.getAsJsonArray("stack").size() > 0, "filter stack must be non-empty: " + o);
+            }
+        }
+        assertTrue(foundSelf, "filter should match current thread '" + selfName + "'");
+
+        JsonObject allStacks = runTool(jvm, json("{\"action\":\"threads\",\"all\":true}"), ctx(null));
+        assertTrue(allStacks.getAsJsonArray("stacksShown").size() > 0);
+        int nonEmpty = 0;
+        for (var el : allStacks.getAsJsonArray("stacksShown")) {
+            JsonObject o = el.getAsJsonObject();
+            // JVM native threads like "Signal Dispatcher" legitimately have no Java frames.
+            if (o.getAsJsonArray("stack").size() > 0) nonEmpty++;
+        }
+        assertTrue(nonEmpty >= allStacks.getAsJsonArray("stacksShown").size() / 2,
+                "all=true should include Java stacks for Java threads: " + allStacks);
 
         JsonObject mem = runTool(jvm, json("{\"action\":\"memory\"}"), ctx(null));
         assertTrue(mem.get("heap").getAsJsonObject().get("usedBytes").getAsLong() > 0);

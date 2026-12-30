@@ -134,11 +134,28 @@ public final class JvmDiagTool implements Tool {
             toPrint.sort(Comparator.comparingInt((ThreadInfo t) ->
                     "BLOCKED".equals(t.getThreadState().name()) ? 0 : 1));
         }
-        int cap = exactId != null ? 5 : 40;
+        // filter/all caps aligned with tool description: filter up to 20, all/exactId up to 40/5.
+        boolean filterMode = exactId == null && filter != null && !filter.isBlank();
+        int cap = exactId != null ? 5 : (filterMode ? 20 : 40);
+        List<Long> selectedIds = new ArrayList<>();
+        for (int i = 0; i < Math.min(cap, toPrint.size()); i++) {
+            selectedIds.add(toPrint.get(i).getThreadId());
+        }
+        // infos above were fetched with maxDepth=0 for the summary, so re-fetch the selected
+        // threads with a stack depth to get non-empty stack traces for filter/all too.
+        Map<Long, ThreadInfo> withStacks = new HashMap<>();
+        if (!selectedIds.isEmpty()) {
+            long[] idArr = selectedIds.stream().mapToLong(Long::longValue).toArray();
+            for (ThreadInfo ti : tmb.getThreadInfo(idArr, 64)) {
+                if (ti != null) withStacks.put(ti.getThreadId(), ti);
+            }
+        }
         JsonArray selected = new JsonArray();
         int printed = 0;
-        for (ThreadInfo ti : toPrint) {
-            if (printed++ >= cap) break;
+        for (long id : selectedIds) {
+            ThreadInfo ti = withStacks.get(id);
+            if (ti == null) continue;
+            printed++;
             JsonObject o = new JsonObject();
             o.addProperty("id", ti.getThreadId());
             o.addProperty("name", ti.getThreadName());
@@ -150,7 +167,7 @@ public final class JvmDiagTool implements Tool {
             }
             JsonArray frames = new JsonArray();
             StackTraceElement[] stack = ti.getStackTrace();
-            int maxFrames = exactId != null || filter != null || deadlocked != null ? stack.length : 12;
+            int maxFrames = exactId != null || filterMode || containsLong(deadlocked, id) ? stack.length : 12;
             for (int i = 0; i < Math.min(stack.length, maxFrames); i++) frames.add(stack[i].toString());
             o.add("stack", frames);
             selected.add(o);
@@ -169,6 +186,7 @@ public final class JvmDiagTool implements Tool {
     }
 
     private static boolean containsLong(long[] arr, long v) {
+        if (arr == null) return false;
         for (long x : arr) if (x == v) return true;
         return false;
     }
