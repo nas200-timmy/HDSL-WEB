@@ -154,15 +154,23 @@ public final class TerminalSession {
         synchronized (lock) {
             if (state == State.RUNNING) {
                 Logger.LOG.info("Terminal reattach for " + instanceId + ": replaying " + replayCount + " bytes");
-                if (replayCount > 0) {
-                    byte[] snapshot = Arrays.copyOf(replay, replayCount);
-                    sink.data(snapshot, 0, snapshot.length);
+                try {
+                    if (replayCount > 0) {
+                        byte[] snapshot = Arrays.copyOf(replay, replayCount);
+                        sink.data(snapshot, 0, snapshot.length);
+                    }
+                    sinks.add(sink);
+                } catch (RuntimeException e) {
+                    Logger.LOG.warning("Terminal viewer failed during replay attach and was not added: " + e.getMessage());
                 }
-                sinks.add(sink);
                 return;
             }
         }
-        sink.exited(exitCode);
+        try {
+            sink.exited(exitCode);
+        } catch (RuntimeException e) {
+            Logger.LOG.warning("Terminal viewer failed on exit frame during attach: " + e.getMessage());
+        }
     }
 
     /// Removes a viewer. The agent keeps running.

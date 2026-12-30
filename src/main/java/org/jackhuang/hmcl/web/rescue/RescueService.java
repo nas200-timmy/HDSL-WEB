@@ -374,6 +374,10 @@ public final class RescueService {
         /// off/on/minimal/low/medium/high/xhigh/max). Applied to
         /// [connection] before every request.
         volatile String reasoningLevel = "";
+        /// Session-level forced sub-agent model (empty model = policy disabled;
+        /// every sub-agent — new or resumed — is restricted to this connection+model).
+        volatile @Nullable String subagentModelConnectionId;
+        volatile String subagentModel = "";
         volatile Path workspace;
         volatile boolean titleAuto;
         volatile int contextWindow;
@@ -1036,12 +1040,17 @@ public final class RescueService {
             if (reasoning == null) {
                 reasoning = meta.has("reasoningLevel") ? meta.get("reasoningLevel").getAsString() : "";
             }
+            String[] policy = store.lastSubagentModelPolicy(id);
             String level = normalizeReasoningLevel(reasoning);
             connection = connection.withReasoningLevel(level);
             RescueSession session = new RescueSession(id, title, connection,
                     PermissionMode.parse(modeId, PermissionMode.ASK), Set.of(), 0);
             session.connectionId = connectionId;
             session.reasoningLevel = level;
+            if (policy != null && policy[1] != null && !policy[1].isBlank()) {
+                session.subagentModel = policy[1];
+                session.subagentModelConnectionId = policy[0];
+            }
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
             session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
@@ -1357,6 +1366,10 @@ public final class RescueService {
         o.addProperty("workspace", (session.workspace == null ? workspace : session.workspace).toString());
         o.addProperty("permissionMode", session.permissionModeId);
         o.addProperty("reasoningLevel", session.reasoningLevel);
+        o.addProperty("subagentModel", session.subagentModel == null ? "" : session.subagentModel);
+        if (session.subagentModelConnectionId != null) {
+            o.addProperty("subagentModelConnectionId", session.subagentModelConnectionId);
+        }
         fillContextInfo(o, session);
         o.addProperty("protocol", session.connection.protocol());
         o.addProperty("baseUrl", session.connection.base());
@@ -1671,6 +1684,8 @@ public final class RescueService {
             installTaskListener(session);
             session.runtime.setEventSink(ev -> broadcast(session, ev));
             session.runtime.setSubagents(request -> runSubagent(session, request));
+            session.runtime.setSubagentModelCatalog(() -> subagentModelCatalogJson(session));
+            session.runtime.setSubagentModelPolicyInfo(() -> subagentModelPolicyJson(session));
             session.runtime.setSubagentProgress(agentId -> {
                 JsonObject record = session.subagents.get(agentId);
                 return record == null ? null : subagentProgress(record);
@@ -1756,6 +1771,156 @@ public final class RescueService {
             // broadcast a state event AFTER releasing running so UIs converge.
             broadcastState(session);
         }
+    }
+
+    /// Sets or clears the session-level forced sub-agent model policy.
+    /// When `model` is null/blank the policy is cleared (sub-agents inherit the
+    /// parent session model by default again). Otherwise the model must exist
+    /// on `connectionId` (or on one of the user's accounts when connectionId is blank).
+    public JsonObject setSubagentModelPolicy(String id, @Nullable String connectionId, @Nullable String model) {
+        RescueSession session = resolveSession(id);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        String nextModel = model == null ? "" : model.trim();
+        String nextConn = connectionId == null || connectionId.isBlank() ? null : connectionId.trim();
+        if (!nextModel.isEmpty()) {
+            ModelConnection resolved = resolveModelAcrossAccounts(nextConn, nextModel, session.connectionId);
+            if (resolved == null) {
+                throw new IllegalArgumentException("无法找到可用的子 Agent 模型 \"" + nextModel + "\""
+                        + (nextConn != null ? "（连接 " + nextConn + "）" : "（所有账户中均无此模型）"));
+            }
+            // Normalize connection id to the exact owning account so replay/persist are stable.
+            nextConn = resolved.model().equals(nextModel) ? findConnectionIdFor(resolved, nextConn, nextModel) : nextConn;
+        }
+        session.subagentModel = nextModel;
+        session.subagentModelConnectionId = nextModel.isEmpty() ? null : nextConn;
+        JsonObject ev = event("subagent_model_policy", "model", nextModel);
+        if (session.subagentModelConnectionId != null) {
+            ev.addProperty("connectionId", session.subagentModelConnectionId);
+        }
+        try {
+            store.append(id, ev);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法保存子 Agent 模型设置: " + e.getMessage(), e);
+        }
+        broadcast(session, ev);
+        audit(session, "subagent_model_policy", ev);
+        return sessionBootstrap(session);
+    }
+
+    private static String findConnectionIdFor(ModelConnection resolved, @Nullable String fallbackConn, String model) {
+        // Prefer explicit connectionId when caller supplied one and it resolves to that model.
+        if (fallbackConn != null && !fallbackConn.isBlank()) {
+            ModelConnection onExplicit = RescueConnections.resolve(null, fallbackConn, model);
+            if (onExplicit != null && onExplicit.base().equals(resolved.base())) return fallbackConn;
+        }
+        for (RescueConnections.Option opt : RescueConnections.list()) {
+            if (opt.models() != null && opt.models().contains(model)) {
+                ModelConnection probe = RescueConnections.resolve(null, opt.id(), model);
+                if (probe != null && probe.base().equals(resolved.base())) return opt.id();
+            }
+        }
+        return fallbackConn;
+    }
+
+    /// Resolves `model` on `preferredConnectionId` first (same account), then
+    /// scans all configured accounts (cheap cross-account pairing between a
+    /// flagship on one vendor and a flash model on another).
+    private ModelConnection resolveModelAcrossAccounts(@Nullable String connectionId, String model,
+                                                       @Nullable String fallbackConnectionId) {
+        if (connectionId != null && !connectionId.isBlank()) {
+            ModelConnection exact = RescueConnections.resolve(chatStore, connectionId, model);
+            if (exact != null) return exact;
+            return null;
+        }
+        String parentCid = fallbackConnectionId == null
+                ? RescueConnections.defaultConnectionId() : fallbackConnectionId;
+        if (parentCid != null) {
+            ModelConnection onParent = RescueConnections.resolve(chatStore, parentCid, model);
+            if (onParent != null) return onParent;
+        }
+        for (RescueConnections.Option opt : RescueConnections.list(chatStore)) {
+            if (!opt.id().equals(parentCid) && opt.models() != null && opt.models().contains(model)) {
+                ModelConnection c = RescueConnections.resolve(chatStore, opt.id(), model);
+                if (c != null) return c;
+            }
+        }
+        // Allow exact catalog match on accounts that have not populated models cache by trying default model only:
+        return null;
+    }
+
+    private JsonObject subagentModelPolicyJson(RescueSession session) {
+        JsonObject p = new JsonObject();
+        boolean forced = session.subagentModel != null && !session.subagentModel.isBlank();
+        p.addProperty("enforced", forced);
+        if (forced) {
+            p.addProperty("model", session.subagentModel);
+            if (session.subagentModelConnectionId != null) {
+                p.addProperty("connectionId", session.subagentModelConnectionId);
+            }
+            p.addProperty("description", "本会话强制所有子 Agent 使用模型 " + session.subagentModel + "；忽略/拒绝其它 model 参数");
+        } else {
+            p.addProperty("model", session.connection.model());
+            if (session.connectionId != null) p.addProperty("connectionId", session.connectionId);
+            p.addProperty("description", "默认跟随主会话模型 " + session.connection.model() + "；显式传 Agent.model 可指定廉价执行模型");
+        }
+        return p;
+    }
+
+    /// Full list of callable sub-agent models, or just the forced model when a
+    /// policy is active. Items carry exact `connectionId` + `model` + `billingKind`.
+    private JsonArray subagentModelCatalogJson(RescueSession session) {
+        JsonArray out = new JsonArray();
+        if (session.subagentModel != null && !session.subagentModel.isBlank()) {
+            String forcedCid = session.subagentModelConnectionId == null
+                    ? session.connectionId : session.subagentModelConnectionId;
+            ModelConnection c = resolveModelAcrossAccounts(session.subagentModelConnectionId,
+                    session.subagentModel, session.connectionId);
+            JsonObject item = new JsonObject();
+            item.addProperty("model", session.subagentModel);
+            item.addProperty("connectionId", forcedCid == null ? "" : forcedCid);
+            item.addProperty("connectionLabel", labelForConnection(forcedCid));
+            item.addProperty("billingKind", billingForConnection(forcedCid));
+            item.addProperty("enforced", true);
+            item.addProperty("available", c != null);
+            out.add(item);
+            return out;
+        }
+        String parentCid = session.connectionId;
+        for (RescueConnections.Option opt : RescueConnections.list(chatStore)) {
+            List<String> models = opt.models() != null && !opt.models().isEmpty()
+                    ? opt.models()
+                    : opt.defaultModel() != null ? List.of(opt.defaultModel()) : List.of();
+            // Prioritize the parent account's models first so near-identical models on one account come first.
+            for (String m : models) {
+                if (m == null || m.isBlank()) continue;
+                JsonObject item = new JsonObject();
+                item.addProperty("model", m);
+                item.addProperty("connectionId", opt.id());
+                item.addProperty("connectionLabel", opt.displayName());
+                item.addProperty("billingKind", opt.billingKind());
+                item.addProperty("onCurrentConnection", opt.id().equals(parentCid));
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    private static String labelForConnection(@Nullable String cid) {
+        if (cid != null) {
+            for (RescueConnections.Option opt : RescueConnections.list()) {
+                if (opt.id().equals(cid)) return opt.displayName();
+            }
+        }
+        return cid == null ? "" : cid;
+    }
+
+    private static String billingForConnection(@Nullable String cid) {
+        if (cid != null) {
+            for (RescueConnections.Option opt : RescueConnections.list()) {
+                if (opt.id().equals(cid)) return opt.billingKind() == null ? "" : opt.billingKind();
+            }
+        }
+        return "";
     }
 
     /// Switches the model/connection for a session mid-conversation.
@@ -2044,6 +2209,11 @@ public final class RescueService {
                     + "不要在正文里要求用户批准计划。");
         } else {
             lines.add("计划模式: 关闭");
+        }
+        if (session.subagentModel != null && !session.subagentModel.isBlank()) {
+            lines.add("子 Agent 强制模型约束: 本会话所有子 Agent 只能使用模型 " + session.subagentModel
+                    + "（连接 " + (session.subagentModelConnectionId == null ? "自动" : session.subagentModelConnectionId)
+                    + "）。调用 Agent 工具时无需传 model 参数，也不要传其它模型；resume 旧模型不符的子 Agent 会被拒绝。");
         }
         String agents = workspaceInstructions(ws);
         if (agents != null) {
@@ -3100,6 +3270,13 @@ public final class RescueService {
                     source.connection, source.mode, Set.of(), 0);
             fork.connectionId = source.connectionId;
             fork.reasoningLevel = source.reasoningLevel;
+            fork.subagentModel = source.subagentModel;
+            fork.subagentModelConnectionId = source.subagentModelConnectionId;
+            if (source.subagentModel != null && !source.subagentModel.isBlank()) {
+                JsonObject p = event("subagent_model_policy", "model", source.subagentModel);
+                if (source.subagentModelConnectionId != null) p.addProperty("connectionId", source.subagentModelConnectionId);
+                store.append(forkId, p);
+            }
             fork.workspace = source.workspace;
             fork.history.addAll(kept);
             fork.runtime.setTodos(source.runtime.todos());
@@ -4273,7 +4450,7 @@ public final class RescueService {
             if (record == null) {
                 throw new IllegalArgumentException("Agent instance \"" + resumeId + "\" does not exist in this session");
             }
-            connection = subagentConnection(parent, record, null);
+            connection = subagentConnection(parent, record, null, null);
             history = subagentHistory(record);
             synchronized (record) {
                 if ("running".equals(record.get("status").getAsString())) {
@@ -4310,10 +4487,11 @@ public final class RescueService {
             record.add("callIds", new JsonArray());
             record.add("runs", new JsonArray());
             record.addProperty("runCount", 0);
-            connection = subagentConnection(parent, null, request.model());
+            connection = subagentConnection(parent, null, request.model(), request.modelConnectionId());
             record.addProperty("model", connection.model());
-            if (parent.connectionId != null) record.addProperty("connectionId", parent.connectionId);
-            record.addProperty("reasoningLevel", parent.reasoningLevel == null ? "" : parent.reasoningLevel);
+            String subCid = connectionIdForModel(connection, request.modelConnectionId(), parent.connectionId);
+            if (subCid != null) record.addProperty("connectionId", subCid);
+            record.addProperty("reasoningLevel", connection.level() == null ? "" : connection.level());
             history = new ArrayList<>();
             parent.subagents.put(agentId, record);
         }
@@ -4386,32 +4564,103 @@ public final class RescueService {
     }
 
     private ModelConnection subagentConnection(RescueSession parent, @Nullable JsonObject record,
-                                               @Nullable String requestedModel) {
+                                               @Nullable String requestedModel,
+                                               @Nullable String requestedConnectionId) {
+        boolean policyActive = parent.subagentModel != null && !parent.subagentModel.isBlank();
         if (record != null) {
-            String connectionId = record.has("connectionId") ? record.get("connectionId").getAsString()
+            String savedCid = record.has("connectionId") ? record.get("connectionId").getAsString()
                     : parent.connectionId;
-            String model = record.has("model") ? record.get("model").getAsString() : parent.connection.model();
+            String savedModel = record.has("model") ? record.get("model").getAsString() : parent.connection.model();
+            if (policyActive) {
+                // Session policy wins even on resume: a sub-agent created before the policy
+                // cannot bypass it. If it was already running on a different model, refuse
+                // clearly so the caller spawns a fresh one on the allowed model.
+                boolean sameModel = policyModelMatches(parent.subagentModel, savedModel);
+                boolean sameConn = true;
+                if (parent.subagentModelConnectionId != null) {
+                    ModelConnection allowed = resolveModelAcrossAccounts(parent.subagentModelConnectionId, savedModel, parent.connectionId);
+                    String base = allowed != null ? allowed.base() : recordBaseOf(parent.subagentModelConnectionId, savedModel);
+                    sameConn = base.equals(recordBaseOf(savedCid, savedModel));
+                }
+                if (!sameModel || !sameConn) {
+                    throw new IllegalArgumentException("Session sub-agent model policy restricts sub-agents to \""
+                            + parent.subagentModel + "\", but this sub-agent was created on \"" + savedModel
+                            + "\". Start a new sub-agent without model (it will use \"" + parent.subagentModel
+                            + "\") instead of resuming this one.");
+                }
+                return subagentConnection(parent, null, parent.subagentModel, parent.subagentModelConnectionId);
+            }
             ModelConnection restored = RescueConnections.resolve(chatStore,
-                    connectionId == null ? RescueConnections.defaultConnectionId() : connectionId, model);
+                    savedCid == null ? RescueConnections.defaultConnectionId() : savedCid, savedModel);
             if (restored == null) {
-                throw new IllegalArgumentException("Cannot restore the sub-agent model connection " + connectionId
+                throw new IllegalArgumentException("Cannot restore the sub-agent model connection " + savedCid
                         + "; select that account again before resuming");
             }
             return restored.withReasoningLevel(record.has("reasoningLevel")
                     ? record.get("reasoningLevel").getAsString() : parent.reasoningLevel);
         }
-        if (requestedModel == null || requestedModel.isBlank()
-                || requestedModel.equals(parent.connection.model())) {
-            return parent.connection;
+
+        // New sub-agent: policy overrides any explicit model.
+        String effectiveModel = policyActive ? parent.subagentModel : (requestedModel == null ? "" : requestedModel.trim());
+        String effectiveCid = policyActive
+                ? (parent.subagentModelConnectionId != null ? parent.subagentModelConnectionId : requestedConnectionId)
+                : requestedConnectionId;
+
+        if (policyActive && requestedModel != null && !requestedModel.isBlank()
+                && !policyModelMatches(parent.subagentModel, requestedModel)) {
+            throw new IllegalArgumentException("Session sub-agent model policy requires model \"" + parent.subagentModel
+                    + "\" (requested \"" + requestedModel + "\" is not allowed). Omit `model` to use \""
+                    + parent.subagentModel + "\".");
         }
-        String connectionId = parent.connectionId == null
-                ? RescueConnections.defaultConnectionId() : parent.connectionId;
-        ModelConnection selected = RescueConnections.resolve(chatStore, connectionId, requestedModel);
+        if (policyActive && requestedConnectionId != null && !requestedConnectionId.isBlank()
+                && parent.subagentModelConnectionId != null
+                && !requestedConnectionId.equals(parent.subagentModelConnectionId)) {
+            throw new IllegalArgumentException("Session sub-agent model policy pins connection \""
+                    + parent.subagentModelConnectionId + "\", not \"" + requestedConnectionId
+                    + "\". Omit `model_connection_id` (or omit both model fields).");
+        }
+
+        if (effectiveModel.isEmpty() || effectiveModel.equals(parent.connection.model())) {
+            if (effectiveCid == null || effectiveCid.isBlank() || effectiveCid.equals(parent.connectionId)) {
+                // Default behavior: identical model on identical account keeps session's thinking level.
+                return parent.connection;
+            }
+        }
+        ModelConnection selected = resolveModelAcrossAccounts(effectiveCid, effectiveModel, parent.connectionId);
         if (selected == null) {
-            throw new IllegalArgumentException("Cannot resolve sub-agent model \"" + requestedModel
-                    + "\" on connection " + connectionId);
+            throw new IllegalArgumentException("Cannot resolve sub-agent model \"" + effectiveModel
+                    + "\"" + (effectiveCid != null ? " on connection " + effectiveCid : "")
+                    + ". Call SubagentModels to list callable models and their connectionIds.");
         }
-        return selected.withReasoningLevel(parent.reasoningLevel);
+        boolean sameAsParent = selected.model().equals(parent.connection.model())
+                && selected.base().equals(parent.connection.base());
+        // Different model on another account: keep its own default thinking level rather than
+        // sending flagship `high`/`xhigh` effort to a flash model (avoiding cost inflation/400s).
+        return sameAsParent ? selected.withReasoningLevel(parent.reasoningLevel)
+                : selected.withReasoningLevel("");
+    }
+
+    private static boolean policyModelMatches(String policyModel, String candidate) {
+        return policyModel != null && policyModel.equals(candidate);
+    }
+
+    private static String recordBaseOf(String cid, String model) {
+        ModelConnection c = RescueConnections.resolve(null, cid == null ? RescueConnections.defaultConnectionId() : cid, model);
+        return c == null ? "" : c.base();
+    }
+
+    private static String connectionIdForModel(ModelConnection connection, @Nullable String requestedCid,
+                                               @Nullable String parentCid) {
+        if (requestedCid != null && !requestedCid.isBlank()) return requestedCid;
+        if (parentCid != null && !parentCid.isBlank()) {
+            ModelConnection probe = RescueConnections.resolve(null, parentCid, connection.model());
+            if (probe != null && probe.base().equals(connection.base())) return parentCid;
+        }
+        for (RescueConnections.Option opt : RescueConnections.list()) {
+            ModelConnection probe = RescueConnections.resolve(null, opt.id(), connection.model());
+            if (probe != null && probe.base().equals(connection.base())) return opt.id();
+        }
+        return parentCid;
     }
 
     private static List<Message> subagentHistory(JsonObject record) {

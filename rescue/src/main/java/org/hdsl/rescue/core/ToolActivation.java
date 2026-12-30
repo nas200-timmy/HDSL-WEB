@@ -40,7 +40,7 @@ public final class ToolActivation {
     /// small parameter schemas). `LoadTools` itself is always included.
     private static final Set<String> CORE_TOOLS = Set.of(
             "Read", "Write", "Edit", "Glob", "Grep", "Bash", "Git",
-            "TodoList", "AskUserQuestion", "ExitPlanMode", "Agent",
+            "TodoList", "AskUserQuestion", "ExitPlanMode", "Agent", "SubagentModels",
             "TaskList", "TaskOutput", "TaskStop", "TaskInput", "WaitFor", "Checkpoint",
             "FetchURL", "WebSearch", "CompactContext", "RecallContext", "present", "BashPreview",
             "panel_status", "panel_logs", "panel_diagnose_instance",

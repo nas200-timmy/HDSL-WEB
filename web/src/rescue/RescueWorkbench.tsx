@@ -7,6 +7,7 @@
  */
 import type { SshCardInfo } from "./SshHostCards";
 const SshHostCards = lazy(() => import("./SshHostCards").then((m) => ({ default: m.SshHostCards })));
+const SubagentModelPolicyDialog = lazy(() => import("./SubagentModelPolicyDialog").then((m) => ({ default: m.SubagentModelPolicyDialog })));
 import {lazy, Suspense,  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { withBase } from "../base";
 import {
@@ -402,6 +403,7 @@ export function RescueWorkbench() {
   const [bootstrap, setBootstrap] = useState<RescueBootstrap | null>(null);
   const [sessions, setSessions] = useState<RescueSessionItem[]>([]);
   const [current, setCurrent] = useState<RescueSession | null>(null);
+  const [subModelDialogOpen, setSubModelDialogOpen] = useState(false);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const timelineFoldRef = useRef<TimelineFoldState>(initialTimelineFoldState());
   const commitChatItems = useCallback((action: React.SetStateAction<ChatItem[]>) => {
@@ -892,6 +894,15 @@ export function RescueWorkbench() {
             setDraftReasoningLevel(event.level);
           }
           break;
+        case "subagent_model_policy": {
+          const nextModel = typeof event.model === "string" ? event.model : "";
+          setCurrent((c) => (c ? {
+            ...c,
+            subagentModel: nextModel,
+            subagentModelConnectionId: nextModel ? event.connectionId : undefined,
+          } : c));
+          break;
+        }
         case "mode_changed":
         case "permission_mode":
           if (event.mode) setCurrent((c) => (c ? { ...c, permissionMode: event.mode! } : c));
@@ -2521,6 +2532,16 @@ export function RescueWorkbench() {
           >
             {planMode ? "Plan 模式" : "Plan"}
           </button>
+          <button
+            className={`rw-tag${current?.subagentModel ? " plan" : ""}`}
+          title={current?.subagentModel
+            ? `子 Agent 强制：${current.subagentModel}（点击修改）`
+            : "子 Agent 模型策略（默认跟随主会话）"}
+            disabled={!current}
+            onClick={() => setSubModelDialogOpen(true)}
+          >
+            子模型{current?.subagentModel ? `·${current.subagentModel}` : ""}
+          </button>
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />
           </button>
@@ -3345,6 +3366,18 @@ export function RescueWorkbench() {
       </div>
 
 
+      {subModelDialogOpen && (
+        <Suspense fallback={null}>
+          <SubagentModelPolicyDialog
+            open={subModelDialogOpen}
+            session={current}
+            connections={bootstrap?.connections ?? []}
+            onClose={() => setSubModelDialogOpen(false)}
+            onUpdated={(updated) => setCurrent(updated)}
+            onError={(msg) => setError(msg)}
+          />
+        </Suspense>
+      )}
       <RwModal open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>
         <div className="rw-diag">
           <div className="rw-diag-section">

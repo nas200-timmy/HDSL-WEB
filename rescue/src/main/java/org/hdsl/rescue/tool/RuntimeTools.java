@@ -452,7 +452,13 @@ public final class RuntimeTools {
                     + "later turn; continue other work instead of polling. When the next step needs the result, use the "
                     + "foreground. Every result includes agent_id. To continue the same agent with its prior context, "
                     + "call Agent(resume=agent_id, prompt=...); do not pass subagent_type or model when resuming. "
-                    + "Optional model selects another model on the parent's current connection for a new agent.";
+                    + "Model choice: by default a new sub-agent uses your own current model (omit `model`). When "
+                    + "delegating routine/bulk execution (search sweeps, mechanical edits, test runs, boilerplate) you "
+                    + "may explicitly set `model` to a cheap/fast model id (e.g. a flash model) while keeping flagship "
+                    + "reasoning/architecture review in yourself — the recommended 'flagship designs, flash executes' "
+                    + "pattern. Pass `model_connection_id` too when the target model belongs to another account. Use "
+                    + "SubagentModels to list callable model ids and connection ids, or when unsure what is available. "
+                    + "If the session enforces a sub-agent model policy, that policy wins over `model`.";
         }
 
         @Override
@@ -466,7 +472,11 @@ public final class RuntimeTools {
             props.add("run_in_background", ToolSupport.prop("boolean",
                     "Return immediately; the result arrives automatically in a later turn"));
             props.add("model", ToolSupport.prop("string",
-                    "Optional model id on the current connection for a new sub-agent; omitted when resuming"));
+                    "Optional sub-agent model id (defaults to the session's forced sub-agent model if set, else your "
+                            + "current model). Use a cheap flash model for mechanical execution; list via SubagentModels"));
+            props.add("model_connection_id", ToolSupport.prop("string",
+                    "Optional connection/account id (e.g. account:xxx) owning `model` when cross-account delegation "
+                            + "is wanted; resolved from SubagentModels. Omit for models on your own connection"));
             return ToolSupport.objectSchema(props, "prompt", "description");
         }
 
@@ -487,18 +497,72 @@ public final class RuntimeTools {
             String type = ToolSupport.str(args, "subagent_type");
             String resume = ToolSupport.str(args, "resume");
             String model = ToolSupport.str(args, "model");
+            String modelConnectionId = ToolSupport.str(args, "model_connection_id");
+            if (modelConnectionId != null && modelConnectionId.isBlank()) modelConnectionId = null;
             if (resume != null && !resume.isBlank() && type != null && !type.isBlank()) {
                 throw new ToolException("Cannot set subagent_type when resuming an existing agent. Resume by agent id only.");
             }
-            if (resume != null && !resume.isBlank() && model != null && !model.isBlank()) {
-                throw new ToolException("Cannot set model when resuming an existing agent. Resumed subagents keep their existing model.");
+            if (resume != null && !resume.isBlank()
+                    && ((model != null && !model.isBlank()) || modelConnectionId != null)) {
+                throw new ToolException("Cannot set model or model_connection_id when resuming an existing agent. "
+                        + "Resumed subagents keep their existing model (unless the session model policy forbids it).");
             }
             String callId = ctx.activeCallId();
             return runner.run(new org.hdsl.rescue.core.SubagentRunner.Request(
                     description == null ? "subagent" : description,
                     type == null || type.isBlank() ? "coder" : type,
                     prompt, callId, resume,
-                    ToolSupport.boolOr(args, "run_in_background", false), model));
+                    ToolSupport.boolOr(args, "run_in_background", false), model, modelConnectionId));
+        }
+    }
+
+    public static final class SubagentModelsTool implements Tool {
+        @Override public String name() { return "SubagentModels"; }
+        @Override public String description() {
+            return "List model ids available for sub-agents in this session, with each model's connection/account id. "
+                    + "Respects the session's forced sub-agent model policy when one is set (then only that model is "
+                    + "callable). Pass the returned connectionId as Agent.model_connection_id and model as Agent.model. "
+                    + "Typical pairing: keep flagship architecture/planning/review in yourself and delegate mechanical "
+                    + "execution to a flash/cheap model from this list.";
+        }
+        @Override public JsonObject parametersSchema() {
+            JsonObject p = new JsonObject();
+            p.add("filter", ToolSupport.prop("string",
+                    "Optional case-insensitive substring filter on model id or connection label (e.g. 'flash' or 'deepseek')"));
+            return ToolSupport.objectSchema(p);
+        }
+        @Override public boolean mutates() { return false; }
+        @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+            SessionRuntime rt = runtime(ctx);
+            JsonObject policy = rt.subagentModelPolicyInfo();
+            JsonArray catalog = rt.subagentModelCatalog();
+            String filter = ToolSupport.str(args, "filter");
+            String needle = filter == null ? "" : filter.trim().toLowerCase(java.util.Locale.ROOT);
+            JsonArray out = new JsonArray();
+            if (catalog != null) {
+                for (com.google.gson.JsonElement el : catalog) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject item = el.getAsJsonObject();
+                    String model = item.has("model") ? item.get("model").getAsString() : "";
+                    String label = item.has("connectionLabel") ? item.get("connectionLabel").getAsString() : "";
+                    if (!needle.isEmpty()
+                            && !model.toLowerCase(java.util.Locale.ROOT).contains(needle)
+                            && !label.toLowerCase(java.util.Locale.ROOT).contains(needle)) {
+                        continue;
+                    }
+                    out.add(item.deepCopy());
+                }
+            }
+            JsonObject result = new JsonObject();
+            if (policy != null) result.add("policy", policy);
+            result.addProperty("returned", out.size());
+            result.addProperty("note", out.size() == 0
+                    ? (needle.isEmpty() ? "No callable sub-agent models found (or forced policy excludes current pool)."
+                        : "No sub-agent models match filter \"" + filter + "\".")
+                    : "Call Agent(model=..., model_connection_id=...) using exact ids below. Omitting model uses the forced "
+                        + "policy model when set, otherwise the current session model.");
+            result.add("models", out);
+            return result.toString();
         }
     }
 

@@ -51,6 +51,30 @@ public final class SessionRuntime {
     private volatile @Nullable ToolActivation toolActivation;
     /// Host-owned live sub-agent transcript lookup for TaskOutput progress.
     private volatile @Nullable java.util.function.Function<String, JsonObject> subagentProgress;
+    /// Host-provided catalog of callable sub-agent models (JSON array of
+    /// `{connectionId, connectionLabel, model, default}` items). Null when the
+    /// host only supports same-connection model switching.
+    private volatile @Nullable java.util.function.Supplier<JsonArray> subagentModelCatalog;
+    /// Host-returned session sub-agent model policy summary for tools/UI text.
+    private volatile @Nullable java.util.function.Supplier<JsonObject> subagentModelPolicyInfo;
+
+    public void setSubagentModelCatalog(@Nullable java.util.function.Supplier<JsonArray> catalog) {
+        this.subagentModelCatalog = catalog;
+    }
+
+    public @Nullable JsonArray subagentModelCatalog() {
+        var supplier = subagentModelCatalog;
+        return supplier == null ? null : supplier.get();
+    }
+
+    public void setSubagentModelPolicyInfo(@Nullable java.util.function.Supplier<JsonObject> info) {
+        this.subagentModelPolicyInfo = info;
+    }
+
+    public @Nullable JsonObject subagentModelPolicyInfo() {
+        var supplier = subagentModelPolicyInfo;
+        return supplier == null ? null : supplier.get();
+    }
 
     public void setSubagentProgress(@Nullable java.util.function.Function<String, JsonObject> progress) {
         this.subagentProgress = progress;

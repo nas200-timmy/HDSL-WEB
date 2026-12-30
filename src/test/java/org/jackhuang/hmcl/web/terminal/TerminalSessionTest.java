@@ -263,7 +263,7 @@ class TerminalSessionTest {
 
     @Test
     void failingExitNotificationDoesNotSkipOtherViewersOrExitListeners() throws Exception {
-        Pty pty = Pty.spawn(List.of("/bin/sh", "-c", "exit 4"), Path.of("/tmp"), ENV, new PtySize(80, 24));
+        Pty pty = Pty.spawn(List.of("/bin/sh", "-c", "read line; exit 4"), Path.of("/tmp"), ENV, new PtySize(80, 24));
         TerminalSession session = new TerminalSession("issue3-exit", pty, 4096);
         try {
             TerminalSink failing = new TerminalSink() {
@@ -279,6 +279,8 @@ class TerminalSessionTest {
             java.util.concurrent.atomic.AtomicBoolean listenerRan = new java.util.concurrent.atomic.AtomicBoolean();
             session.onExit(() -> listenerRan.set(true));
 
+            session.input().write("go\n".getBytes(StandardCharsets.UTF_8));
+            session.input().flush();
             assertEquals(4, session.waitFor());
             assertTrue(healthy.awaitExit(Duration.ofSeconds(3)), "healthy viewer still gets exit");
             assertEquals(4, healthy.exitCode());

@@ -440,6 +440,8 @@ public final class RescueApiServlet extends HttpServlet {
                         send(resp, ok());
                     }
                     case "model" -> send(resp, service.setModel(id, str(body, "connectionId"), str(body, "model")));
+                    case "subagent-model" -> send(resp, service.setSubagentModelPolicy(
+                            id, str(body, "connectionId"), str(body, "model")));
                     case "reasoning" -> send(resp, service.setReasoningLevel(id, str(body, "level")));
                     case "workspace" -> send(resp, service.setWorkspace(id, require(body, "workspace")));
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
