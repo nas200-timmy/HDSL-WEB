@@ -161,6 +161,8 @@ export interface RescueSession {
   subagentModelConnectionId?: string;
   /** `preferred` = 常用默认模型，仍可显式覆盖；`enforced` = 强制锁定；`inherit` = 跟随主会话。 */
   subagentModelMode?: string;
+  /** `preferred` 模式下多选的常用候选模型池（首选排第一）。 */
+  subagentModelPool?: { connectionId?: string; model: string }[];
   running: boolean;
   /** 当前这一步模型正在流式输出的思考/正文（尚未写入 history，断线重连快照用）。 */
   liveThinking?: string;
@@ -472,8 +474,8 @@ export const rescueApi = {
     ),
   setModel: (id: string, connectionId: string | undefined, model: string | undefined) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/model`, jsonInit("POST", { connectionId, model })),
-  setSubagentModelPolicy: (id: string, connectionId: string | undefined, model: string | undefined, mode: string) =>
-    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/subagent-model`, jsonInit("POST", { connectionId, model, mode })),
+  setSubagentModelPolicy: (id: string, mode: string, models: { connectionId?: string; model: string }[]) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/subagent-model`, jsonInit("POST", { mode, models })),
   setReasoning: (id: string, level: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/reasoning`, jsonInit("POST", { level })),
   uploadAttachment: (sessionId: string | undefined, file: File) => {

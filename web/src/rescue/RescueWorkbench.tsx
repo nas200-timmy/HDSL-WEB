@@ -895,14 +895,11 @@ export function RescueWorkbench() {
           }
           break;
         case "subagent_model_policy": {
-          const nextModel = typeof event.model === "string" ? event.model : "";
-          const nextMode = typeof event.mode === "string" ? event.mode : "";
-          setCurrent((c) => (c ? {
-            ...c,
-            subagentModel: nextModel,
-            subagentModelConnectionId: nextModel ? event.connectionId : undefined,
-            subagentModelMode: nextModel ? nextMode : "inherit",
-          } : c));
+          if (currentRef.current) {
+            void rescueApi.openSession(currentRef.current.id)
+              .then((s) => setCurrent(s))
+              .catch(() => {});
+          }
           break;
         }
         case "mode_changed":
@@ -2535,14 +2532,22 @@ export function RescueWorkbench() {
             {planMode ? "Plan 模式" : "Plan"}
           </button>
           <button
-            className={`rw-tag${current?.subagentModel ? " plan" : ""}`}
-          title={current?.subagentModel
-            ? (current.subagentModelMode === "enforced" ? "子 Agent 强制限定：" : "子 Agent 常用模型：") + current.subagentModel
-            : "子 Agent 模型策略（跟随 / 常用 / 强制）"}
+            className={`rw-tag${(current?.subagentModel || (current?.subagentModelPool && current.subagentModelPool.length > 0)) ? " plan" : ""}`}
+          title={current?.subagentModelMode === "enforced" && current?.subagentModel
+            ? "子 Agent 强制限定：" + current.subagentModel
+            : current?.subagentModelMode === "preferred" && current?.subagentModelPool && current.subagentModelPool.length > 1
+              ? `常用子 Agent 模型池（${current.subagentModelPool.length} 个候选）`
+              : current?.subagentModel
+                ? "子 Agent 常用模型：" + current.subagentModel
+                : "子 Agent 模型策略（跟随 / 常用 / 强制）"}
             disabled={!current}
             onClick={() => setSubModelDialogOpen(true)}
           >
-            子模型{current?.subagentModel ? `·${current.subagentModel}` : ""}
+            {current?.subagentModelMode === "preferred" && current?.subagentModelPool && current.subagentModelPool.length > 1
+              ? `子模型·${current.subagentModelPool.length}选`
+              : current?.subagentModel
+                ? `子模型·${current.subagentModel}`
+                : "子模型"}
           </button>
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />

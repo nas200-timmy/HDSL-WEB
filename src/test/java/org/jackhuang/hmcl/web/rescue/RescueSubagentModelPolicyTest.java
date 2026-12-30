@@ -221,15 +221,28 @@ class RescueSubagentModelPolicyTest {
                 }
             }
 
-            // 8. preferred mode: explicit override is allowed; resume keeps its own model.
-            reloaded.setSubagentModelPolicy(id, cid, "flash-lite", "preferred");
+            // 8. preferred mode: explicit override is allowed; multi-model candidate pool persists.
+            reloaded.setSubagentModelPolicyPool(id, "preferred",
+                    List.of(new String[]{cid, "flash-lite"}, new String[]{cid, "flash-pro"}));
             Object preferredSession = policySessionObj(reloaded, id);
             ModelConnection preferredConn = (ModelConnection) subConn.invoke(reloaded, preferredSession,
                     null, "other-flagship", null);
             assertEquals("other-flagship", preferredConn.model(), "preferred mode must allow explicit override");
             ModelConnection preferredDefault = (ModelConnection) subConn.invoke(reloaded, preferredSession,
                     null, null, null);
-            assertEquals("flash-lite", preferredDefault.model(), "preferred mode defaults to its model when omitted");
+            assertEquals("flash-lite", preferredDefault.model(), "preferred pool uses its first entry as default");
+            assertEquals(2, reloaded.openSession(id).getAsJsonArray("subagentModelPool").size(),
+                    "pool of 2 models returned in bootstrap");
+            assertEquals(2, storeOf(reloaded).lastSubagentModelPolicyPool(id).size(),
+                    "pool of 2 persisted in JSONL policy event");
+            // enforced rejects a multi-model pool
+            try {
+                reloaded.setSubagentModelPolicyPool(id, "enforced",
+                        List.of(new String[]{cid, "flash-lite"}, new String[]{cid, "flash-pro"}));
+                fail("enforced mode must reject more than 1 model");
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage().contains("只能指定 1 个"));
+            }
 
             // 9. Clearing the policy restores inherit-main behavior.
             JsonObject sClear = reloaded.setSubagentModelPolicy(id, null, "");

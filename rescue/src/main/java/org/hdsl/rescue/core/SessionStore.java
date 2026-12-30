@@ -230,6 +230,22 @@ public final class SessionStore {
         return out;
     }
 
+    public List<String> lastSubagentModelPolicyPool(String sessionId) throws IOException {
+        JsonObject line = lastSubagentModelPolicyEvent(sessionId);
+        if (line == null || !line.has("models") || !line.get("models").isJsonArray()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (JsonElement el : line.getAsJsonArray("models")) {
+            if (!el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            String m = o.has("model") && !o.get("model").isJsonNull() ? o.get("model").getAsString() : "";
+            String c = o.has("connectionId") && !o.get("connectionId").isJsonNull() ? o.get("connectionId").getAsString() : null;
+            if (!m.isBlank()) out.add((c == null ? "" : c) + "\u0000" + m);
+        }
+        return out;
+    }
+
     public @Nullable String lastSubagentModelPolicyMode(String sessionId) throws IOException {
         String mode = null;
         for (JsonObject line : readAll(sessionId)) {

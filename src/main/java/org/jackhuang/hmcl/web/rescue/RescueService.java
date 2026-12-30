@@ -381,6 +381,9 @@ public final class RescueService {
         /// `preferred` = default sub-agent model, explicit overrides remain allowed;
         /// `enforced` = hard session lock for new and resumed sub-agents.
         volatile String subagentModelMode = "preferred";
+        /// Preferred sub-agent candidate pool: entries encoded as `connectionId\u0000model`.
+        /// First entry is mirrored into [subagentModel]/[subagentModelConnectionId] for compatibility.
+        volatile List<String> subagentModelPool = List.of();
         volatile Path workspace;
         volatile boolean titleAuto;
         volatile int contextWindow;
@@ -1057,6 +1060,16 @@ public final class RescueService {
             // Backward compatible: sessions persisted before this field existed stay enforced.
             String savedMode = store.lastSubagentModelPolicyMode(id);
             session.subagentModelMode = savedMode == null ? "enforced" : savedMode;
+            List<String> savedPool = store.lastSubagentModelPolicyPool(id);
+            if (!savedPool.isEmpty()) {
+                session.subagentModelPool = savedPool;
+                session.subagentModel = savedPool.get(0).split("\u0000", 2)[1];
+                String pc = savedPool.get(0).split("\u0000", 2)[0];
+                session.subagentModelConnectionId = pc.isEmpty() ? null : pc;
+            } else if (session.subagentModel != null && !session.subagentModel.isBlank()) {
+                session.subagentModelPool = List.of(
+                        (session.subagentModelConnectionId == null ? "" : session.subagentModelConnectionId) + "\u0000" + session.subagentModel);
+            }
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
             session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
@@ -1378,6 +1391,16 @@ public final class RescueService {
         }
         o.addProperty("subagentModelMode", session.subagentModel == null || session.subagentModel.isBlank()
                 ? "inherit" : session.subagentModelMode);
+        JsonArray poolArr = new JsonArray();
+        for (String entry : session.subagentModelPool) {
+            String[] parts = entry.split("\u0000", 2);
+            if (parts.length < 2 || parts[1].isBlank()) continue;
+            JsonObject po = new JsonObject();
+            if (!parts[0].isBlank()) po.addProperty("connectionId", parts[0]);
+            po.addProperty("model", parts[1]);
+            poolArr.add(po);
+        }
+        o.add("subagentModelPool", poolArr);
         fillContextInfo(o, session);
         o.addProperty("protocol", session.connection.protocol());
         o.addProperty("baseUrl", session.connection.base());
@@ -1793,31 +1816,63 @@ public final class RescueService {
     /// `enforced` (hard lock for new and resumed sub-agents). Null/legacy means enforced.
     public JsonObject setSubagentModelPolicy(String id, @Nullable String connectionId, @Nullable String model,
                                              @Nullable String mode) {
+        List<String[]> single = new ArrayList<>();
+        if (model != null && !model.isBlank()) single.add(new String[]{connectionId, model});
+        return setSubagentModelPolicyPool(id, mode, single);
+    }
+
+    /// Pool-aware setter for `preferred` (multiple candidate models) and `enforced` (at most 1).
+    public JsonObject setSubagentModelPolicyPool(String id, @Nullable String mode,
+                                                 List<String[]> poolEntries) {
         String nextMode = mode == null || mode.isBlank() ? "enforced" : mode.trim().toLowerCase(java.util.Locale.ROOT);
         if (!nextMode.equals("preferred") && !nextMode.equals("enforced")) {
             throw new IllegalArgumentException("无效的子 Agent 模型策略模式: " + mode);
         }
         RescueSession session = resolveSession(id);
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
-        String nextModel = model == null ? "" : model.trim();
-        String nextConn = connectionId == null || connectionId.isBlank() ? null : connectionId.trim();
-        if (!nextModel.isEmpty()) {
-            ModelConnection resolved = resolveModelAcrossAccounts(nextConn, nextModel, session.connectionId);
+
+        List<String> normalizedPool = new ArrayList<>();
+        for (String[] entry : poolEntries) {
+            if (entry == null || entry.length < 2 || entry[1] == null || entry[1].isBlank()) continue;
+            String m = entry[1].trim();
+            String c = entry[0] == null || entry[0].isBlank() ? null : entry[0].trim();
+            ModelConnection resolved = resolveModelAcrossAccounts(c, m, session.connectionId);
             if (resolved == null) {
-                throw new IllegalArgumentException("无法找到可用的子 Agent 模型 \"" + nextModel + "\""
-                        + (nextConn != null ? "（连接 " + nextConn + "）" : "（所有账户中均无此模型）"));
+                throw new IllegalArgumentException("无法找到可用的子 Agent 模型 \"" + m + "\""
+                        + (c != null ? "（连接 " + c + "）" : ""));
             }
-            // Normalize connection id to the exact owning account so replay/persist are stable.
-            nextConn = resolved.model().equals(nextModel) ? findConnectionIdFor(resolved, nextConn, nextModel) : nextConn;
+            c = findConnectionIdFor(resolved, c, m);
+            String key = (c == null ? "" : c) + "\u0000" + m;
+            if (!normalizedPool.contains(key)) normalizedPool.add(key);
         }
-        session.subagentModel = nextModel;
+        if (nextMode.equals("enforced") && normalizedPool.size() > 1) {
+            throw new IllegalArgumentException("「强制限定」模式只能指定 1 个模型；多选候选请用「常用子 Agent 模型」");
+        }
+
+        session.subagentModelPool = List.copyOf(normalizedPool);
+        if (normalizedPool.isEmpty()) {
+            session.subagentModel = "";
+            session.subagentModelConnectionId = null;
+        } else {
+            String[] first = normalizedPool.get(0).split("\u0000", 2);
+            session.subagentModelConnectionId = first[0].isEmpty() ? null : first[0];
+            session.subagentModel = first[1];
+        }
         session.subagentModelMode = nextMode;
-        session.subagentModelConnectionId = nextModel.isEmpty() ? null : nextConn;
-        JsonObject ev = event("subagent_model_policy", "model", nextModel);
+        JsonObject ev = event("subagent_model_policy", "model", session.subagentModel);
         ev.addProperty("mode", nextMode);
         if (session.subagentModelConnectionId != null) {
             ev.addProperty("connectionId", session.subagentModelConnectionId);
         }
+        JsonArray modelsArr = new JsonArray();
+        for (String entry : normalizedPool) {
+            String[] parts = entry.split("\u0000", 2);
+            JsonObject mo = new JsonObject();
+            if (!parts[0].isEmpty()) mo.addProperty("connectionId", parts[0]);
+            mo.addProperty("model", parts[1]);
+            modelsArr.add(mo);
+        }
+        ev.add("models", modelsArr);
         try {
             store.append(id, ev);
         } catch (IOException e) {
@@ -1881,13 +1936,38 @@ public final class RescueService {
             }
             p.addProperty("description", "enforced".equals(session.subagentModelMode)
                     ? "本会话强制所有子 Agent 使用模型 " + session.subagentModel + "；忽略/拒绝其它 model 参数"
-                    : "本会话默认子 Agent 模型为 " + session.subagentModel + "；主 Agent 仍可显式传其它 model 灵活覆盖");
+                    : "本会话推荐子 Agent 候选池（" + String.join(", ", poolModelNames(session)) + "）；不传 model 默认用第一个，主 Agent 可按任务需要显式选择池内或池外模型");
         } else {
             p.addProperty("model", session.connection.model());
             if (session.connectionId != null) p.addProperty("connectionId", session.connectionId);
             p.addProperty("description", "默认跟随主会话模型 " + session.connection.model() + "；显式传 Agent.model 可指定廉价执行模型");
         }
+        if ("preferred".equals(session.subagentModelMode) && !session.subagentModelPool.isEmpty()) {
+            p.add("pool", poolToJson(session.subagentModelPool));
+        }
         return p;
+    }
+
+    private static List<String> poolModelNames(RescueSession session) {
+        List<String> names = new ArrayList<>();
+        for (String entry : session.subagentModelPool) {
+            String[] parts = entry.split("\u0000", 2);
+            if (parts.length == 2) names.add(parts[1]);
+        }
+        return names;
+    }
+
+    private static JsonArray poolToJson(List<String> pool) {
+        JsonArray arr = new JsonArray();
+        for (String entry : pool) {
+            String[] parts = entry.split("\u0000", 2);
+            if (parts.length != 2) continue;
+            JsonObject o = new JsonObject();
+            if (!parts[0].isBlank()) o.addProperty("connectionId", parts[0]);
+            o.addProperty("model", parts[1]);
+            arr.add(o);
+        }
+        return arr;
     }
 
     /// Full list of callable sub-agent models, or just the forced model when a
@@ -2237,7 +2317,8 @@ public final class RescueService {
         }
         if (session.subagentModel != null && !session.subagentModel.isBlank()) {
             if ("preferred".equals(session.subagentModelMode)) {
-                lines.add("子 Agent 常用模型: " + session.subagentModel + "（不传 model 时优先使用；你仍可显式传其它 model 灵活覆盖；仅「强制限定」才会拒绝其它模型）。");
+                lines.add("子 Agent 常用模型池（候选推荐）: " + String.join(", ", poolModelNames(session))
+                        + "（第一个为默认项；你可按任务难度从候选池或其它模型中显式选择 model，仅「强制限定」才会拒绝）。");
             } else {
                 lines.add("子 Agent 强制模型约束: 本会话所有子 Agent 只能使用模型 " + session.subagentModel
                         + "（连接 " + (session.subagentModelConnectionId == null ? "自动" : session.subagentModelConnectionId)
@@ -3301,9 +3382,13 @@ public final class RescueService {
             fork.reasoningLevel = source.reasoningLevel;
             fork.subagentModel = source.subagentModel;
             fork.subagentModelConnectionId = source.subagentModelConnectionId;
+            fork.subagentModelMode = source.subagentModelMode;
+            fork.subagentModelPool = source.subagentModelPool;
             if (source.subagentModel != null && !source.subagentModel.isBlank()) {
                 JsonObject p = event("subagent_model_policy", "model", source.subagentModel);
+                p.addProperty("mode", source.subagentModelMode);
                 if (source.subagentModelConnectionId != null) p.addProperty("connectionId", source.subagentModelConnectionId);
+                p.add("models", poolToJson(source.subagentModelPool));
                 store.append(forkId, p);
             }
             fork.workspace = source.workspace;

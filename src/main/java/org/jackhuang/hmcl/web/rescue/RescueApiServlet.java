@@ -440,8 +440,19 @@ public final class RescueApiServlet extends HttpServlet {
                         send(resp, ok());
                     }
                     case "model" -> send(resp, service.setModel(id, str(body, "connectionId"), str(body, "model")));
-                    case "subagent-model" -> send(resp, service.setSubagentModelPolicy(
-                            id, str(body, "connectionId"), str(body, "model"), str(body, "mode")));
+                    case "subagent-model" -> {
+                        List<String[]> pool = new ArrayList<>();
+                        if (body.has("models") && body.get("models").isJsonArray()) {
+                            for (var el : body.getAsJsonArray("models")) {
+                                if (!el.isJsonObject()) continue;
+                                JsonObject mo = el.getAsJsonObject();
+                                pool.add(new String[]{str(mo, "connectionId"), str(mo, "model")});
+                            }
+                        } else {
+                            pool.add(new String[]{str(body, "connectionId"), str(body, "model")});
+                        }
+                        send(resp, service.setSubagentModelPolicyPool(id, str(body, "mode"), pool));
+                    }
                     case "reasoning" -> send(resp, service.setReasoningLevel(id, str(body, "level")));
                     case "workspace" -> send(resp, service.setWorkspace(id, require(body, "workspace")));
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
