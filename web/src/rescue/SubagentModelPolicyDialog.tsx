@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Dialog } from "../components/Dialog";
 import { KeyboardArrowDownIcon, SearchIcon, StorageIcon } from "../components/icons";
 import { ModelCaps } from "../pages/chat/ModelCaps";
+import { modelFamily } from "../pages/chat/ModelPicker";
 import type { ChatModelCapabilities } from "../types";
 import type { RescueConnection, RescueSession } from "./rescueApi";
 import { rescueApi } from "./rescueApi";
@@ -16,6 +17,13 @@ type Props = {
   onUpdated: (session: RescueSession) => void;
   onError: (message: string) => void;
 };
+
+const FAMILY_ORDER = [
+  "Qwen", "DeepSeek", "Kimi", "GLM", "MiniMax", "混元", "豆包", "MiMo",
+  "StepFun", "LongCat", "Claude", "Gemini", "OpenAI", "Grok", "Llama",
+  "Mistral", "Cohere", "文心", "Yi", "Baichuan", "InternLM", "Pangu",
+  "SenseNova", "Spark", "其他",
+];
 
 const SEP = "\u0000";
 const UNKNOWN_CAPS: ChatModelCapabilities = {
@@ -60,7 +68,8 @@ export function SubagentModelPolicyDialog({
   const [pendingMode, setPendingMode] = useState<PolicyMode | null>(null);
   const [draftPool, setDraftPool] = useState<PoolEntry[] | null>(null);
   const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(connections.slice(0, 1).map((c) => c.id)));
+  const [expandedSources, setExpandedSources] = useState<Set<string>>(() => new Set(connections.slice(0, 1).map((c) => c.id)));
+  const [expandedFamilies, setExpandedFamilies] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
 
   const mode = pendingMode ?? serverMode;
@@ -132,24 +141,86 @@ export function SubagentModelPolicyDialog({
 
   const q = query.trim().toLowerCase();
   const filtered = useMemo(() => {
+    const order = (f: string) => {
+      const i = FAMILY_ORDER.indexOf(f);
+      return i < 0 ? FAMILY_ORDER.length : i;
+    };
     return groups
       .map((g) => {
-        const hit = !q || g.label.toLowerCase().includes(q);
-        return { g, models: hit ? g.models : g.models.filter((m) => m.id.toLowerCase().includes(q)) };
+        const groupHit = !q || g.label.toLowerCase().includes(q) || g.name.toLowerCase().includes(q);
+        // 先按模型 id 或品牌家族名过滤（搜 "qwen" 命中整个 Qwen 家族，搜 "flash" 跨家族筛型号）
+        const visibleModels = groupHit
+          ? g.models
+          : g.models.filter((m) => m.id.toLowerCase().includes(q) || modelFamily(m.id).toLowerCase().includes(q));
+        const famMap = new Map<string, typeof g.models>();
+        for (const m of visibleModels) {
+          const fam = modelFamily(m.id);
+          const arr = famMap.get(fam);
+          if (arr) arr.push(m);
+          else famMap.set(fam, [m]);
+        }
+        const families = [...famMap.entries()]
+          .map(([name, items]) => ({ name, items }))
+          .sort((a, b) => order(a.name) - order(b.name) || a.name.localeCompare(b.name, "zh-CN"));
+        return { g, models: visibleModels, families };
       })
       .filter((x) => x.models.length > 0);
   }, [groups, q]);
 
-  const toggleGroup = (name: string) => {
-    setExpanded((prev) => {
+  const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string) => {
+    setter((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
 
+  const toggleFamilyAll = (cid: string, items: { id: string }[]) => {
+    if (mode !== "preferred" || saving) return;
+    const allChecked = items.every((m) => isChecked(cid, m.id));
+    const next = [...pool];
+    if (allChecked) {
+      const removeKeys = new Set(items.map((m) => entryKey({ connectionId: cid || undefined, model: m.id })));
+      void persist("preferred", next.filter((p) => !removeKeys.has(entryKey(p))));
+    } else {
+      for (const m of items) {
+        const entry = { connectionId: cid || undefined, model: m.id };
+        if (!next.some((p) => entryKey(p) === entryKey(entry))) next.push(entry);
+      }
+      void persist("preferred", next);
+    }
+  };
+
   const labelFor = (cid?: string) => connections.find((c) => c.id === cid)?.displayName ?? "";
+
+  const renderModelRow = (cid: string, label: string, id: string, caps: ChatModelCapabilities, nested: boolean) => {
+    const checked = isChecked(cid, id);
+    return (
+      <label
+        key={`${cid}${SEP}${id}`}
+        className={`chat-model-popup-item depth-${nested ? 3 : 2}${checked ? " selected" : ""}`}
+        style={{ cursor: "pointer" }}
+        title={`${label} / ${id}`}
+      >
+        <input
+          type={mode === "preferred" ? "checkbox" : "radio"}
+          name={mode === "preferred" ? undefined : "subagent-enforced-model"}
+          checked={checked}
+          disabled={saving}
+          onChange={() => toggle(cid, id)}
+        />
+        <span className="chat-model-popup-id">{id}</span>
+        <span className="chat-model-popup-caps"><ModelCaps caps={caps} /></span>
+        {mode === "preferred" && pool.length > 0 && entryKey(pool[0]) === entryKey({ connectionId: cid, model: id }) && (
+          <span style={{ fontSize: 10, color: "var(--monet-primary)", flex: "none" }}>★默认</span>
+        )}
+      </label>
+    );
+  };
+
+  const renderModelsFlat = (cid: string, label: string, models: { id: string; capabilities: ChatModelCapabilities }[]) =>
+    models.map((m) => renderModelRow(cid, label, m.id, m.capabilities, false));
 
   return (
     <Dialog open={open} title="子 Agent 模型策略" onClose={() => { setPendingMode(null); setDraftPool(null); onClose(); }} wide>
@@ -192,16 +263,16 @@ export function SubagentModelPolicyDialog({
               {filtered.length === 0 && (
                 <div style={{ padding: 10, fontSize: 12, color: "var(--monet-on-surface-variant)" }}>没有匹配的模型</div>
               )}
-              {filtered.map(({ g, models }) => {
-                const openGroup = q ? true : expanded.has(g.name);
+              {filtered.map(({ g, models, families }) => {
+                const openSource = q ? true : expandedSources.has(g.name);
                 const checkedInGroup = models.filter((m) => isChecked(g.name, m.id)).length;
                 return (
                   <div key={g.name} className="chat-model-popup-tree" style={{ marginBottom: 4 }}>
                     <div className="chat-model-tree-row chat-model-tree-source">
-                      <button type="button" className="chat-model-tree-toggle" onClick={() => toggleGroup(g.name)}>
+                      <button type="button" className="chat-model-tree-toggle" onClick={() => toggleSet(setExpandedSources, g.name)}>
                         <KeyboardArrowDownIcon
                           size={14}
-                          className={`chat-model-popup-chevron${openGroup ? "" : " collapsed"}`}
+                          className={`chat-model-popup-chevron${openSource ? "" : " collapsed"}`}
                         />
                         <StorageIcon size={14} />
                         <span className="chat-model-tree-label">{g.label}</span>
@@ -209,30 +280,37 @@ export function SubagentModelPolicyDialog({
                         <span className="chat-model-popup-count">{models.length}</span>
                       </button>
                     </div>
-                    {openGroup && models.map((m) => {
-                      const checked = isChecked(g.name, m.id);
+                    {openSource && (families.length > 1 ? families.map((fam) => {
+                      const famKey = `${g.name}${SEP}${fam.name}`;
+                      const openFam = q ? true : expandedFamilies.has(famKey);
+                      const famChecked = fam.items.filter((m) => isChecked(g.name, m.id)).length;
                       return (
-                        <label
-                          key={`${g.name}${SEP}${m.id}`}
-                          className={`chat-model-popup-item${checked ? " selected" : ""}`}
-                          style={{ cursor: "pointer", paddingLeft: 24 }}
-                          title={`${g.label} / ${m.id}`}
-                        >
-                          <input
-                            type={mode === "preferred" ? "checkbox" : "radio"}
-                            name={mode === "preferred" ? undefined : "subagent-enforced-model"}
-                            checked={checked}
-                            disabled={saving}
-                            onChange={() => toggle(g.name, m.id)}
-                          />
-                          <span className="chat-model-popup-id">{m.id}</span>
-                          <span className="chat-model-popup-caps"><ModelCaps caps={m.capabilities} /></span>
-                          {mode === "preferred" && pool.length > 0 && entryKey(pool[0]) === entryKey({ connectionId: g.name, model: m.id }) && (
-                            <span style={{ fontSize: 10, color: "var(--monet-primary)", flex: "none" }}>★默认</span>
-                          )}
-                        </label>
+                        <div key={famKey} className="chat-model-popup-tree">
+                          <div className="chat-model-tree-row chat-model-tree-family">
+                            <button type="button" className="chat-model-tree-toggle" onClick={() => toggleSet(setExpandedFamilies, famKey)}>
+                              <KeyboardArrowDownIcon
+                                size={13}
+                                className={`chat-model-popup-chevron${openFam ? "" : " collapsed"}`}
+                              />
+                              <span className="chat-model-tree-label">{fam.name}</span>
+                              {famChecked > 0 && <span style={{ fontSize: 10, color: "var(--monet-primary)" }}>已勾 {famChecked}</span>}
+                              <span className="chat-model-popup-count">{fam.items.length}</span>
+                            </button>
+                            {mode === "preferred" && (
+                              <button type="button" disabled={saving} onClick={() => toggleFamilyAll(g.name, fam.items)}
+                                title={`全选 / 取消全选 ${fam.name} 家族`}
+                                style={{
+                                  fontSize: 10, padding: "2px 6px", marginRight: 4, borderRadius: 4, flex: "none",
+                                  border: "1px solid var(--monet-outline-variant)", color: "var(--monet-on-surface-variant)",
+                                }}>
+                                {famChecked === fam.items.length ? "清空" : "全选"}
+                              </button>
+                            )}
+                          </div>
+                          {openFam && fam.items.map((m) => renderModelRow(g.name, g.label, m.id, m.capabilities, true))}
+                        </div>
                       );
-                    })}
+                    }) : renderModelsFlat(g.name, g.label, families[0]?.items ?? models))}
                   </div>
                 );
               })}
