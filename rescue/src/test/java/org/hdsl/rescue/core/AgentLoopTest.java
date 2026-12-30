@@ -919,6 +919,31 @@ class AgentLoopTest {
     /// the tool results are appended to history in call order (so tool_call
     /// ids stay paired) and every call still reports its own active call id.
     @Test
+    void parallelBashOnVirtualPoolAndForcedPlatformPoolBothPreserveOrder() {
+        for (boolean forcePlatform : new boolean[] {false, true}) {
+            VirtualThreadSupport.setForcePlatformForTests(forcePlatform);
+            try {
+                FakeClient client = new FakeClient();
+                List<ToolCall> batch = new ArrayList<>();
+                for (int i = 0; i < 6; i++) {
+                    batch.add(new ToolCall("vt-" + forcePlatform + "-" + i, "Bash",
+                            "{\"command\":\"sleep 0." + (10 + i) + "; echo marker-" + i + "\"}"));
+                }
+                client.script.add(batch);
+                client.script.add(List.of());
+                List<Message> history = new ArrayList<>(List.of(Message.user("parallel bash")));
+                loop(PermissionMode.YOLO, new ApprovalBroker()).runTurn(history, conn(), new RecordingEvents(), client);
+                for (int i = 0; i < 6; i++) {
+                    assertTrue(history.get(2 + i).content().contains("marker-" + i),
+                            "order preserved (forcePlatform=" + forcePlatform + "): " + history.get(2 + i).content());
+                }
+            } finally {
+                VirtualThreadSupport.setForcePlatformForTests(false);
+            }
+        }
+    }
+
+    @Test
     void readOnlyCallsInOneStepRunInParallelAndKeepResultOrder() {
         java.util.concurrent.atomic.AtomicInteger active = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger peak = new java.util.concurrent.atomic.AtomicInteger();

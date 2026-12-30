@@ -88,14 +88,11 @@ public final class RescueService {
     private final @Nullable org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation;
     private final @Nullable java.util.function.IntSupplier panelPort;
     private final @Nullable java.util.function.BooleanSupplier tlsActive;
-    // A cached daemon pool rather than virtual threads: the panel jar compiles to
-    // the Java 17 API, and a rescue turn blocks on SSE reads and approval waits,
-    // which a platform thread carries just as well at one active turn per session.
-    private final ExecutorService executor = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "rescue-turn");
-        thread.setDaemon(true);
-        return thread;
-    });
+    // On Java 21+ runs turns on virtual threads (SSE HTTP streams and approval
+    // waits are pure Java IO, ideal for unmounting); on Java 17 automatically
+    // falls back to the cached daemon platform pool. Child process waitpid
+    // threads remain platform threads via VirtualThreadSupport.startPlatform.
+    private final ExecutorService executor = org.hdsl.rescue.core.VirtualThreadSupport.newPerTaskExecutor("rescue-turn");
     private static final java.util.concurrent.ScheduledExecutorService UTILITY_WATCHER =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "rescue-utility-watch");

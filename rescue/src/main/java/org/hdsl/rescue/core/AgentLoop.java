@@ -97,14 +97,12 @@ public final class AgentLoop {
     /// gets them, just in waves, so a single step cannot spawn unbounded
     /// processes or connections.
     private static final int MAX_PARALLEL_TOOLS = 8;
-    /// Daemon pool for concurrent read-only tool calls in one model step.
-    /// A cached pool rather than the common ForkJoin pool: tools block on
-    /// process I/O and approvals, which must not starve the shared pool.
-    private static final ExecutorService PARALLEL_POOL = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "rescue-tool");
-        thread.setDaemon(true);
-        return thread;
-    });
+    /// Daemon executor for concurrent read-only tool calls in one model step.
+    /// Uses virtual threads on Java 21+ and a cached daemon platform pool on 17.
+    /// Verified on JDK 21 via javap: Process.waitFor() parks on a ReentrantLock
+    /// Condition (native waitpid runs on the JVM's internal reaper platform
+    /// threads), so process execution here does not pin virtual-thread carriers.
+    private static final ExecutorService PARALLEL_POOL = VirtualThreadSupport.newPerTaskExecutor("rescue-tool");
     private static final ScheduledExecutorService CANCEL_WATCHER = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "rescue-cancel-watch");
         thread.setDaemon(true);
