@@ -46,6 +46,18 @@ public final class RunCommandTool implements Tool {
     private record Runtime(String name, List<String> prefix) {
     }
 
+    /// PowerShell 命令通过 `-EncodedCommand`（UTF-16LE Base64）传入，避免 Java ProcessBuilder
+    /// 与 Windows PowerShell 5.1 之间对双引号的二次解析/转义丢失。面板侧硬阻断与审批仍然
+    /// 针对原始 `command` 文本执行（在 buildArgv 之前），不绕过安全审查。
+    static String powerShellEncodedCommand(String command) {
+        byte[] utf16 = command.getBytes(StandardCharsets.UTF_16LE);
+        return java.util.Base64.getEncoder().encodeToString(utf16);
+    }
+
+    static String decodePowerShellEncodedCommand(String encoded) {
+        return new String(java.util.Base64.getDecoder().decode(encoded), StandardCharsets.UTF_16LE);
+    }
+
     private static volatile Runtime cachedRuntime;
 
     @Override
@@ -70,9 +82,9 @@ public final class RunCommandTool implements Tool {
                 + "environment (no panel credentials; CA certs and toolchain caches preserved). "
                 + "Do not run interactive or never-exiting commands. Long commands: use run_in_background=true and manage "
                 + "them with TaskOutput/TaskList/TaskStop/WaitFor; the process tree is killed on timeout or cancellation. "
-                + "Use && for dependent commands and parallel tool calls for independent read-only commands. "
+                + "Use && for dependent commands on POSIX shells (or cmd); on Windows PowerShell 5.1 use `;` instead of `&&`. "
                 + "Avoid paths outside the working directory and superuser privileges unless the user asked; run "
-                + "git commit/push/reset/rebase only when the user asked. Run `which <cmd>` before relying on uncommon tools.";
+                + "git commit/push/reset/rebase only when the user asked. Run `which <cmd>` (or `where.exe` on Windows) before relying on uncommon tools.";
     }
 
     @Override
@@ -434,8 +446,18 @@ public final class RunCommandTool implements Tool {
 
     private static List<String> buildArgv(Runtime runtime, String command) {
         if (runtime != null) {
-            List<String> argv = new ArrayList<>(runtime.prefix());
-            argv.add(command);
+            List<String> argv = new ArrayList<>();
+            if ("powershell".equals(runtime.name()) || "pwsh".equals(runtime.name())) {
+                // 去掉末尾的 -Command，改用 -EncodedCommand 传原始脚本文本
+                for (String s : runtime.prefix()) {
+                    if (!"-Command".equalsIgnoreCase(s)) argv.add(s);
+                }
+                argv.add("-EncodedCommand");
+                argv.add(powerShellEncodedCommand(command));
+            } else {
+                argv.addAll(runtime.prefix());
+                argv.add(command);
+            }
             return argv;
         }
         List<String> argv = new ArrayList<>();
@@ -478,24 +500,71 @@ public final class RunCommandTool implements Tool {
     }
 
     private static Runtime detectWindowsRuntime() {
-        if (probeWindows("pwsh")) {
-            return new Runtime("pwsh", List.of("pwsh", "-NoProfile", "-NonInteractive", "-Command"));
-        }
-        if (probeWindows("powershell")) {
-            return new Runtime("powershell",
-                    List.of("powershell", "-NoProfile", "-NonInteractive", "-Command"));
-        }
-        if (probeWindows("cmd")) {
-            return new Runtime("cmd", List.of("cmd", "/d", "/s", "/c"));
+        for (Runtime r : windowsCandidates()) {
+            if (probeWindows(r.name(), r.prefix())) {
+                return r;
+            }
         }
         return null;
     }
 
-    private static boolean probeWindows(String exe) {
+    /// Windows shell 候选（与画像共用同一顺序：pwsh → powershell → cmd）。
+    static List<Runtime> windowsCandidates() {
+        List<Runtime> list = new ArrayList<>();
+        list.add(new Runtime("pwsh", List.of("pwsh", "-NoProfile", "-NonInteractive", "-Command")));
+        // 优先使用真实系统目录下的 powershell.exe（系统可能装在 G: 等非 C 盘），再尝试 PATH 上的 powershell
+        String sysRoot = System.getenv("SystemRoot");
+        String psAbs = (sysRoot != null && !sysRoot.isBlank())
+                ? Path.of(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString() : null;
+        if (psAbs != null && Files.isExecutable(Path.of(psAbs))) {
+            list.add(new Runtime("powershell", List.of(psAbs, "-NoProfile", "-NonInteractive", "-Command")));
+        }
+        list.add(new Runtime("powershell", List.of("powershell", "-NoProfile", "-NonInteractive", "-Command")));
+        String cmdAbs = (sysRoot != null && !sysRoot.isBlank())
+                ? Path.of(sysRoot, "System32", "cmd.exe").toString() : null;
+        if (cmdAbs != null && Files.isExecutable(Path.of(cmdAbs))) {
+            list.add(new Runtime("cmd", List.of(cmdAbs, "/d", "/s", "/c")));
+        }
+        list.add(new Runtime("cmd", List.of("cmd", "/d", "/s", "/c")));
+        return list;
+    }
+
+    /// 供 EnvProfile 零 fork 使用：根据候选可执行文件是否真实存在，返回实际会选用的 shell 名称。
+    static String describeExpectedWindowsShell() {
+        for (Runtime r : windowsCandidates()) {
+            String exe = r.prefix().get(0);
+            if (exe.contains("\\") || exe.contains("/")) {
+                if (Files.isExecutable(Path.of(exe))) return r.name();
+            } else {
+                if (findOnPath(exe + ".exe") != null) return r.name();
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable String findOnPath(String exeName) {
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv == null) return null;
+        for (String dir : pathEnv.split(";")) {
+            if (dir.isBlank()) continue;
+            try {
+                Path p = Path.of(dir, exeName);
+                if (Files.isExecutable(p) && !Files.isDirectory(p)) return p.toString();
+            } catch (Exception ignored) { }
+        }
+        return null;
+    }
+
+    private static boolean probeWindows(String exe, List<String> prefix) {
         try {
-            List<String> argv = "cmd".equals(exe)
-                    ? List.of(exe, "/d", "/c", "exit 0")
-                    : List.of(exe, "-NoProfile", "-NonInteractive", "-Command", "exit 0");
+            List<String> argv = new ArrayList<>(prefix);
+            if ("cmd".equals(exe)) {
+                argv.add("exit 0");
+            } else {
+                argv.remove("-Command");
+                argv.add("-EncodedCommand");
+                argv.add(powerShellEncodedCommand("exit 0"));
+            }
             Process p = new ProcessBuilder(argv)
                     .redirectErrorStream(true).start();
             p.getInputStream().readAllBytes();

@@ -150,4 +150,11 @@ class PureJavaToolsTest {
         assertTrue(env.contains("运行环境") || env.contains("shell="), env);
         assertTrue(env.contains("纯 Java 兜底"), env);
     }
+
+    @Test
+    void powerShellEncodedCommandRoundTripsQuotesDollarAndBackticks() {
+        String ps = "Write-Output \"hello world\"; $x = \"ComSpec=$env:ComSpec\"; `n";
+        String encoded = RunCommandTool.powerShellEncodedCommand(ps);
+        assertEquals(ps, RunCommandTool.decodePowerShellEncodedCommand(encoded));
+    }
 }

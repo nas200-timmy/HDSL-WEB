@@ -40,4 +40,22 @@ class HostPlatformTest {
         assertTrue(p.contains("/usr/sbin"), p);
         assertTrue(p.contains("/bin"), p);
     }
+
+    @Test
+    void windowsDefaultPathNeverHardcodesCDriveAndKeepsParentPath() {
+        String merged = HostPlatform.mergeWindowsPath(
+                "F:\\tools\\node-v22;C:\\WINDOWS\\system32;F:\\tools\\node-v22",
+                "G:\\WINDOWS", null);
+        assertTrue(merged.contains("F:\\tools\\node-v22"), merged);
+        assertTrue(merged.contains("G:\\WINDOWS\\System32"), merged);
+        assertTrue(merged.endsWith("G:\\WINDOWS"), merged);
+        // 去重（大小写不敏感），C:\WINDOWS\system32 不应重复追加
+        String lower = merged.toLowerCase(java.util.Locale.ROOT);
+        assertEquals(lower.indexOf("c:\\windows\\system32"), lower.lastIndexOf("c:\\windows\\system32"));
+
+        // 只有 ComSpec 时也能推导出 G:\WINDOWS
+        String fromComSpec = HostPlatform.mergeWindowsPath("D:\\bin",
+                null, "G:\\WINDOWS\\system32\\cmd.exe");
+        assertTrue(fromComSpec.contains("G:\\WINDOWS\\System32"), fromComSpec);
+    }
 }

@@ -78,7 +78,11 @@ public final class HostPlatform {
 
     public static String defaultPath() {
         if (isWindows()) {
-            return "C:\\Windows\\System32;C:\\Windows";
+            // Windows 系统盘不一定是 C:（可能在 G: 等盘符），必须取 %SystemRoot% / %ComSpec%，
+            // 同时保留面板已有 PATH 里的 Node/git/Python 等工具链目录。
+            String sysRoot = System.getenv("SystemRoot");
+            String comSpec = System.getenv("ComSpec");
+            return mergeWindowsPath(System.getenv("PATH"), sysRoot, comSpec);
         }
         String current = System.getenv("PATH");
         // 保留面板已有的额外工具链路径（如托管 Node），并保证系统关键目录都在。
@@ -93,6 +97,44 @@ public final class HostPlatform {
             return String.join(java.io.File.pathSeparator, parts);
         }
         return POSIX_DEFAULT_PATH;
+    }
+
+    /// 合并 Windows PATH：保留父进程 PATH（大小写不敏感去重），并补上真实的
+    /// `%SystemRoot%\System32` 与 `%SystemRoot%`（或从 ComSpec 父目录推导系统目录），
+    /// 绝不写死 `C:\Windows`。
+    static String mergeWindowsPath(@Nullable String parentPath, @Nullable String systemRoot,
+                                   @Nullable String comSpec) {
+        List<String> parts = new ArrayList<>();
+        if (parentPath != null) {
+            for (String p : parentPath.split(";")) {
+                addUniqueIgnoreCase(parts, p);
+            }
+        }
+        String root = systemRoot;
+        if ((root == null || root.isBlank()) && comSpec != null && !comSpec.isBlank()) {
+            // 例如 G:\WINDOWS\system32\cmd.exe -> G:\WINDOWS（正反斜杠都兼容）
+            String norm = comSpec.trim().replace('/', '\\');
+            int lastSlash = norm.lastIndexOf('\\');
+            if (lastSlash > 0) {
+                String parent = norm.substring(0, lastSlash);
+                int secondLast = parent.lastIndexOf('\\');
+                if (secondLast > 0) root = parent.substring(0, secondLast);
+            }
+        }
+        if (root != null && !root.isBlank()) {
+            root = root.replaceAll("[\\\\/]+$", "");
+            addUniqueIgnoreCase(parts, root + "\\System32");
+            addUniqueIgnoreCase(parts, root);
+        }
+        return String.join(";", parts);
+    }
+
+    private static void addUniqueIgnoreCase(List<String> parts, String p) {
+        if (p == null || p.isBlank()) return;
+        for (String existing : parts) {
+            if (existing.equalsIgnoreCase(p)) return;
+        }
+        parts.add(p);
     }
 
     /// 跨平台 effective uid：
