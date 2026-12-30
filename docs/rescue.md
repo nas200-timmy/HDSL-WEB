@@ -157,7 +157,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   **子 Agent 模型选择与会话强制策略**：默认子 Agent 使用主会话当前模型（不传 `model` 时行为与此前完全一致）；
   需要「旗舰起草/架构审查 + flash 廉价执行」搭配时，主 Agent 可在 `Agent` 工具里显式传 `model`（可选 `model_connection_id` 跨账户指定），
   并用内置核心工具 `SubagentModels` 查询当前可调用的模型 id、所属连接/账户与计费类型（不传 `model` 且未设策略时跟主会话模型）；
-  用户还可在 `/rescue` 工作台与统一实例页对话面板顶栏点「子模型」打开「子 Agent 模型策略」设置会话级强制模型（接口 `POST /api/rescue/sessions/{id}/subagent-model` `{connectionId, model}`，`model` 为空即解除强制恢复默认跟随），设置以 `subagent_model_policy` 事件写入 JSONL 并在 `SessionStore.rewriteWithUsage` 中保留（会话压缩/撤回后仍生效，分叉会话同样继承）；强制开启时所有新建子 Agent 忽略/拒绝其它模型参数、resume 不同模型的旧子 Agent 会被明确拒绝并提示新建，`SubagentModels` 只返回被允许的模型，强制约束也会通过运行时上下文增量提醒同步给主模型；跨模型/跨账户派生时子 Agent 使用目标模型自身的思考默认档（避免把旗舰 high/xhigh 强加给 flash 抬价或报 400），同模型仍继承会话思考挡位；
+  用户还可在 `/rescue` 工作台与统一实例页对话面板顶栏点「子模型」打开「子 Agent 模型策略」设置会话级模型策略（接口 `POST /api/rescue/sessions/{id}/subagent-model` `{connectionId, model, mode}`，`model` 为空即解除恢复默认跟随；`mode` = `preferred` 常用默认 / `enforced` 强制锁定），选择器复用聊天页 `ModelPicker`（搜索 + 来源/品牌折叠 + 能力徽标），设置以 `subagent_model_policy` 事件写入 JSONL 并在 `SessionStore.rewriteWithUsage` 中保留（会话压缩/撤回后仍生效，分叉会话同样继承）；`preferred` 模式下不传 model 时优先用该模型、显式传其它模型仍允许；`enforced` 模式下所有新建子 Agent 忽略/拒绝其它模型参数、resume 不同模型的旧子 Agent 会被明确拒绝并提示新建，`SubagentModels` 只返回被允许的模型，强制约束也会通过运行时上下文增量提醒同步给主模型；跨模型/跨账户派生时子 Agent 使用目标模型自身的思考默认档（避免把旗舰 high/xhigh 强加给 flash 抬价或报 400），同模型仍继承会话思考挡位；
   所有子 Agent 不可递归派生 Agent，并继承父会话工作区、计划模式与权限模式。
   `Agent` 新任务支持 `description` / `subagent_type` / `prompt`、可选 `model` 与 `model_connection_id`（跨账户模型）与
   `run_in_background`；每次结果都返回稳定的 `agent_id`。继续已有子 Agent 用

@@ -378,6 +378,9 @@ public final class RescueService {
         /// every sub-agent — new or resumed — is restricted to this connection+model).
         volatile @Nullable String subagentModelConnectionId;
         volatile String subagentModel = "";
+        /// `preferred` = default sub-agent model, explicit overrides remain allowed;
+        /// `enforced` = hard session lock for new and resumed sub-agents.
+        volatile String subagentModelMode = "preferred";
         volatile Path workspace;
         volatile boolean titleAuto;
         volatile int contextWindow;
@@ -1051,6 +1054,9 @@ public final class RescueService {
                 session.subagentModel = policy[1];
                 session.subagentModelConnectionId = policy[0];
             }
+            // Backward compatible: sessions persisted before this field existed stay enforced.
+            String savedMode = store.lastSubagentModelPolicyMode(id);
+            session.subagentModelMode = savedMode == null ? "enforced" : savedMode;
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
             session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
@@ -1370,6 +1376,8 @@ public final class RescueService {
         if (session.subagentModelConnectionId != null) {
             o.addProperty("subagentModelConnectionId", session.subagentModelConnectionId);
         }
+        o.addProperty("subagentModelMode", session.subagentModel == null || session.subagentModel.isBlank()
+                ? "inherit" : session.subagentModelMode);
         fillContextInfo(o, session);
         o.addProperty("protocol", session.connection.protocol());
         o.addProperty("baseUrl", session.connection.base());
@@ -1778,6 +1786,17 @@ public final class RescueService {
     /// parent session model by default again). Otherwise the model must exist
     /// on `connectionId` (or on one of the user's accounts when connectionId is blank).
     public JsonObject setSubagentModelPolicy(String id, @Nullable String connectionId, @Nullable String model) {
+        return setSubagentModelPolicy(id, connectionId, model, null);
+    }
+
+    /// `mode` = `preferred` (default model, explicit overrides still work) or
+    /// `enforced` (hard lock for new and resumed sub-agents). Null/legacy means enforced.
+    public JsonObject setSubagentModelPolicy(String id, @Nullable String connectionId, @Nullable String model,
+                                             @Nullable String mode) {
+        String nextMode = mode == null || mode.isBlank() ? "enforced" : mode.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!nextMode.equals("preferred") && !nextMode.equals("enforced")) {
+            throw new IllegalArgumentException("无效的子 Agent 模型策略模式: " + mode);
+        }
         RescueSession session = resolveSession(id);
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
         String nextModel = model == null ? "" : model.trim();
@@ -1792,8 +1811,10 @@ public final class RescueService {
             nextConn = resolved.model().equals(nextModel) ? findConnectionIdFor(resolved, nextConn, nextModel) : nextConn;
         }
         session.subagentModel = nextModel;
+        session.subagentModelMode = nextMode;
         session.subagentModelConnectionId = nextModel.isEmpty() ? null : nextConn;
         JsonObject ev = event("subagent_model_policy", "model", nextModel);
+        ev.addProperty("mode", nextMode);
         if (session.subagentModelConnectionId != null) {
             ev.addProperty("connectionId", session.subagentModelConnectionId);
         }
@@ -1851,13 +1872,16 @@ public final class RescueService {
     private JsonObject subagentModelPolicyJson(RescueSession session) {
         JsonObject p = new JsonObject();
         boolean forced = session.subagentModel != null && !session.subagentModel.isBlank();
-        p.addProperty("enforced", forced);
+        p.addProperty("enforced", forced && "enforced".equals(session.subagentModelMode));
+        p.addProperty("mode", forced ? session.subagentModelMode : "inherit");
         if (forced) {
             p.addProperty("model", session.subagentModel);
             if (session.subagentModelConnectionId != null) {
                 p.addProperty("connectionId", session.subagentModelConnectionId);
             }
-            p.addProperty("description", "本会话强制所有子 Agent 使用模型 " + session.subagentModel + "；忽略/拒绝其它 model 参数");
+            p.addProperty("description", "enforced".equals(session.subagentModelMode)
+                    ? "本会话强制所有子 Agent 使用模型 " + session.subagentModel + "；忽略/拒绝其它 model 参数"
+                    : "本会话默认子 Agent 模型为 " + session.subagentModel + "；主 Agent 仍可显式传其它 model 灵活覆盖");
         } else {
             p.addProperty("model", session.connection.model());
             if (session.connectionId != null) p.addProperty("connectionId", session.connectionId);
@@ -1870,7 +1894,8 @@ public final class RescueService {
     /// policy is active. Items carry exact `connectionId` + `model` + `billingKind`.
     private JsonArray subagentModelCatalogJson(RescueSession session) {
         JsonArray out = new JsonArray();
-        if (session.subagentModel != null && !session.subagentModel.isBlank()) {
+        if (session.subagentModel != null && !session.subagentModel.isBlank()
+                && "enforced".equals(session.subagentModelMode)) {
             String forcedCid = session.subagentModelConnectionId == null
                     ? session.connectionId : session.subagentModelConnectionId;
             ModelConnection c = resolveModelAcrossAccounts(session.subagentModelConnectionId,
@@ -2211,9 +2236,13 @@ public final class RescueService {
             lines.add("计划模式: 关闭");
         }
         if (session.subagentModel != null && !session.subagentModel.isBlank()) {
-            lines.add("子 Agent 强制模型约束: 本会话所有子 Agent 只能使用模型 " + session.subagentModel
-                    + "（连接 " + (session.subagentModelConnectionId == null ? "自动" : session.subagentModelConnectionId)
-                    + "）。调用 Agent 工具时无需传 model 参数，也不要传其它模型；resume 旧模型不符的子 Agent 会被拒绝。");
+            if ("preferred".equals(session.subagentModelMode)) {
+                lines.add("子 Agent 常用模型: " + session.subagentModel + "（不传 model 时优先使用；你仍可显式传其它 model 灵活覆盖；仅「强制限定」才会拒绝其它模型）。");
+            } else {
+                lines.add("子 Agent 强制模型约束: 本会话所有子 Agent 只能使用模型 " + session.subagentModel
+                        + "（连接 " + (session.subagentModelConnectionId == null ? "自动" : session.subagentModelConnectionId)
+                        + "）。调用 Agent 工具时无需传 model 参数，也不要传其它模型；resume 旧模型不符的子 Agent 会被拒绝。");
+            }
         }
         String agents = workspaceInstructions(ws);
         if (agents != null) {
@@ -4566,7 +4595,8 @@ public final class RescueService {
     private ModelConnection subagentConnection(RescueSession parent, @Nullable JsonObject record,
                                                @Nullable String requestedModel,
                                                @Nullable String requestedConnectionId) {
-        boolean policyActive = parent.subagentModel != null && !parent.subagentModel.isBlank();
+        boolean policyActive = parent.subagentModel != null && !parent.subagentModel.isBlank()
+                && "enforced".equals(parent.subagentModelMode);
         if (record != null) {
             String savedCid = record.has("connectionId") ? record.get("connectionId").getAsString()
                     : parent.connectionId;
@@ -4600,11 +4630,20 @@ public final class RescueService {
                     ? record.get("reasoningLevel").getAsString() : parent.reasoningLevel);
         }
 
-        // New sub-agent: policy overrides any explicit model.
-        String effectiveModel = policyActive ? parent.subagentModel : (requestedModel == null ? "" : requestedModel.trim());
+        // New sub-agent: enforced policy overrides any explicit model; preferred model is a default only.
+        boolean preferredModel = !policyActive && parent.subagentModel != null && !parent.subagentModel.isBlank();
+        String effectiveModel = policyActive
+                ? parent.subagentModel
+                : preferredModel ? parent.subagentModel : (requestedModel == null ? "" : requestedModel.trim());
         String effectiveCid = policyActive
                 ? (parent.subagentModelConnectionId != null ? parent.subagentModelConnectionId : requestedConnectionId)
                 : requestedConnectionId;
+        if (preferredModel && requestedModel != null && !requestedModel.isBlank()) {
+            effectiveModel = requestedModel.trim();
+        }
+        if (preferredModel && effectiveCid == null && (requestedModel == null || requestedModel.isBlank())) {
+            effectiveCid = parent.subagentModelConnectionId;
+        }
 
         if (policyActive && requestedModel != null && !requestedModel.isBlank()
                 && !policyModelMatches(parent.subagentModel, requestedModel)) {

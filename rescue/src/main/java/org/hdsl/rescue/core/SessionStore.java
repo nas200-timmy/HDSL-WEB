@@ -230,6 +230,17 @@ public final class SessionStore {
         return out;
     }
 
+    public @Nullable String lastSubagentModelPolicyMode(String sessionId) throws IOException {
+        String mode = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "subagent_model_policy".equals(line.get("type").getAsString())
+                    && line.has("mode")) {
+                mode = line.get("mode").getAsString();
+            }
+        }
+        return mode;
+    }
+
     /// The most recent persisted permission mode for a session, or null.
     public @Nullable String lastPermissionMode(String sessionId) throws IOException {
         String mode = null;

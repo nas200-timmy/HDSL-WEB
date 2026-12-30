@@ -221,7 +221,17 @@ class RescueSubagentModelPolicyTest {
                 }
             }
 
-            // 8. Clearing the policy restores inherit-main behavior.
+            // 8. preferred mode: explicit override is allowed; resume keeps its own model.
+            reloaded.setSubagentModelPolicy(id, cid, "flash-lite", "preferred");
+            Object preferredSession = policySessionObj(reloaded, id);
+            ModelConnection preferredConn = (ModelConnection) subConn.invoke(reloaded, preferredSession,
+                    null, "other-flagship", null);
+            assertEquals("other-flagship", preferredConn.model(), "preferred mode must allow explicit override");
+            ModelConnection preferredDefault = (ModelConnection) subConn.invoke(reloaded, preferredSession,
+                    null, null, null);
+            assertEquals("flash-lite", preferredDefault.model(), "preferred mode defaults to its model when omitted");
+
+            // 9. Clearing the policy restores inherit-main behavior.
             JsonObject sClear = reloaded.setSubagentModelPolicy(id, null, "");
             assertEquals("", sClear.get("subagentModel").getAsString());
         } finally {

@@ -452,13 +452,15 @@ public final class RuntimeTools {
                     + "later turn; continue other work instead of polling. When the next step needs the result, use the "
                     + "foreground. Every result includes agent_id. To continue the same agent with its prior context, "
                     + "call Agent(resume=agent_id, prompt=...); do not pass subagent_type or model when resuming. "
-                    + "Model choice: by default a new sub-agent uses your own current model (omit `model`). When "
+                    + "Model choice: a new sub-agent uses the session's preferred sub-agent model if set, else your own "
+                    + "current model (omit `model`). When "
                     + "delegating routine/bulk execution (search sweeps, mechanical edits, test runs, boilerplate) you "
                     + "may explicitly set `model` to a cheap/fast model id (e.g. a flash model) while keeping flagship "
                     + "reasoning/architecture review in yourself — the recommended 'flagship designs, flash executes' "
-                    + "pattern. Pass `model_connection_id` too when the target model belongs to another account. Use "
+                    + "pattern. Explicit model overrides remain allowed for a preferred model. Pass `model_connection_id` "
+                    + "too when the target model belongs to another account. Use "
                     + "SubagentModels to list callable model ids and connection ids, or when unsure what is available. "
-                    + "If the session enforces a sub-agent model policy, that policy wins over `model`.";
+                    + "Only an enforced sub-agent model policy overrides/rejects an explicit `model`.";
         }
 
         @Override

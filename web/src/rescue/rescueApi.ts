@@ -156,9 +156,11 @@ export interface RescueSession {
   permissionMode: string;
   /** 思考挡位；空字符串 = 模型默认。与聊天页 ThinkingPicker 的取值一致。 */
   reasoningLevel?: string;
-  /** 会话级强制子 Agent 模型（空字符串 = 不强制，默认跟随主会话）。 */
+  /** 会话级子 Agent 模型（空 = 不设置，默认跟随主会话）。 */
   subagentModel?: string;
   subagentModelConnectionId?: string;
+  /** `preferred` = 常用默认模型，仍可显式覆盖；`enforced` = 强制锁定；`inherit` = 跟随主会话。 */
+  subagentModelMode?: string;
   running: boolean;
   /** 当前这一步模型正在流式输出的思考/正文（尚未写入 history，断线重连快照用）。 */
   liveThinking?: string;
@@ -470,8 +472,8 @@ export const rescueApi = {
     ),
   setModel: (id: string, connectionId: string | undefined, model: string | undefined) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/model`, jsonInit("POST", { connectionId, model })),
-  setSubagentModelPolicy: (id: string, connectionId: string | undefined, model: string | undefined) =>
-    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/subagent-model`, jsonInit("POST", { connectionId, model })),
+  setSubagentModelPolicy: (id: string, connectionId: string | undefined, model: string | undefined, mode: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/subagent-model`, jsonInit("POST", { connectionId, model, mode })),
   setReasoning: (id: string, level: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/reasoning`, jsonInit("POST", { level })),
   uploadAttachment: (sessionId: string | undefined, file: File) => {

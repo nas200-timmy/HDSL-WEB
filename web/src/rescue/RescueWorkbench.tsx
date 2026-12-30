@@ -896,10 +896,12 @@ export function RescueWorkbench() {
           break;
         case "subagent_model_policy": {
           const nextModel = typeof event.model === "string" ? event.model : "";
+          const nextMode = typeof event.mode === "string" ? event.mode : "";
           setCurrent((c) => (c ? {
             ...c,
             subagentModel: nextModel,
             subagentModelConnectionId: nextModel ? event.connectionId : undefined,
+            subagentModelMode: nextModel ? nextMode : "inherit",
           } : c));
           break;
         }
@@ -2535,8 +2537,8 @@ export function RescueWorkbench() {
           <button
             className={`rw-tag${current?.subagentModel ? " plan" : ""}`}
           title={current?.subagentModel
-            ? `子 Agent 强制：${current.subagentModel}（点击修改）`
-            : "子 Agent 模型策略（默认跟随主会话）"}
+            ? (current.subagentModelMode === "enforced" ? "子 Agent 强制限定：" : "子 Agent 常用模型：") + current.subagentModel
+            : "子 Agent 模型策略（跟随 / 常用 / 强制）"}
             disabled={!current}
             onClick={() => setSubModelDialogOpen(true)}
           >
@@ -3372,6 +3374,7 @@ export function RescueWorkbench() {
             open={subModelDialogOpen}
             session={current}
             connections={bootstrap?.connections ?? []}
+            groups={modelGroups}
             onClose={() => setSubModelDialogOpen(false)}
             onUpdated={(updated) => setCurrent(updated)}
             onError={(msg) => setError(msg)}
