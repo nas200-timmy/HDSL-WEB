@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 
 /// One running agent TUI, detached from any viewer.
@@ -58,7 +59,9 @@ public final class TerminalSession {
     private final Pty pty;
     private final byte[] replay;
     private final Object lock = new Object();
-    private final List<TerminalSink> sinks = new ArrayList<>();
+    /// CopyOnWriteArrayList: a sink that fails and detaches itself inside
+    /// data() (or exited()) must not invalidate iteration on the pump thread.
+    private final List<TerminalSink> sinks = new CopyOnWriteArrayList<>();
     /// Only ever read and written under [lock], like [sinks]: the exit path
     /// takes its snapshot inside that lock.
     private final List<Runnable> exitListeners = new ArrayList<>();
@@ -225,10 +228,13 @@ public final class TerminalSession {
             while ((n = output.read(buffer, 0, buffer.length)) >= 0) {
                 broadcast(buffer, 0, n);
             }
-        } catch (IOException ignored) {
-            // The PTY was closed under us (shutdown or a broken child); the
-            // exit path below still runs and reports it, and the byte count it
-            // reads is the one this pump actually saw.
+        } catch (IOException | RuntimeException e) {
+            // The PTY was closed under us (shutdown or a broken child), or a
+            // viewer sink misbehaved unexpectedly: a viewer must never take down
+            // the pump. Normal send failures detach the viewer themselves; this
+            // catch is the last line of defence so the exit path below still runs.
+            Logger.LOG.warning("Terminal pump ended with " + e.getClass().getSimpleName()
+                    + " for " + instanceId + ": " + e.getMessage());
         } finally {
             int code = pty.waitFor();
             exitCode = code;
@@ -249,15 +255,28 @@ public final class TerminalSession {
                 // caller that lost the race against this block finds EXITED and
                 // runs its listener itself.
                 state = State.EXITED;
-                for (TerminalSink sink : sinks) {
-                    sink.exited(code);
-                }
-                sinks.clear();
                 listeners = new ArrayList<>(exitListeners);
+            }
+            // Notify outside the session lock and tolerate failing viewers so
+            // one broken sink cannot starve remaining viewers, the exit latch,
+            // or exitListeners.
+            List<TerminalSink> toNotify;
+            synchronized (lock) {
+                toNotify = new ArrayList<>(sinks);
+                sinks.clear();
+            }
+            for (TerminalSink sink : toNotify) {
+                try {
+                    sink.exited(code);
+                } catch (RuntimeException ignored) {
+                }
             }
             exited.countDown();
             for (Runnable listener : listeners) {
-                listener.run();
+                try {
+                    listener.run();
+                } catch (RuntimeException ignored) {
+                }
             }
         }
     }
@@ -267,7 +286,16 @@ public final class TerminalSession {
             outputBytes += length;
             appendReplay(data, offset, length);
             for (TerminalSink sink : sinks) {
-                sink.data(data, offset, length);
+                try {
+                    sink.data(data, offset, length);
+                } catch (RuntimeException e) {
+                    // One failing viewer must neither break iteration nor stop
+                    // other viewers from receiving this chunk; drop it from the
+                    // live list so a persistently broken sink stops costing us.
+                    sinks.remove(sink);
+                    Logger.LOG.warning("Terminal sink failed and was detached (" + length
+                            + " bytes): " + e.getMessage());
+                }
             }
         }
     }
