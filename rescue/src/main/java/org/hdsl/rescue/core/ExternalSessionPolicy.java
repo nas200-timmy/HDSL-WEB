@@ -63,6 +63,56 @@ public final class ExternalSessionPolicy {
     private ExternalSessionPolicy() {
     }
 
+    public static final String TIER_DIAGNOSE = "diagnose";
+    public static final String TIER_READONLY = "readonly";
+    public static final String TIER_EXECUTE = "execute";
+    public static final String TIER_PROPOSE = "propose";
+
+    /// diagnose 档允许的唯一工具白名单：全部是只读、无副作用的诊断工具（不含任何 shell、文件或写工具）。
+    public static final Set<String> DIAGNOSE_ALLOWED_TOOLS = Set.of(
+            "panel_status", "panel_self_check", "panel_logs", "panel_diagnose_instance",
+            "panel_instances_list", "panel_mc_status", "panel_transcode_status",
+            "jvm_diag", "net_probe", "NetInfo",
+            "panel_node_status", "panel_models_list", "panel_accounts_list", "panel_config_show",
+            "panel_runtime_manage" // 下方仍按 RuntimePolicy 二次限制只读 action
+    );
+
+    /// 按档位做前置硬策略（接入真实工具执行链路：PermissionGate 钩子调用）。
+    /// @return null 允许；非 null 为拒绝原因（外部会话直接掐死该工具调用）。
+    public static @Nullable String checkToolCallForTier(@Nullable String tier,
+                                                        @Nullable String toolName,
+                                                        @Nullable JsonObject args) {
+        String t = tier == null ? TIER_READONLY : tier.trim().toLowerCase(Locale.ROOT);
+        switch (t) {
+            case TIER_PROPOSE -> {
+                return "外部提案档（propose）禁止直接执行任何工具：" + (toolName == null ? "" : toolName)
+                        + "（提案须由人工在网页批准后方可执行）";
+            }
+            case TIER_DIAGNOSE -> {
+                if (toolName == null || !DIAGNOSE_ALLOWED_TOOLS.contains(toolName)) {
+                    return "外部环境检查档（diagnose）仅开放只读诊断工具，禁止调用 " + toolName;
+                }
+                if ("panel_runtime_manage".equals(toolName) && RuntimePolicy.isMutating(args)) {
+                    return "外部环境检查档禁止 panel_runtime_manage 的变更动作";
+                }
+                return null;
+            }
+            default -> {
+                // readonly / execute（兼容旧 token）：沿用外部固定黑名单策略；readonly 额外禁写类文件工具与 shell。
+                String base = checkToolCall(toolName, args);
+                if (base != null) return base;
+                if ((TIER_READONLY.equals(t)) && isWriteLikeTool(toolName)) {
+                    return "外部只读档（readonly）禁止写操作与执行类工具：" + toolName;
+                }
+                return null;
+            }
+        }
+    }
+
+    private static boolean isWriteLikeTool(String name) {
+        return Set.of("Bash", "Write", "Edit", "Patch", "JsonEdit", "Download", "CopyDir", "Archive").contains(name);
+    }
+
     /// 外部会话固定使用的权限模式：必须是 ASK，防止 yolo/auto_edit 自动放行写操作与命令。
     public static PermissionMode forcedMode() {
         return PermissionMode.ASK;

@@ -63,6 +63,9 @@ public class ExternalTaskScheduler implements AutoCloseable {
 
         void cancel(String sessionId);
 
+        /** 将外部会话标记为指定执行档位（绑定策略 hook 与 ASK 模式）。 */
+        default void markExternal(String sessionId, String tier) {}
+
         boolean isBusy(String sessionId);
 
         /** 结构同 RescueService.externalTurnResult：answer/toolCalls/failedToolCalls/guardActions/modifiedFiles/trace/thinking。 */
@@ -105,6 +108,11 @@ public class ExternalTaskScheduler implements AutoCloseable {
         }
 
         @Override
+        public void markExternal(String sessionId, String tier) {
+            service.markExternalSession(sessionId, tier);
+        }
+
+        @Override
         public boolean isBusy(String sessionId) {
             return service.isExternalBusy(sessionId);
         }
@@ -128,6 +136,10 @@ public class ExternalTaskScheduler implements AutoCloseable {
         final int maxWallSeconds;
         final long submittedAt = System.currentTimeMillis();
 
+        /** 实际执行档位：默认等于提交 tier；propose 审批通过后改为 execute。 */
+        volatile String executionTier;
+        volatile boolean proposalRejected;
+        volatile boolean permitReleased;
         volatile long startedAt;
         volatile long finishedAt;
         volatile String status = "queued";
@@ -159,12 +171,13 @@ public class ExternalTaskScheduler implements AutoCloseable {
             this.include = include;
             this.maxToolCalls = maxToolCalls;
             this.maxWallSeconds = maxWallSeconds;
+            this.executionTier = tier;
         }
 
         boolean isTerminal() {
             String s = status;
             return "completed".equals(s) || "failed".equals(s) || "blocked".equals(s)
-                    || "cancelled".equals(s) || "error".equals(s);
+                    || "cancelled".equals(s) || "error".equals(s) || "rejected".equals(s);
         }
     }
 
@@ -293,9 +306,14 @@ public class ExternalTaskScheduler implements AutoCloseable {
                 }
                 tasks.put(task.taskId, task);
                 keepPermit = true; // 配额改由任务生命周期负责释放
-                executor.submit(() -> runTask(task));
-                boolean wait = !body.has("wait") || !body.get("wait").isJsonPrimitive()
-                        || body.get("wait").getAsBoolean();
+                boolean isProposal = ExternalTokenStore.TIER_PROPOSE.equals(reqTier.wire());
+                if (isProposal) {
+                    task.status = "propose_pending";
+                } else {
+                    executor.submit(() -> runTask(task));
+                }
+                boolean wait = !isProposal && (!body.has("wait") || !body.get("wait").isJsonPrimitive()
+                        || body.get("wait").getAsBoolean());
                 long waitSeconds = body.has("waitSeconds") && body.get("waitSeconds").isJsonPrimitive()
                         ? body.get("waitSeconds").getAsLong() : DEFAULT_WAIT_SECONDS;
                 if (waitSeconds <= 0) waitSeconds = DEFAULT_WAIT_SECONDS;
@@ -336,10 +354,14 @@ public class ExternalTaskScheduler implements AutoCloseable {
         ExternalTask task = taskId == null ? null : tasks.get(taskId);
         if (task == null || tokenId == null || !tokenId.equals(task.token.id)) return false;
         if (task.isTerminal()) return true;
-        task.cancelRequested = true;
-        task.status = "cancelled";
-        task.stopReason = "error";
-        task.finishedAt = System.currentTimeMillis();
+        synchronized (task) {
+            if (task.isTerminal()) return true;
+            task.cancelRequested = true;
+            task.status = "cancelled";
+            task.stopReason = "error";
+            task.finishedAt = System.currentTimeMillis();
+        }
+        releaseTaskPermit(task);
         String sid = task.sessionId;
         if (sid != null) {
             try {
@@ -351,6 +373,55 @@ public class ExternalTaskScheduler implements AutoCloseable {
             task.completionLock.notifyAll();
         }
         return true;
+    }
+
+    /** 审批通过提案：改为 execute 档位并交由后台 executor 执行。 */
+    public JsonObject approveProposal(String taskId) {
+        ExternalTask task = taskId == null ? null : tasks.get(taskId);
+        if (task == null) return error(404, "task_not_found", "任务不存在");
+        synchronized (task) {
+            if (!"propose_pending".equals(task.status)) {
+                return error(409, "not_pending", "任务不在待审批状态");
+            }
+            task.executionTier = ExternalTokenStore.TIER_EXECUTE;
+            task.status = "queued";
+        }
+        executor.submit(() -> runTask(task));
+        JsonObject out = new JsonObject();
+        out.addProperty("approved", true);
+        out.addProperty("status", task.status);
+        return out;
+    }
+
+    /** 拒绝提案：状态置 rejected 并释放占位并发配额。 */
+    public JsonObject rejectProposal(String taskId, @Nullable String reason) {
+        ExternalTask task = taskId == null ? null : tasks.get(taskId);
+        if (task == null) return error(404, "task_not_found", "任务不存在");
+        synchronized (task) {
+            if (!"propose_pending".equals(task.status)) {
+                return error(409, "not_pending", "任务不在待审批状态");
+            }
+            task.proposalRejected = true;
+            task.status = "rejected";
+            task.stopReason = "rejected_by_operator";
+            if (reason != null && !reason.isBlank()) task.errorMessage = reason;
+            task.finishedAt = System.currentTimeMillis();
+        }
+        releaseTaskPermit(task);
+        synchronized (task.completionLock) {
+            task.completionLock.notifyAll();
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("rejected", true);
+        return out;
+    }
+
+    private void releaseTaskPermit(ExternalTask task) {
+        synchronized (task) {
+            if (task.permitReleased) return;
+            task.permitReleased = true;
+        }
+        tokenStore.releaseConcurrency(task.token.id);
     }
 
     /** 吊销 token 或熔断时取消其名下所有未结束任务（供管理端点调用）。 */
@@ -420,7 +491,7 @@ public class ExternalTaskScheduler implements AutoCloseable {
             slot = sessionSlots.computeIfAbsent(task.token.id + "\u0000" + task.sessionKey,
                     k -> new SessionSlot());
         }
-        Object writeLock = needsWriteLock(task.tier) ? writeLocks.computeIfAbsent(task.workdir, k -> new Object()) : null;
+        Object writeLock = needsWriteLock(task.executionTier) ? writeLocks.computeIfAbsent(task.workdir, k -> new Object()) : null;
         try {
             if (slot != null) {
                 synchronized (slot.lock) {
@@ -430,7 +501,7 @@ public class ExternalTaskScheduler implements AutoCloseable {
                 runLocked(task, null, writeLock);
             }
         } finally {
-            tokenStore.releaseConcurrency(task.token.id);
+            releaseTaskPermit(task);
             if (task.finishedAt == 0) task.finishedAt = System.currentTimeMillis();
             synchronized (task.completionLock) {
                 task.completionLock.notifyAll();
@@ -473,6 +544,8 @@ public class ExternalTaskScheduler implements AutoCloseable {
             } else {
                 task.sessionId = sid;
             }
+            String executionTier = task.executionTier != null ? task.executionTier : task.tier;
+            client.markExternal(sid, executionTier);
             String text = buildExternalPrompt(task.token.label, task.taskId, task.prompt);
             long since = System.currentTimeMillis();
             boolean started = client.sendMessage(sid, text);
@@ -637,6 +710,14 @@ public class ExternalTaskScheduler implements AutoCloseable {
         JsonObject o = new JsonObject();
         o.addProperty("taskId", t.taskId);
         o.addProperty("status", t.status);
+        if ("propose_pending".equals(t.status)) {
+            JsonObject proposal = new JsonObject();
+            proposal.addProperty("prompt", t.prompt);
+            proposal.addProperty("workdir", t.workdir);
+            proposal.addProperty("label", t.token.label);
+            proposal.addProperty("submittedAt", t.submittedAt);
+            o.add("proposal", proposal);
+        }
         o.addProperty("answer", t.answer == null ? "" : t.answer);
         o.addProperty("sessionId", t.sessionId);
         o.addProperty("requestId", t.requestId);
@@ -745,7 +826,7 @@ public class ExternalTaskScheduler implements AutoCloseable {
 
     private static int tierRank(ExternalTokenStore.Tier t) {
         return switch (t) {
-            case READONLY -> 0;
+            case DIAGNOSE, READONLY -> 0;
             case PROPOSE -> 1;
             case EXECUTE -> 2;
         };

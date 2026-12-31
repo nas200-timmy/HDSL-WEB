@@ -3636,6 +3636,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rwx-token-row.revoked { opacity: 0.62; }
 .rwx-token-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .rwx-token-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 2px; }
+.rwx-tier.tier-diagnose { background: #dcfce7; color: #15803d; }
 .rwx-tier.tier-readonly { background: #dbeafe; color: #1d4ed8; }
 .rwx-tier.tier-execute { background: #ffedd5; color: #c2410c; }
 .rwx-tier.tier-propose { background: #f3e8ff; color: #7e22ce; }

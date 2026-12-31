@@ -409,6 +409,9 @@ public final class RescueService {
         volatile int contextMaxOutput;
         volatile PermissionMode mode;
         volatile PermissionGate activeGate;
+        /// Non-null when this session is driven by an external (loopback) caller; holds the
+        /// token tier (`diagnose` / `propose` / `execute` / `readonly`) enforced by ExternalSessionPolicy.
+        volatile @org.jetbrains.annotations.Nullable String externalTier;
         // Last runtime-context snapshot rendered into the history, so a change
         // can be sent as a short delta instead of the whole snapshot again.
         volatile String runtimeContextSnapshot;
@@ -1710,6 +1713,10 @@ public final class RescueService {
             Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), ws, uidIsolationBroken());
+            if (session.externalTier != null) {
+                gate.setExternalPolicyHook((tool, args) -> org.hdsl.rescue.core.ExternalSessionPolicy
+                        .checkToolCallForTier(session.externalTier, tool != null ? tool.name() : null, args));
+            }
             gate.setPermissionRules(permissionRules);
             session.activeGate = gate;
             installTaskListener(session);
@@ -2505,6 +2512,10 @@ public final class RescueService {
         }
         PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
                 panelJarPath, ProcessHandle.current().pid(), workspace, uidIsolationBroken());
+        if (session.externalTier != null) {
+            gate.setExternalPolicyHook((tTool, tArgs) -> org.hdsl.rescue.core.ExternalSessionPolicy
+                    .checkToolCallForTier(session.externalTier, tTool != null ? tTool.name() : null, tArgs));
+        }
         Decision decision = gate.decide(tool, args);
         if (decision == Decision.ALLOW) {
             session.approvals.resolve(pending.approvalId(), ApprovalBroker.Answer.once());
@@ -2585,6 +2596,28 @@ public final class RescueService {
         if (sessionId == null) return false;
         RescueSession session = sessions.get(sessionId);
         return session != null && session.running.get();
+    }
+
+    /// Marks a session as external (driven via /api/rescue-ext/*) with a specific tier so its
+    /// PermissionGate enforces ExternalSessionPolicy on every tool call. Idempotent.
+    public void markExternalSession(String sessionId, String tier) {
+        if (sessionId == null || tier == null) return;
+        RescueSession session = sessions.get(sessionId);
+        if (session == null) {
+            openSession(sessionId);
+            session = sessions.get(sessionId);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + sessionId);
+        synchronized (session) {
+            session.externalTier = tier;
+            session.mode = PermissionMode.ASK;
+            if (session.activeGate != null) {
+                session.activeGate.setMode(PermissionMode.ASK);
+                final String t = tier;
+                session.activeGate.setExternalPolicyHook((tool, args) -> org.hdsl.rescue.core.ExternalSessionPolicy
+                        .checkToolCallForTier(t, tool != null ? tool.name() : null, args));
+            }
+        }
     }
 
     /// Read-only summary of the current turn for the external task scheduler.

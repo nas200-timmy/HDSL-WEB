@@ -247,6 +247,20 @@ class ExternalTokenStoreTest {
         }
     }
 
+    @Test
+    void diagnoseTierAcceptedAndRoundTrips(@TempDir Path dir) {
+        ExternalTokenStore store = new ExternalTokenStore(dir);
+        assertEquals("diagnose", ExternalTokenStore.TIER_DIAGNOSE);
+        assertEquals(ExternalTokenStore.Tier.DIAGNOSE, ExternalTokenStore.Tier.fromWire("diagnose"));
+        assertEquals("diagnose", ExternalTokenStore.Tier.fromWire("diagnose").wire());
+        assertEquals(ExternalTokenStore.Tier.DIAGNOSE, ExternalTokenStore.Tier.DIAGNOSE);
+
+        var issued = store.issue("diag", "diagnose", null, null, null, null, null, null, null);
+        assertEquals("diagnose", issued.token().tier);
+        assertNotNull(store.authenticate(issued.plainToken()));
+        assertEquals("diagnose", store.authenticate(issued.plainToken()).tier);
+    }
+
     private static String sha256Hex(String s) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));

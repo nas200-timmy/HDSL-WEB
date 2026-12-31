@@ -52,6 +52,7 @@ import java.util.regex.Pattern;
  */
 public class ExternalTokenStore {
 
+    public static final String TIER_DIAGNOSE = "diagnose";
     public static final String TIER_READONLY = "readonly";
     public static final String TIER_EXECUTE = "execute";
     public static final String TIER_PROPOSE = "propose";
@@ -103,7 +104,9 @@ public class ExternalTokenStore {
         @SerializedName("execute")
         EXECUTE(TIER_EXECUTE),
         @SerializedName("propose")
-        PROPOSE(TIER_PROPOSE);
+        PROPOSE(TIER_PROPOSE),
+        @SerializedName("diagnose")
+        DIAGNOSE(TIER_DIAGNOSE);
 
         private final String wire;
 

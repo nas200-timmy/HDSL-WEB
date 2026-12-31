@@ -204,12 +204,32 @@ public final class PermissionGate {
         return null;
     }
 
+    /// Optional per-session external policy hook (installed only for external sessions;
+    /// null for human sessions, so existing behavior is unchanged).
+    @FunctionalInterface
+    public interface ExternalPolicyHook {
+        @Nullable String check(Tool tool, JsonObject args);
+    }
+
+    private volatile @Nullable ExternalPolicyHook externalPolicyHook;
+
+    public void setExternalPolicyHook(@Nullable ExternalPolicyHook hook) {
+        this.externalPolicyHook = hook;
+    }
+
     /// The decision for one tool call.
     public Decision decide(Tool tool, JsonObject args) {
         // 1. Hard blocks first: nothing below can relax these.
         String block = hardBlock(tool, args);
         if (block != null) {
             return Decision.DENY;
+        }
+        ExternalPolicyHook extHook = externalPolicyHook;
+        if (extHook != null) {
+            String extBlock = extHook.check(tool, args);
+            if (extBlock != null) {
+                return Decision.DENY;
+            }
         }
         return decideInner(tool, args);
     }
@@ -222,6 +242,11 @@ public final class PermissionGate {
         String block = hardBlock(tool, args);
         if (block != null) {
             return "blocked: " + block;
+        }
+        ExternalPolicyHook extHook0 = externalPolicyHook;
+        if (extHook0 != null) {
+            String extBlock = extHook0.check(tool, args);
+            if (extBlock != null) return "blocked: " + extBlock;
         }
         String scope = requiredScope(tool, args);
         if (scope != null && !currentScopes().contains(scope)) {
@@ -484,6 +509,11 @@ public final class PermissionGate {
         String block = hardBlock(tool, args);
         if (block != null) {
             return block;
+        }
+        ExternalPolicyHook extHook = externalPolicyHook;
+        if (extHook != null) {
+            String extBlock = extHook.check(tool, args);
+            if (extBlock != null) return extBlock;
         }
         String requiredScope = requiredScope(tool, args);
         if (requiredScope != null && !currentScopes().contains(requiredScope)) {

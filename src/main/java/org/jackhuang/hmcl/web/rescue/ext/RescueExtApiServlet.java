@@ -145,6 +145,9 @@ public class RescueExtApiServlet extends HttpServlet {
             if (path.equals("/admin/tokens")
                     || path.equals("/admin/revoke-all")
                     || (path.startsWith("/admin/tokens/") && path.endsWith("/revoke"))
+                    || path.equals("/admin/proposals")
+                    || (path.startsWith("/admin/proposals/") && (path.endsWith("/approve") || path.endsWith("/reject")))
+                    || path.equals("/admin/simulate")
                     || adminCancel
                     || (path.equals("/tasks") && "GET".equals(method))) {
                 handleAdmin(req, resp, path, method);
@@ -310,6 +313,53 @@ public class RescueExtApiServlet extends HttpServlet {
             out.addProperty("revoked", revoked);
             out.addProperty("cancelledTasks", cancelled);
             Json.write(resp, HttpServletResponse.SC_OK, out);
+            return;
+        }
+
+        if (path.equals("/admin/proposals") && "GET".equals(method)) {
+            JsonObject out = new JsonObject();
+            JsonArray arr = new JsonArray();
+            for (JsonObject t : safeListTasks()) {
+                if (t.has("status") && t.get("status").isJsonPrimitive()
+                        && "propose_pending".equals(t.get("status").getAsString())) arr.add(t);
+            }
+            out.add("proposals", arr);
+            Json.write(resp, HttpServletResponse.SC_OK, out);
+            return;
+        }
+
+        if (path.startsWith("/admin/proposals/") && path.endsWith("/approve") && "POST".equals(method)) {
+            String id = path.substring("/admin/proposals/".length(), path.length() - "/approve".length());
+            if (id.isEmpty() || id.contains("/")) { Json.error(resp, 400, "invalid_task_id"); return; }
+            JsonObject result = scheduler.approveProposal(id);
+            writeSchedulerResult(resp, result, 200);
+            return;
+        }
+
+        if (path.startsWith("/admin/proposals/") && path.endsWith("/reject") && "POST".equals(method)) {
+            String id = path.substring("/admin/proposals/".length(), path.length() - "/reject".length());
+            if (id.isEmpty() || id.contains("/")) { Json.error(resp, 400, "invalid_task_id"); return; }
+            JsonObject body = readJsonObject(req);
+            String reason = body != null && body.has("reason") && body.get("reason").isJsonPrimitive()
+                    ? body.get("reason").getAsString() : null;
+            JsonObject result = scheduler.rejectProposal(id, reason);
+            writeSchedulerResult(resp, result, 200);
+            return;
+        }
+
+        if (path.equals("/admin/simulate") && "POST".equals(method)) {
+            JsonObject body = readJsonObject(req);
+            if (body == null || !body.has("prompt") || !body.get("prompt").isJsonPrimitive()) {
+                Json.error(resp, 400, "missing_prompt");
+                return;
+            }
+            String reqTier = body.has("tier") && body.get("tier").isJsonPrimitive()
+                    ? body.get("tier").getAsString() : ExternalSessionPolicy.TIER_DIAGNOSE;
+            ExternalTokenStore.IssuedToken issued = tokenStore.issue(
+                    "网页模拟无头调用", reqTier, null, null, 60, 2, 25, 300, true);
+            body.addProperty("requestId", "sim-" + java.util.UUID.randomUUID());
+            JsonObject result = scheduler.submit(body, issued.plainToken());
+            writeSchedulerResult(resp, result, 200);
             return;
         }
 

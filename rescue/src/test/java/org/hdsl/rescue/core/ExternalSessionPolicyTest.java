@@ -128,4 +128,35 @@ class ExternalSessionPolicyTest {
         assertFalse(ExternalSessionPolicy.isHttpElevationAction("submit"));
         assertFalse(ExternalSessionPolicy.isHttpElevationAction(null));
     }
+
+    @Test
+    void diagnoseTierAllowsOnlyReadOnlyDiagnosticTools() {
+        assertNull(ExternalSessionPolicy.checkToolCallForTier("diagnose", "panel_diagnose_instance", json("{}")));
+        assertNull(ExternalSessionPolicy.checkToolCallForTier("diagnose", "jvm_diag", json("{}")));
+        assertNull(ExternalSessionPolicy.checkToolCallForTier("diagnose", "net_probe", json("{}")));
+        assertNull(ExternalSessionPolicy.checkToolCallForTier("diagnose", "NetInfo", json("{}")));
+
+        for (String forbidden : List.of("Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent",
+                "SshSession", "panel_instance_action", "present", "Download")) {
+            assertNotNull(ExternalSessionPolicy.checkToolCallForTier("diagnose", forbidden, json("{}")),
+                    "diagnose must forbid " + forbidden);
+        }
+        assertNotNull(ExternalSessionPolicy.checkToolCallForTier("diagnose", "panel_runtime_manage",
+                json("{\"action\":\"install\",\"version\":\"22\"}")));
+    }
+
+    @Test
+    void proposeTierNeverExecutesToolsDirectlyAndLegacyReadonlyForbidsWrites() {
+        for (String tool : List.of("Bash", "Write", "Read", "panel_instance_action", "panel_status")) {
+            assertNotNull(ExternalSessionPolicy.checkToolCallForTier("propose", tool, json("{}")),
+                    "propose must not execute directly: " + tool);
+        }
+        assertNotNull(ExternalSessionPolicy.checkToolCallForTier("readonly", "Bash", json("{}")));
+        assertNotNull(ExternalSessionPolicy.checkToolCallForTier("readonly", "Write", json("{}")));
+        assertNull(ExternalSessionPolicy.checkToolCallForTier("readonly", "Read", json("{}")));
+    }
+
+    private static com.google.gson.JsonObject json(String s) {
+        return com.google.gson.JsonParser.parseString(s).getAsJsonObject();
+    }
 }
