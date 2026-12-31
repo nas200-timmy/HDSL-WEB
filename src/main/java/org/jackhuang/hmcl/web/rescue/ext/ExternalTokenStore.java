@@ -9,46 +9,38 @@
  */
 package org.jackhuang.hmcl.web.rescue.ext;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonParser;
-import com.google.gson.annotations.SerializedName;
+import org.jackhuang.hmcl.web.developer.DeveloperElevation;
+import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 外部回环调用 token 的签发与存储。
+ * 外部回环调用 token 的签发与保存。
  *
- * <p>安全设计说明：
- * <ul>
- *   <li>明文 token 仅在 {@link #issue} 返回值中出现一次；磁盘与内存持久模型只保存
- *       {@code sha256:<hex>} 摘要与用于 UI 辨认的 4 位前缀，绝不提供从摘要还原明文的途径。</li>
- *   <li>认证时先按 token 内嵌的 id 定位记录，再用定长比较（{@link MessageDigest#isEqual}）
- *       比对哈希，避免逐字符提前返回造成的时序侧信道。</li>
- *   <li>文件写入采用同目录 {@code .tmp} + rename 原子替换，避免进程中途退出留下半截 JSON；
- *       落盘前后尽量设置 POSIX 0600，防止同机其他用户读取哈希文件做离线爆破/伪造。</li>
- *   <li>所有公有方法 synchronized：读操作每次以文件为准，保证多实例/外部修改下的一致性与简单可推理的并发语义；
- *       限流窗口与并发计数属于易失运行时状态，仅保存在内存，不写入 token 文件。</li>
- * </ul>
+ * <p>这些票不是持久 API key，而是从当前人类提权窗口里**临时借出**的授权，
+ * 与原面板 agent 票同一生命周期：只在内存、面板重启/容器重建即失效，签发和
+ * 每次使用都要求有人保持提权；票的到期时间被人类提权窗口截断，最长 3 小时，
+ * 不滑动，不因后来重新提权而复活。</p>
+ *
+ * <p>安全上仍然只保存 {@code sha256:<hex>} 摘要和用于 UI 辨认的前缀，认证用
+ * 定长比较。限流窗口与并发计数仅保存在内存。</p>
  */
 public class ExternalTokenStore {
 
@@ -63,49 +55,45 @@ public class ExternalTokenStore {
     public static final int DEFAULT_MAX_WALL_SECONDS = 300;
     public static final boolean DEFAULT_ALLOW_THINKING = false;
 
+    /** 原 agent 票的最大寿命；外部票不得超过它，且会被人类提权窗口进一步截断。 */
+    public static final Duration MAX_TTL = DeveloperElevation.EXTENDED_TTL;
+
     private static final String TOKEN_PREFIX = "rescue-ext-";
     private static final String HASH_PREFIX = "sha256:";
-    private static final String FILE_NAME = "external-tokens.json";
     private static final int ID_RANDOM_LENGTH = 6;
     private static final int SECRET_BYTES = 32;
     private static final String ID_ALPHABET = "0123456789abcdef";
     private static final Pattern ID_PATTERN = Pattern.compile("^ext-[A-Za-z0-9]{1,32}$");
     private static final Pattern HASH_PATTERN = Pattern.compile("^sha256:[0-9a-f]{64}$");
 
-    private final Path storeFile;
     private final Path defaultWorkspaceRoot;
+    private final DeveloperElevation elevation;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
-    private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
 
-    /** 内存限流状态：id -> {epochMinute, count}，由 this 监视器保护。 */
+    /** id -> token. 全部在内存；没有任何磁盘 fallback。 */
+    private final Map<String, ExternalToken> tokens = new LinkedHashMap<>();
+    /** 内存限流状态：id -> {epochMinute, count}。 */
     private final Map<String, long[]> rateWindows = new HashMap<>();
-    /** 内存并发计数：id -> 当前持有数，由 this 监视器保护。 */
+    /** 内存并发计数：id -> 当前持有数。 */
     private final Map<String, Integer> concurrentCounts = new HashMap<>();
 
-    public ExternalTokenStore(Path dataDir) {
-        this(dataDir, Clock.systemUTC());
+    public ExternalTokenStore(Path dataDir, DeveloperElevation elevation) {
+        this(dataDir, elevation, Clock.systemUTC());
     }
 
-    public ExternalTokenStore(Path dataDir, Clock clock) {
-        this.storeFile = dataDir.toAbsolutePath().normalize().resolve("rescue").resolve(FILE_NAME);
-        this.defaultWorkspaceRoot = this.storeFile.getParent().resolve("ext-ws");
-        this.clock = clock;
-    }
-
-    public Path storeFile() {
-        return storeFile;
+    public ExternalTokenStore(Path dataDir, DeveloperElevation elevation, Clock clock) {
+        this.defaultWorkspaceRoot = dataDir.toAbsolutePath().normalize()
+                .resolve("rescue").resolve("ext-ws");
+        this.elevation = Objects.requireNonNull(elevation, "elevation");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     /** 档位枚举；JSON 中序列化为小写字符串。 */
     public enum Tier {
-        @SerializedName("readonly")
         READONLY(TIER_READONLY),
-        @SerializedName("execute")
         EXECUTE(TIER_EXECUTE),
-        @SerializedName("propose")
         PROPOSE(TIER_PROPOSE),
-        @SerializedName("diagnose")
         DIAGNOSE(TIER_DIAGNOSE);
 
         private final String wire;
@@ -133,16 +121,16 @@ public class ExternalTokenStore {
         }
 
         /// The tier whose permission semantics apply. `propose` is a legacy
-        /// wire value for the session-approval path (`execute`): the old
-        /// whole-prompt proposal stage was removed, and existing tokens keep
-        /// working without being reissued. New UI no longer offers `propose`.
+        /// wire value for the session-approval path (`execute`): no persisted
+        /// legacy token from before the in-memory migration can exist, but the
+        /// wire alias remains harmless for callers that still send it.
         public Tier effective() {
             return this == PROPOSE ? EXECUTE : this;
         }
     }
 
     /**
-     * 持久化模型与认证返回对象。字段保持 public 供 Gson 直接映射，与项目其他配置/存储类风格一致。
+     * 认证返回与 UI 展示对象。字段保持 public 供 Gson 直接映射。
      * 注意 {@code tier} 用字符串保存小写 wire 值，避免 Gson 枚举反序列化绕过校验。
      */
     public static class ExternalToken {
@@ -160,6 +148,10 @@ public class ExternalTokenStore {
         public boolean allowThinking;
         public String createdAt;
         public String lastUsedAt;
+        /** ISO-8601 instant; capped by the human elevation window at mint. */
+        public String expiresAt;
+        /** Human elevation window epoch this ticket was borrowed from. */
+        public long humanGeneration;
         public boolean revoked;
 
         public ExternalToken copy() {
@@ -178,6 +170,8 @@ public class ExternalTokenStore {
             c.allowThinking = allowThinking;
             c.createdAt = createdAt;
             c.lastUsedAt = lastUsedAt;
+            c.expiresAt = expiresAt;
+            c.humanGeneration = humanGeneration;
             c.revoked = revoked;
             return c;
         }
@@ -190,7 +184,7 @@ public class ExternalTokenStore {
         }
     }
 
-    /** 签发结果：plainToken 仅此一次可见，调用方必须自行妥善转交，store 不留存。 */
+    /** 签发结果：plainToken 仅此一次可见，store 不留存。 */
     public record IssuedToken(ExternalToken token, String plainToken) {
         public ExternalToken getToken() {
             return token;
@@ -205,15 +199,25 @@ public class ExternalTokenStore {
         }
     }
 
-    private static class StoreDocument {
-        public int version = 1;
-        public List<ExternalToken> tokens = new ArrayList<>();
-    }
-
     public synchronized IssuedToken issue(String label, String tier, String workspace,
                                          List<String> workspaceRoots, Integer rateLimitPerMin,
                                          Integer maxConcurrent, Integer maxToolCalls,
                                          Integer maxWallSeconds, Boolean allowThinking) {
+        return issue(label, tier, workspace, workspaceRoots, rateLimitPerMin, maxConcurrent,
+                maxToolCalls, maxWallSeconds, allowThinking, null);
+    }
+
+    /**
+     * Issues a ticket from the current human elevation window. The ticket is
+     * memory-only, expires at the earlier of its requested TTL (clamped to
+     * [MAX_TTL]) and the current human elevation deadline, and is stamped with
+     * the human-window generation so a later elevation cannot revive it.
+     */
+    public synchronized IssuedToken issue(String label, String tier, String workspace,
+                                         List<String> workspaceRoots, Integer rateLimitPerMin,
+                                         Integer maxConcurrent, Integer maxToolCalls,
+                                         Integer maxWallSeconds, Boolean allowThinking,
+                                         @Nullable Duration ttl) {
         Tier checkedTier = Tier.fromWire(tier);
         if (rateLimitPerMin != null && rateLimitPerMin <= 0) {
             throw new IllegalArgumentException("rateLimitPerMin 必须为正数");
@@ -228,8 +232,23 @@ public class ExternalTokenStore {
             throw new IllegalArgumentException("maxWallSeconds 必须为正数");
         }
 
-        StoreDocument doc = load();
-        String id = generateUniqueId(doc);
+        Instant now = clock.instant();
+        Instant humanExpiry = elevation.latestHumanExpiry();
+        if (humanExpiry == null) {
+            throw new IllegalStateException(
+                    "developer_elevation_required: 外部票只在有人提权的窗口内签发；请先用开发者密码提权");
+        }
+        Duration life = ttl == null || ttl.isNegative() || ttl.isZero() ? MAX_TTL : ttl;
+        if (life.compareTo(MAX_TTL) > 0) life = MAX_TTL;
+        Instant expiry = now.plus(life);
+        if (expiry.isAfter(humanExpiry)) expiry = humanExpiry;
+        if (!expiry.isAfter(now)) {
+            throw new IllegalStateException(
+                    "developer_elevation_required: 提权窗口即将结束，无法签发外部票");
+        }
+
+        pruneInactive(now);
+        String id = generateUniqueId();
         byte[] secretBytes = new byte[SECRET_BYTES];
         random.nextBytes(secretBytes);
         String secret = Base64.getUrlEncoder().withoutPadding().encodeToString(secretBytes);
@@ -261,12 +280,12 @@ public class ExternalTokenStore {
         t.maxToolCalls = maxToolCalls == null ? DEFAULT_MAX_TOOL_CALLS : maxToolCalls;
         t.maxWallSeconds = maxWallSeconds == null ? DEFAULT_MAX_WALL_SECONDS : maxWallSeconds;
         t.allowThinking = allowThinking != null && allowThinking;
-        t.createdAt = Instant.now(clock).truncatedTo(ChronoUnit.SECONDS).toString();
+        t.createdAt = now.truncatedTo(ChronoUnit.SECONDS).toString();
         t.lastUsedAt = null;
+        t.expiresAt = expiry.truncatedTo(ChronoUnit.SECONDS).toString();
+        t.humanGeneration = elevation.humanGeneration();
         t.revoked = false;
-
-        doc.tokens.add(t);
-        save(doc);
+        tokens.put(id, t);
         return new IssuedToken(t.copy(), plainToken);
     }
 
@@ -276,20 +295,20 @@ public class ExternalTokenStore {
                                          int maxConcurrent, int maxToolCalls,
                                          int maxWallSeconds, boolean allowThinking) {
         return issue(label, tier.wire(), workspace, workspaceRoots, rateLimitPerMin,
-                maxConcurrent, maxToolCalls, maxWallSeconds, allowThinking);
+                maxConcurrent, maxToolCalls, maxWallSeconds, allowThinking, null);
     }
 
     /**
-     * 校验明文 token。任何格式非法、未知 id、哈希不符或已吊销的情况均返回 null，不抛异常。
-     * 校验成功会更新 lastUsedAt（同步落盘）。
+     * 校验明文 token，成功时记录使用时间。只在内存更新，不再写盘。
+     * 人类提权窗口结束时票立即不可用。
      */
     public synchronized ExternalToken authenticate(String rawToken) {
         try {
-            StoreDocument doc = load();
-            ExternalToken t = match(doc, rawToken);
+            Instant now = clock.instant();
+            pruneInactive(now);
+            ExternalToken t = match(rawToken, now);
             if (t == null) return null;
-            t.lastUsedAt = Instant.now(clock).truncatedTo(ChronoUnit.SECONDS).toString();
-            save(doc);
+            t.lastUsedAt = now.truncatedTo(ChronoUnit.SECONDS).toString();
             return t.copy();
         } catch (RuntimeException e) {
             return null;
@@ -297,7 +316,7 @@ public class ExternalTokenStore {
     }
 
     /**
-     * 只校验明文 token 是否有效，不更新 {@code lastUsedAt}、不写盘。
+     * 只校验明文 token 是否有效，不更新 {@code lastUsedAt}。
      *
      * <p>认证网关（{@code AuthFilter}）用它判断请求是否携带合法的外部机器凭证，
      * 从而在开发者守卫之前给请求打上机器凭证标记；真正执行时 servlet 仍会调用
@@ -305,13 +324,15 @@ public class ExternalTokenStore {
      */
     public synchronized boolean verify(String rawToken) {
         try {
-            return match(load(), rawToken) != null;
+            Instant now = clock.instant();
+            pruneInactive(now);
+            return match(rawToken, now) != null;
         } catch (RuntimeException e) {
             return false;
         }
     }
 
-    private static ExternalToken match(StoreDocument doc, String rawToken) {
+    private ExternalToken match(String rawToken, Instant now) {
         if (rawToken == null || !rawToken.startsWith(TOKEN_PREFIX)) return null;
         String rest = rawToken.substring(TOKEN_PREFIX.length());
         int dot = rest.indexOf('.');
@@ -322,58 +343,79 @@ public class ExternalTokenStore {
                 || !HASH_PATTERN.matcher(hashSecret(secret)).matches()) {
             return null;
         }
-        for (ExternalToken t : doc.tokens) {
-            if (!t.id.equals(id) || t.revoked || t.tokenHash == null) continue;
-            boolean ok = MessageDigest.isEqual(
-                    t.tokenHash.getBytes(StandardCharsets.US_ASCII),
-                    hashSecret(secret).getBytes(StandardCharsets.US_ASCII));
-            if (ok) return t;
+        ExternalToken t = tokens.get(id);
+        if (t == null || !isActive(t, now)) return null;
+        String hash = hashSecret(secret);
+        return MessageDigest.isEqual(
+                t.tokenHash.getBytes(StandardCharsets.US_ASCII),
+                hash.getBytes(StandardCharsets.US_ASCII)) ? t : null;
+    }
+
+    /** Whether a token is still usable: live, inside the same human window, and not revoked. */
+    private boolean isActive(ExternalToken t, Instant now) {
+        if (t == null || t.revoked || t.expiresAt == null) return false;
+        if (t.humanGeneration != elevation.humanGeneration()) return false;
+        if (elevation.latestHumanExpiry() == null) return false;
+        try {
+            return Instant.parse(t.expiresAt).isAfter(now);
+        } catch (RuntimeException e) {
+            return false;
         }
-        return null;
+    }
+
+    private void pruneInactive(Instant now) {
+        tokens.values().removeIf(t -> !isActive(t, now));
     }
 
     public synchronized boolean revoke(String id) {
         if (id == null) return false;
-        StoreDocument doc = load();
-        for (ExternalToken t : doc.tokens) {
-            if (id.equals(t.id)) {
-                if (!t.revoked) {
-                    t.revoked = true;
-                    save(doc);
-                }
-                return true;
-            }
-        }
-        return false;
+        pruneInactive(clock.instant());
+        ExternalToken t = tokens.get(id);
+        if (t == null) return false;
+        t.revoked = true;
+        return true;
     }
 
     public synchronized int revokeAll() {
-        StoreDocument doc = load();
+        pruneInactive(clock.instant());
         int count = 0;
-        for (ExternalToken t : doc.tokens) {
+        for (ExternalToken t : tokens.values()) {
             if (!t.revoked) {
                 t.revoked = true;
                 count++;
             }
         }
-        if (count > 0) save(doc);
         return count;
     }
 
-    /** 返回脱敏列表（tokenHash 为 null），不暴露内部可变引用。 */
+    /**
+     * Active tickets only. The admin UI must not show tickets that have already
+     * died with their human elevation window or TTL.
+     */
     public synchronized List<ExternalToken> list() {
+        pruneInactive(clock.instant());
         List<ExternalToken> out = new ArrayList<>();
-        for (ExternalToken t : load().tokens) {
+        for (ExternalToken t : tokens.values()) {
             out.add(t.toRedactedView());
         }
         return out;
     }
 
-    /** 按自然分钟（epoch minute）窗口限流；token 不存在或已吊销时返回 false。 */
+    /** 供调度器检查一张票是否仍能从当前人类窗口借出权限。 */
+    public synchronized boolean isTokenActive(String id) {
+        if (id == null) return false;
+        Instant now = clock.instant();
+        pruneInactive(now);
+        return isActive(tokens.get(id), now);
+    }
+
+    /** 按自然分钟（epoch minute）窗口限流；token 不存在、过期或已吊销时返回 false。 */
     public synchronized boolean tryAcquireRateSlot(String id) {
-        ExternalToken t = findById(id);
-        if (t == null || t.revoked || t.rateLimitPerMin <= 0) return false;
-        long window = clock.millis() / 60_000L;
+        Instant now = clock.instant();
+        pruneInactive(now);
+        ExternalToken t = tokens.get(id);
+        if (t == null || !isActive(t, now) || t.rateLimitPerMin <= 0) return false;
+        long window = now.toEpochMilli() / 60_000L;
         long[] state = rateWindows.computeIfAbsent(id, k -> new long[]{window, 0});
         if (state[0] != window) {
             state[0] = window;
@@ -384,10 +426,12 @@ public class ExternalTokenStore {
         return true;
     }
 
-    /** 并发配额钩子；token 不存在或已吊销时返回 false。 */
+    /** 并发配额钩子；token 不存在、过期或已吊销时返回 false。 */
     public synchronized boolean tryAcquireConcurrency(String id) {
-        ExternalToken t = findById(id);
-        if (t == null || t.revoked || t.maxConcurrent <= 0) return false;
+        Instant now = clock.instant();
+        pruneInactive(now);
+        ExternalToken t = tokens.get(id);
+        if (t == null || !isActive(t, now) || t.maxConcurrent <= 0) return false;
         int current = concurrentCounts.getOrDefault(id, 0);
         if (current >= t.maxConcurrent) return false;
         concurrentCounts.put(id, current + 1);
@@ -404,23 +448,14 @@ public class ExternalTokenStore {
         }
     }
 
-    private ExternalToken findById(String id) {
-        if (id == null) return null;
-        for (ExternalToken t : load().tokens) {
-            if (id.equals(t.id)) return t.copy();
-        }
-        return null;
-    }
-
-    private String generateUniqueId(StoreDocument doc) {
-        Set<String> existing = new java.util.HashSet<>();
-        for (ExternalToken t : doc.tokens) existing.add(t.id);
+    private String generateUniqueId() {
         for (int attempt = 0; attempt < 1000; attempt++) {
             StringBuilder sb = new StringBuilder("ext-");
             for (int i = 0; i < ID_RANDOM_LENGTH; i++) {
                 sb.append(ID_ALPHABET.charAt(random.nextInt(ID_ALPHABET.length())));
             }
-            if (!existing.contains(sb.toString())) return sb.toString();
+            String candidate = sb.toString();
+            if (!tokens.containsKey(candidate)) return candidate;
         }
         throw new IllegalStateException("无法生成唯一 token id");
     }
@@ -438,58 +473,6 @@ public class ExternalTokenStore {
             return sb.toString();
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("JVM 缺少 SHA-256", e);
-        }
-    }
-
-    private StoreDocument load() {
-        StoreDocument empty = new StoreDocument();
-        if (!Files.isRegularFile(storeFile)) return empty;
-        try {
-            String content = Files.readString(storeFile, StandardCharsets.UTF_8);
-            var root = JsonParser.parseString(content);
-            if (!root.isJsonObject()) return empty;
-            var obj = root.getAsJsonObject();
-            if (!obj.has("tokens") || !obj.get("tokens").isJsonArray()) return empty;
-            StoreDocument doc = gson.fromJson(obj, StoreDocument.class);
-            if (doc == null || doc.tokens == null) return empty;
-            // 过滤结构损坏的条目，避免脏数据影响其他合法 token
-            doc.tokens.removeIf(t -> t == null || t.id == null || t.tokenHash == null);
-            return doc;
-        } catch (Exception e) {
-            // 解析失败或读取失败一律按“无 token”处理，绝不因此放行或抛到调用方
-            return empty;
-        }
-    }
-
-    private void save(StoreDocument doc) {
-        doc.version = 1;
-        try {
-            Path dir = storeFile.getParent();
-            Files.createDirectories(dir);
-            applyOwnerOnlyPermissions(dir, true);
-            Path tmp = dir.resolve(FILE_NAME + ".tmp");
-            Files.writeString(tmp, gson.toJson(doc), StandardCharsets.UTF_8);
-            applyOwnerOnlyPermissions(tmp, false);
-            try {
-                Files.move(tmp, storeFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, storeFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-            applyOwnerOnlyPermissions(storeFile, false);
-        } catch (IOException e) {
-            throw new IllegalStateException("写入外部 token 存储失败: " + storeFile, e);
-        }
-    }
-
-    /** 尽力设置 POSIX 0600（目录 0700）；非 POSIX 文件系统不支持时静默忽略。 */
-    private static void applyOwnerOnlyPermissions(Path path, boolean directory) {
-        try {
-            Set<PosixFilePermission> perms = directory
-                    ? Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE)
-                    : Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-            Files.setPosixFilePermissions(path, perms);
-        } catch (UnsupportedOperationException | IOException ignored) {
-            // Windows 或 FAT 等不支持 POSIX 权限位时不报错
         }
     }
 }

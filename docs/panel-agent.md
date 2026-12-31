@@ -180,6 +180,9 @@ Windows 直接问
   不能用，不该还显示成在用。
 - 改或清 agent 密码，会清掉由它发出的**全部**票，但不会影响操作员自己的提权。
 
+### Rescue 外部票也走同一套借权
+agent 密码的 cap 还可以包含两个 Rescue 专用能力：`rescue-diagnose` 与 `rescue-execute`。它们**不是面板 API scope**，不会让 `/api/rescue/*` 对 agent 打开；它们只允许 agent 在**有人提权**时，用同一个 `POST /api/developer/agent-auth`、把 `scopes` 设为对应能力，自签一张独立的 `rescue-ext-` 临时票（被请求的 tier 必须在 cap 内）。响应带 `kind: "rescue"`、`tier`、`expiresAt`。这张票与原 agent 票同样只在内存、随人类提权窗口失效、最长 3 小时且不滑动；操作员也可以在「应急 Agent → 外部接入」手签同类票。Rescue scope 与普通面板 scope 不能混在同一次 agent-auth 请求里。
+
 ### 来源限制：默认只认本机回环
 
 `agent.loopbackOnly`（**默认开**）打开时，票只从**回环**地址被接受：非回环一律

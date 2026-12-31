@@ -147,6 +147,8 @@ public final class HdslServer {
     /// gateway or session daemon is involved.
     private final org.jackhuang.hmcl.web.pi.PiNativeManager piNative;
     private final org.jackhuang.hmcl.web.rescue.RescueService rescueService;
+    private final org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation;
+    private final org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore;
     /// Closed on [stop] so no renderer worker writes into the data directory
     /// after Jetty has drained.
     private final org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr;
@@ -180,6 +182,8 @@ public final class HdslServer {
                        @Nullable ChatModule chat,
                        org.jackhuang.hmcl.web.pi.PiNativeManager piNative,
                        org.jackhuang.hmcl.web.rescue.RescueService rescueService,
+                       org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation,
+                       org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore,
                        org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr,
                        @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore,
                        Logger logger, AtomicLong startedAtMillis) {
@@ -196,6 +200,8 @@ public final class HdslServer {
         this.chat = chat;
         this.piNative = piNative;
         this.rescueService = rescueService;
+        this.developerElevation = developerElevation;
+        this.externalTokenStore = externalTokenStore;
         this.plainSsr = plainSsr;
         this.certificateStore = certificateStore;
         this.logger = logger;
@@ -303,7 +309,16 @@ public final class HdslServer {
         // through. The external servlet still enforces loopback, tier and
         // budgets afterwards.
         org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore =
-                new org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore(config.dataDir);
+                new org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore(
+                        config.dataDir, developerElevation);
+        // External Rescue tickets used to be a durable API-key file. They are
+        // now in-memory grants tied to the human elevation window; remove the
+        // old hash file so nothing can be mistaken for a still-valid ticket.
+        try {
+            java.nio.file.Files.deleteIfExists(
+                    config.dataDir.resolve("rescue").resolve("external-tokens.json"));
+        } catch (java.io.IOException ignored) {
+        }
         AuthFilter authFilter = new AuthFilter(authService, config.auth.disabled,
                 request -> request.isSecure()
                         || org.jackhuang.hmcl.web.http.RequestSecurity.forwardedHttps(request, config),
@@ -565,7 +580,7 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,
-                passwordCrypto, taskService)),
+                passwordCrypto, taskService, externalTokenStore)),
                 "/api/developer/*");
         // Registered before the `/api/settings/*` holder below and matched by its longer prefix:
         // the download source is a launcher setting, and TLS is the other thing this path serves.
@@ -824,7 +839,8 @@ public final class HdslServer {
 
         HdslServer built = new HdslServer(server, httpConfig, mainConnector, redirectConnector, ssl,
                 proxyWebSocketClient, acpSessions, terminals, mcRuntime, systemMetrics, chat,
-                piNative, rescueService, plainSsr, certificateStore, logger, startedAtMillis);
+                piNative, rescueService, developerElevation, externalTokenStore,
+                plainSsr, certificateStore, logger, startedAtMillis);
         self.set(built);
         return built;
     }
@@ -1066,6 +1082,14 @@ public final class HdslServer {
     /// entries they own before they delete or take over an instance. Exposed
     /// so the lifecycle tests can watch an instance's terminal the way the
     /// route leaves it, without a PTY in the picture.
+    public org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation() {
+        return developerElevation;
+    }
+
+    public org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore() {
+        return externalTokenStore;
+    }
+
     public org.jackhuang.hmcl.web.terminal.TerminalManager terminals() {
         return terminals;
     }

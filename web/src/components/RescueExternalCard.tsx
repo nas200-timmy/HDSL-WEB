@@ -12,6 +12,7 @@ type TokenRow = {
   revoked: boolean;
   runningCount?: number;
   lastUsedAt?: string;
+  expiresAt?: string | null;
 };
 
 async function extFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -100,8 +101,9 @@ export default function RescueExternalCard() {
       "规则：",
       "1. 本票仅本机回环（127.0.0.1）可用，禁止带 X-Forwarded-For 头。自签 HTTPS 请忽略证书校验。",
       "2. 只能使用本票档位允许的工具；派生子代理、SSH 出站、提权、改权限模式都会被面板直接拒绝。",
-      "3. 外部调用会在面板的 Rescue 会话列表里新建一个可见会话；写操作/危险工具需要在会话里由操作员批准，批准前该工具不会执行。",
-      "4. 重复重试必须带同一个 requestId，不要换 requestId 重跑同一个写操作。",
+      "3. 本票只在内存中有效：面板重启/容器重建、操作员停止提权、登出或改密码都会让它立即失效；最长存活 3 小时，且不会续期。",
+      "4. 外部调用会在面板的 Rescue 会话列表里新建一个可见会话；写操作/危险工具需要在会话里由操作员批准，批准前该工具不会执行。",
+      "5. 重复重试必须带同一个 requestId，不要换 requestId 重跑同一个写操作。",
     ];
     return lines.join("\n");
   };
@@ -162,6 +164,7 @@ export default function RescueExternalCard() {
       <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
         给本机品牌 Agent / 子代理用的独立外部票：默认「环境检查」档只能调用面板「应急 Agent」的<b>只读诊断工具</b>（诊断实例、看面板日志、JVM 与网络探测）；
         也可以选「会话审批」档，提交后直接生成一个可见的 Rescue 会话，写操作由操作员在会话里逐次批准。与面板其它 agent 票完全隔离。
+        这些票是临时内存票，和当前开发者提权窗口同生共死：面板重启/容器重建、停止提权、登出或改密码都会立即失效。持外层 agent 密码并获授权时，也可按原 agent 票方式自签。
         一键生成后把自动拼好的提示词粘给品牌 Agent 就行，不需要自己处理 token。
       </p>
 

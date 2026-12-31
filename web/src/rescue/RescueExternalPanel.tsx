@@ -27,6 +27,7 @@ export interface RescueExternalToken {
   allowThinking?: boolean | null;
   createdAt?: string | null;
   lastUsedAt?: string | null;
+  expiresAt?: string | null;
   revoked?: boolean;
   usedCount?: number | null;
   runningCount?: number | null;
@@ -409,7 +410,9 @@ export function RescueExternalPanel() {
       <div className="rwx-toolbar">
         <div className="rwx-toolbar-text">
           外部调用仅允许本机回环（127.0.0.1 / ::1）直连，明文 token 只在签发时返回一次；管理操作需要网页登录与开发者密码授权。
+          外部票是内存临时票：只在当前开发者提权窗口内有效，面板重启/容器重建、停止提权、登出或改密码都会让它立即失效；最长有效期 3 小时，不续期。
           提交后会在 Rescue 会话列表生成可见会话（标题「外部调用·…」）；写操作/危险工具由操作员在会话中的审批卡逐次批准。
+          有 agent 密码的调用方也可以在有人提权时向 /api/developer/agent-auth 请求 scopes: ["rescue-diagnose"] 或 ["rescue-execute"] 自签同类临时票（仍受 agent 密码的权限上限约束）。
         </div>
         <div className="rwx-actions">
           <button className="btn btn-outline" onClick={() => void loadTokens()}>刷新</button>
@@ -520,7 +523,7 @@ export function RescueExternalPanel() {
           <div>
             <div style={{ fontWeight: 600 }}>外部 Token 管理</div>
             <p className="chat-settings-hint" style={{ margin: "4px 0 0" }}>
-              共 {tokens.length} 个，未吊销 {activeTokens} 个。默认建议只签发 diagnose 档；需要执行任务时用 execute（会话审批）。
+              当前可用 {activeTokens} 个（只显示仍能从人类提权窗口借出的票）。默认建议只签发 diagnose 档；需要执行任务时用 execute（会话审批）。
             </p>
           </div>
           <button className="btn btn-raised" onClick={() => setShowIssue((v) => !v)}>
@@ -602,7 +605,7 @@ export function RescueExternalPanel() {
         ) : loadError ? (
           <div className="rw-auth-msg err">{loadError}</div>
         ) : tokens.length === 0 ? (
-          <div className="rw-empty-small">尚未签发任何外部 token。点击上方「签发外部 token」创建第一个只读令牌。</div>
+          <div className="rw-empty-small">当前没有可用的外部票；需要有人保持开发者提权，然后在上方签发。</div>
         ) : (
           <div className="rwx-token-list">
             {tokens.map((t) => {
@@ -623,7 +626,7 @@ export function RescueExternalPanel() {
                     </div>
                     <div className="rwx-muted">
                       限额：{t.rateLimitPerMin ?? 20}/分 · 并发 {t.maxConcurrent ?? 2} · 工具 {t.maxToolCalls ?? 25} · 时长 {t.maxWallSeconds ?? 300}s
-                      {t.allowThinking ? " · 返回思考" : ""} · 签发：{fmtTime(t.createdAt)}
+                      {t.allowThinking ? " · 返回思考" : ""} · 签发：{fmtTime(t.createdAt)} · 到期：{fmtTime(t.expiresAt)}
                     </div>
                   </div>
                   {!t.revoked && (

@@ -11,6 +11,7 @@ package org.jackhuang.hmcl.web.rescue.ext;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import org.jackhuang.hmcl.web.developer.DeveloperElevation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -169,9 +170,22 @@ class ExternalTaskSchedulerTest {
     }
 
     private ExternalTokenStore store;
+    private DeveloperElevation elevation;
+    private final String humanKey = DeveloperElevation.key("scheduler-test", null);
+
     private ExternalTokenStore store() {
-        if (store == null) store = new ExternalTokenStore(tempDir.resolve("data"));
+        if (store == null) {
+            elevation = new DeveloperElevation();
+            elevation.elevate(humanKey);
+            store = new ExternalTokenStore(tempDir.resolve("data"), elevation);
+        }
         return store;
+    }
+
+    private ExternalTokenStore newStore(Path dir) {
+        elevation = new DeveloperElevation();
+        elevation.elevate(humanKey);
+        return new ExternalTokenStore(dir, elevation);
     }
 
     private String rawTokenFor(ExternalTokenStore store, String label, String tier, Path ws, int rate, int maxConc) {
@@ -241,7 +255,7 @@ class ExternalTaskSchedulerTest {
             JsonObject limited = s.submit(body("rate-2", rateRaw, null));
             assertEquals(429, limited.get("httpStatus").getAsInt());
         }
-        store = new ExternalTokenStore(tempDir.resolve("data2"));
+        store = newStore(tempDir.resolve("data2"));
         ExternalTokenStore ts2 = store();
         String concRaw = rawTokenFor(ts2, "conc", "readonly", tempDir, 20, 1);
         FakeClient blocking = new FakeClient();
@@ -435,6 +449,28 @@ class ExternalTaskSchedulerTest {
             assertEquals(List.of("execute"), client.markedTiers);
             assertEquals(List.of("external_headless"), client.sentOrigins);
             assertTrue(res.get("sessionId").isJsonPrimitive());
+        }
+    }
+
+    @Test
+    void ticketDeathCancelsARunningExternalTask() throws Exception {
+        ExternalTokenStore ts = store();
+        String raw = rawTokenFor(ts, "temp", "execute", tempDir, 20, 5);
+        FakeClient client = new FakeClient();
+        client.holdTurns.set(true);
+        try (ExternalTaskScheduler s = new ExternalTaskScheduler(ts, client)) {
+            JsonObject req = body("temp-1", raw, null);
+            req.addProperty("wait", false);
+            JsonObject res = s.submit(req);
+            String taskId = res.get("taskId").getAsString();
+            awaitStatus(s, taskId, "running", 2000);
+
+            elevation.clear(humanKey); // the operator stops being present
+
+            awaitStatus(s, taskId, "cancelled", 3000);
+            JsonObject stopped = s.poll(taskId);
+            assertEquals("ticket_expired", stopped.get("stopReason").getAsString());
+            assertTrue(client.cancelled.size() >= 1, "the running Rescue session must be cancelled");
         }
     }
 

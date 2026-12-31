@@ -501,6 +501,13 @@ public class ExternalTaskScheduler implements AutoCloseable {
 
     private void runWithWriteLock(ExternalTask task, @Nullable SessionSlot slot) {
         if (task.cancelRequested || task.isTerminal()) return;
+        if (!tokenStore.isTokenActive(task.token.id)) {
+            task.status = "cancelled";
+            task.stopReason = "ticket_expired";
+            task.errorMessage = "外部票已失效：到期、吊销或人类提权窗口已结束";
+            task.finishedAt = System.currentTimeMillis();
+            return;
+        }
         task.status = "running";
         task.startedAt = System.currentTimeMillis();
         String sid = slot != null ? slot.sessionId : null;
@@ -559,6 +566,17 @@ public class ExternalTaskScheduler implements AutoCloseable {
         long lastProgress = System.currentTimeMillis();
         while (true) {
             if (task.cancelRequested || task.isTerminal()) {
+                client.cancel(sid);
+                harvest(task, sid, since);
+                return;
+            }
+            // 票是临时借来的权限：一旦到期、被吊销或最后一个人结束提权，
+            // 正在跑的外部会话也必须立即停下，不能比人活得更久。
+            if (!tokenStore.isTokenActive(task.token.id)) {
+                task.status = "cancelled";
+                task.stopReason = "ticket_expired";
+                task.errorMessage = "外部票已失效：到期、吊销或人类提权窗口已结束";
+                task.finishedAt = System.currentTimeMillis();
                 client.cancel(sid);
                 harvest(task, sid, since);
                 return;

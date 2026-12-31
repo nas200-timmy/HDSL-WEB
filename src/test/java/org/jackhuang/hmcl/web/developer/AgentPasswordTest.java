@@ -263,6 +263,92 @@ class AgentPasswordTest {
         }
     }
 
+    @Test
+    void theAgentPasswordCanSelfIssueARescueTicketBoundedByItsCap() throws Exception {
+        try (TestSupport.RunningServer running = start(DeveloperGuardScope.ALL)) {
+            HttpClient client = TestSupport.trustAllClient();
+            String base = base(running);
+            String cookie = elevatedSession(client, base);
+
+            assertEquals(200, post(client, base + "/api/developer/agent-password",
+                    "{\"password\":\"" + AGENT_PASSWORD + "\",\"scopes\":[\"rescue-diagnose\"]}",
+                    cookie).statusCode());
+
+            HttpResponse<String> minted = post(client, base + "/api/developer/agent-auth",
+                    "{\"password\":\"" + AGENT_PASSWORD
+                            + "\",\"label\":\"rescue-probe\",\"scopes\":[\"rescue-diagnose\"]}", null);
+            assertEquals(200, minted.statusCode(), minted.body());
+            JsonObject ticket = json(minted);
+            assertEquals("rescue", ticket.get("kind").getAsString());
+            assertEquals("diagnose", ticket.get("tier").getAsString());
+            String token = ticket.get("token").getAsString();
+            assertTrue(token.startsWith("rescue-ext-"), token);
+
+            // 票只验证、不创建任务；有效时，外部端点会到达自己的 404。
+            HttpResponse<String> valid = getWithBearer(client,
+                    base + "/api/rescue-ext/tasks/no-such-task", token);
+            assertEquals(404, valid.statusCode(), valid.body());
+
+            // 人类离开电脑、停止提权后，票立即不可用；不能继续轮询/提交。
+            assertEquals(200, post(client, base + "/api/developer/revoke", "{}", cookie).statusCode());
+            HttpResponse<String> dead = getWithBearer(client,
+                    base + "/api/rescue-ext/tasks/no-such-task", token);
+            assertTrue(dead.statusCode() != 404, dead.body());
+
+            // 原 agent 票的 agent 密码路径仍在；Rescue 权限没有把普通 scope 路径带坏。
+            assertEquals(200, post(client, base + "/api/developer/elevate",
+                    "{\"password\":\"" + DEV_PASSWORD + "\"}", cookie).statusCode());
+            assertEquals(200, post(client, base + "/api/developer/agent-password",
+                    "{\"password\":\"" + AGENT_PASSWORD + "\",\"scopes\":[\"read\"]}",
+                    cookie).statusCode());
+            assertEquals(200, post(client, base + "/api/developer/agent-auth",
+                    "{\"password\":\"" + AGENT_PASSWORD + "\",\"scopes\":[\"read\"]}", null).statusCode());
+        }
+    }
+
+    @Test
+    void anAgentWithoutRescueCapCannotMintARescueTicket() throws Exception {
+        try (TestSupport.RunningServer running = start(DeveloperGuardScope.ALL)) {
+            HttpClient client = TestSupport.trustAllClient();
+            String base = base(running);
+            String cookie = elevatedSession(client, base);
+            assertEquals(200, post(client, base + "/api/developer/agent-password",
+                    "{\"password\":\"" + AGENT_PASSWORD + "\",\"scopes\":[\"read\"]}",
+                    cookie).statusCode());
+
+            HttpResponse<String> refused = post(client, base + "/api/developer/agent-auth",
+                    "{\"password\":\"" + AGENT_PASSWORD + "\",\"scopes\":[\"rescue-execute\"]}", null);
+            assertEquals(403, refused.statusCode(), refused.body());
+            assertTrue(refused.body().contains("agent_scope_denied"), refused.body());
+        }
+    }
+
+    @Test
+    void rotatingTheAgentPasswordAlsoKillsItsRescueTickets() throws Exception {
+        try (TestSupport.RunningServer running = start(DeveloperGuardScope.ALL)) {
+            HttpClient client = TestSupport.trustAllClient();
+            String base = base(running);
+            String cookie = elevatedSession(client, base);
+            assertEquals(200, post(client, base + "/api/developer/agent-password",
+                    "{\"password\":\"" + AGENT_PASSWORD + "\",\"scopes\":[\"rescue-diagnose\"]}",
+                    cookie).statusCode());
+            String token = json(post(client, base + "/api/developer/agent-auth",
+                    "{\"password\":\"" + AGENT_PASSWORD
+                            + "\",\"label\":\"rescue-probe\",\"scopes\":[\"rescue-diagnose\"]}", null))
+                    .get("token").getAsString();
+            assertEquals(404, getWithBearer(client, base + "/api/rescue-ext/tasks/no-such-task", token)
+                    .statusCode());
+
+            // Same secret path as the ordinary agent grants: a new agent
+            // password must not leave a Rescue ticket running under the old one.
+            assertEquals(200, post(client, base + "/api/developer/agent-password",
+                    "{\"password\":\"" + AGENT_PASSWORD + "-rotated\",\"scopes\":[\"rescue-diagnose\"]}",
+                    cookie).statusCode());
+            HttpResponse<String> dead = getWithBearer(client, base + "/api/rescue-ext/tasks/no-such-task", token);
+            assertTrue(dead.statusCode() != 404, dead.body());
+        }
+    }
+
     private TestSupport.RunningServer start(DeveloperGuardScope scope) throws Exception {
         Consumer<ServerConfig> config = server -> {
             server.bindHost = "127.0.0.1";

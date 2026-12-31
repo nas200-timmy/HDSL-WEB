@@ -1300,7 +1300,9 @@ export function RescueWorkbench() {
     setSettingsOpen(true);
     if (tab === "settings") {
       void api.agentPassword().then((st) => {
-        const scopes = st.scopes ?? [];
+        // 这里只给当前 Rescue 会话换“面板 API”权限；rescue-* 是外部票专用
+        // 能力，不走这个会话级入口，也不应出现在这张勾选表里。
+        const scopes = (st.scopes ?? []).filter((s) => s in AGENT_SCOPE_LABEL);
         setAgentPwStatus({ set: !!st.set, applicable: !!st.applicable, scopes });
         setAgentScopes((prev) => (prev.length ? prev.filter((s) => scopes.includes(s)) : scopes));
       }).catch(() => setAgentPwStatus(null));
@@ -1752,7 +1754,7 @@ export function RescueWorkbench() {
     setSettingsTab("settings");
     setSettingsOpen(true);
     void api.agentPassword().then((st) => {
-      const scopes = st.scopes ?? [];
+      const scopes = (st.scopes ?? []).filter((s) => s in AGENT_SCOPE_LABEL);
       setAgentPwStatus({ set: !!st.set, applicable: !!st.applicable, scopes });
       setAgentScopes(scopes);
     }).catch(() => setAgentPwStatus(null));

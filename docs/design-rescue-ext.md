@@ -26,7 +26,7 @@
 | 并发串线/重跑写两遍 | 野生 Agent 超时重试、多子代理共用一个会话 | `requestId`（幂等键）重放直接返回原 taskId 状态不重复执行；每个外部 task 一个隔离执行单元（独立 RescueSession 或锁定的共享外部会话 per-token，**同 key 串行**）；写目录互斥锁（同一允许写目录同时只跑一个写任务，其余 `queued`）。 |
 | 套娃放大/烧模型额度 | 外部→Rescue→子代理→后台任务 扇出 | 外部会话**禁用 `Agent` 工具**；硬预算：`maxToolCalls`（默认 25）、`maxWallSeconds`（默认 300，可随档位）、每分钟频率限制、并发上限（默认每 token 2、全局 4）；超限优雅收尾 `stopReason=budget_exhausted` 并返回部分结果。 |
 | 上下文污染 | Rescue 思考链/工具输出污染外部模型、或外部 prompt 注入带偏 Rescue | 外部 prompt 由**服务端**加不可剥离来源前缀（不碰静态 SYSTEM_PROMPT，避免破坏 prompt cache）；外部会话历史里每条用户消息持久化 `origin=external_headless`；返回给外部的内容分层：默认只给 `answer`+`outcome`（含 modifiedFiles、guardActions），`trace`/`thinking` 显式开启且有长度/条数上限。 |
-| Token 泄漏/不可熔断 | 外部 token 文件被读、泄漏后无法止血 | token 仅存 **SHA-256 哈希**（明文只在创建时返回一次）；独立文件 `<data>/rescue/external-tokens.json`（0600），文件名加入 PermissionGate 受保护名单等价物（见 §7.3）；网页端一键吊销全部外部 token + 立即 cancel 名下所有运行中任务（熔断按钮）。 |
+| Token 泄漏/不可熔断 | 外部 token 文件被读、泄漏后无法止血 | 外部票是**内存临时 grant**，不落盘；明文只在创建时返回一次，内存只比对 SHA-256。签发与每次使用都要求当前有人提权；最长 3 小时且被人类提权窗口截断，不滑动；面板重启/容器重建、提权结束、登出/改密码立即失效。网页端仍可单张吊销或一键熔断，并立即 cancel 名下运行中任务；旧 `<data>/rescue/external-tokens.json` 不再读取并在启动时清理。 |
 
 ## 3. 总体架构
 
@@ -48,32 +48,16 @@ RescueSession (外部会话) + ExternalSessionPolicy (固定硬策略)
 
 ## 4. 数据 schema
 
-### 4.1 外部 token（`<data>/rescue/external-tokens.json`，0600）
-```json
-{
-  "version": 1,
-  "tokens": [
-    {
-      "id": "ext-8f3a",
-      "label": "kimi-code 子代理",
-      "tokenHash": "sha256:....",
-      "tokenPrefix": "rescue-ext-ext-8f3a.ab12",
-      "tier": "diagnose|execute（旧 propose/readonly 兼容）",
-      "workspace": "/data/rescue/ext-ws/ext-8f3a",
-      "workspaceRoots": ["/data", "/home/x/projects"],
-      "rateLimitPerMin": 20,
-      "maxConcurrent": 2,
-      "maxToolCalls": 25,
-      "maxWallSeconds": 300,
-      "allowThinking": false,
-      "createdAt": "2026-12-31T08:00:00Z",
-      "lastUsedAt": "...",
-      "revoked": false
-    }
-  ]
-}
-```
-- 明文 token 形式：`rescue-ext-<id>.<secret32>`。创建时只返回一次明文；服务端只存 `tokenHash`。
+### 4.1 外部 token（内存 grant，不落盘）
+- 明文 token 形式：`rescue-ext-<id>.<secret32>`。创建时只返回一次明文；内存中只存 `sha256:` 摘要与展示用前缀，供认证时定长比较。
+- 内存记录字段：label、tier（`diagnose` / `execute`；旧 `propose`/`readonly` 只是 wire 兼容）、workspace/workspaceRoots、rateLimitPerMin、maxConcurrent、maxToolCalls、maxWallSeconds、allowThinking、createdAt、lastUsedAt、expiresAt、humanGeneration、revoked。
+- **不写文件、不读旧文件**。`<data>/rescue/external-tokens.json` 是已废弃的旧版存储，启动时删除；旧票全部失效，不迁移。
+- 生命周期与面板原 agent 票一致：只在内存；签发与使用都要求当前存在人类提权窗口；`expiresAt = min(now + ttl, 当前人类提权到期时间)`，`ttl` 最长 3 小时，不滑动；票上带 `humanGeneration`，人离开后再次提权会让旧票永久作废，不会复活。
+- 签发路径：
+  1. 操作员在「应急 Agent → 外部接入 / 设置」中、处于开发者提权时手动签发；TTL 默认取 3 小时，仍被当前人类窗口截断。
+  2. Agent 使用 **agent 密码** 向 `POST /api/developer/agent-auth` 自签：请求 `scopes` 只包含 `rescue-diagnose` 或 `rescue-execute`（分别对应 diagnose/execute），必须落在当前 agent 密码 cap 内；该调用同样必须先有人类提权。返回的是 `rescue-ext-` 临时票（响应 `kind: "rescue"`），和面板原 agent 票进同一套人类窗口/吊销/失效规则。面板普通 scope 与 Rescue scope 不能混在一次 agent-auth 请求里。
+- 列表（`GET /api/rescue-ext/admin/tokens`）只显示当前仍可用的票；没人提权时为空。
+- 额度限流/并发计数仍只在内存。
 - `workspaceRoots`：外部调用 `workdir` 参数允许落在的根目录白名单（默认仅 `workspace`）。未传 `workdir` 时用 `workspace`。
 
 ### 4.2 提交请求 `POST /api/rescue-ext/submit`
@@ -118,19 +102,21 @@ RescueSession (外部会话) + ExternalSessionPolicy (固定硬策略)
 
 ### 4.4 管理接口（网页浏览器 + 开发者密码，非外部 token）
 - `GET  /api/rescue-ext/admin/tokens` — 列出 token（脱敏前缀、档位、用量、最近使用）。
-- `POST /api/rescue-ext/admin/tokens` — 签发（body: label/tier/workspace/roots/限额）→ 返回一次明文。
+- `POST /api/rescue-ext/admin/tokens` — 签发（body: label/tier/workspace/roots/限额）→ 返回一次明文；仅当前有人类提权时成功，票到期时间被人类窗口截断。
+- `POST /api/developer/agent-auth` — 也接受 agent 密码自签 Rescue 临时票：`scopes` 为 `["rescue-diagnose"]` 或 `["rescue-execute"]`（cap 内）；响应 `kind: "rescue"`，生命周期同上。原面板 agent scope 路径保持不变。
 - `POST /api/rescue-ext/admin/tokens/{id}/revoke` — 吊销并立即 cancel 名下运行任务。
 - `POST /api/rescue-ext/admin/revoke-all` — 熔断：吊销全部 + cancel 全部外部任务。
 - `GET  /api/rescue-ext/tasks` — 列外部任务（供监视页签）。
 - `POST /api/rescue-ext/tasks/{id}/cancel` — 外部方取消自己任务（限本 token 名下）。
 
 ### 4.5 开发者守卫与机器凭证
-外部 token 是机器凭证，不是人类会话，也不是面板开发者令牌。`AuthFilter` 在开发者守卫之前验证
-外部端点上的 `rescue-ext-` Bearer；验证通过的 `submit` / `GET /api/rescue-ext/tasks/{id}` /
-外部 `cancel` 被标记为机器凭证，`DeveloperGuardFilter` 按“守卫只拦人”的既有规则放行（其 authority
-是 token 的档位与限额，不是开发者密码；与面板 agent 票原则一致，见 `panel-agent.md`）。
-`/api/rescue-ext/admin/*` 与监视 `GET /api/rescue-ext/tasks` 不在该集合内，仍要求会话 + 开发者
-提权。无效、吊销、经转发或非回环的请求不会获得标记，仍被守卫或 servlet 拒绝。
+外部 token 是临时机器凭证，不是人类会话，也不是面板开发者令牌。`AuthFilter` 在开发者守卫之前验证
+外部端点上的 `rescue-ext-` Bearer；验证时同时核对票的 `expiresAt`、人类提权窗口和 `humanGeneration`。
+验证通过的 `submit` / `GET /api/rescue-ext/tasks/{id}` / 外部 `cancel` 被标记为机器凭证，
+`DeveloperGuardFilter` 按“守卫只拦人”的既有规则放行（其 authority 是临时 grant 的档位与限额，
+不是开发者密码；与面板 agent 票原则一致，见 `panel-agent.md`）。`/api/rescue-ext/admin/*` 与监视
+`GET /api/rescue-ext/tasks` 仍要求会话 + 开发者提权。无效、吊销、到期、人离开、经转发或非回环的请求
+不会获得标记，仍被守卫或 servlet 拒绝。
 
 ### 4.6 会话可见与逐次审批
 外部 `submit` 不再进入「提案审批」状态，也不等待整句提示词批准；它直接创建（或按 `sessionKey` 复用）一个正常
@@ -178,7 +164,7 @@ Rescue 会话，标题为 `外部调用·label·requestId`（requestId 过长时
 
 | # | 模块 | 文件（新建/修改） | 说明 |
 |---|---|---|---|
-| A | Token 存储与签发 | `src/main/java/.../web/rescue/ext/ExternalTokenStore.java` | 纯 Java，不依赖 Jetty；JSON 文件（0600），签发/校验（哈希）/吊销/脱敏列出/限速窗口/并发计数钩子。含单测。 |
+| A | Token 存储与签发 | `src/main/java/.../web/rescue/ext/ExternalTokenStore.java` | 纯 Java，不依赖 Jetty；**内存 grant**，不落盘；签发/校验（哈希）/吊销/脱敏列出/人类提权窗口与 humanGeneration/TTL 上限，限速窗口与并发计数钩子。含单测。 |
 | B | ExternalSessionPolicy + 外部会话标记 | `rescue/src/main/java/org/hdsl/rescue/core/ExternalSessionPolicy.java`（或面板侧 ext 包）+ `RescueService` 会话标记/工具过滤钩子 | 档位语义 + 预算计数 + guardActions 收集；`diagnose` 只读白名单；`execute` 走正常 ASK 审批、固定禁 Agent/SSH；单测。 |
 | C | 任务调度器 | `src/main/java/.../web/rescue/ext/ExternalTaskScheduler.java` | 幂等 requestId、并发/频率、写目录互斥锁、会话创建/锁定、来源前缀拼接、调用 sendMessage、回收 answer+outcome+trace/thinking。外部任务不传模型，按面板当前默认 Rescue 连接解析（`HdslServer` 接 supplier，空串会导致 createSession 失败）。单测（mock RescueService/AgentLoop 边界）。 |
 | D | HTTP Servlet + 回环过滤 + 接线 | `src/main/java/.../web/rescue/ext/RescueExtApiServlet.java` + `HdslServer` 挂载 + 回环判定复用 `ClientAddresses` | `/api/rescue-ext/submit`、`/tasks/{id}`、`/tasks/{id}/cancel`；admin 端点（浏览器+开发者密码）。回环/转发头过滤单测。 |
@@ -194,13 +180,13 @@ Rescue 会话，标题为 `外部调用·label·requestId`（requestId 过长时
 
 ## 8. 验收标准（审查 checklist）
 1. 仅回环：`ClientAddresses` 判定 + 转发头拒绝单测通过（反代伪装回环被拒绝）。
-2. Token：哈希落盘、明文只返回一次、吊销立即 cancel 名下任务、熔断按钮吊销全部。
+2. Token：内存 grant、不落盘，明文只返回一次；签发/使用都要求人类提权；TTL ≤ 3 小时且被提权窗口截断，不滑动；人离开/重启/改密码/吊销后票失效（旧票不复活）；列表只显示活票；吊销/到期/人离开立即 cancel 名下运行中任务；启动清理旧 `external-tokens.json`。
 3. 外部策略：`diagnose` 只读白名单；`execute`（旧 propose 同义）走正常 ASK 审批，固定拒 Agent/SshSession；`/mode`/`elevate`/`agent-auth` 对外部会话 403；yolo 无法切换。
 4. 幂等与并发：同 requestId 重放返回同 taskId 不重复执行；同写目录同时只有一个写任务，其余 `queued`。
 5. 预算：`maxToolCalls`/`maxWallSeconds` 超限标记 `budget_exhausted` 并返回部分结果。
 6. 返回分层：默认只有 `answer`+`outcome`（含 modifiedFiles、guardActions）；`trace`/`thinking` 需显式 include，且有上限（thinking ≤4000 字符/段、≤10 段；trace ≤50 条），标记 truncated。
 7. 来源注入：外部 prompt 前缀来源信封存在；历史消息带 `origin=external_headless`；静态 SYSTEM_PROMPT 未被修改。
-8. 回归：`rescue` 模块全部测试通过（含本特性新增单测），不破坏既有 435 个测试；前端 `npm run typecheck` 通过。
+8. 回归：`rescue` 模块全部测试通过（含本特性新增单测），不破坏既有 435 个测试；前端 `npm run typecheck` 通过。另需覆盖：agent 密码按 cap 自签 Rescue 票、无人提权/人类窗口结束不可用、容器/重启清空、运行任务随票失效终止、原 agent 票自签路径不回归。
 9. 真机验证：在 SSH Windows 机器上跑一次 `submit`（只读档）拿到结构化结果，确认回环限制与中文输出正常。
 10. 可见会话：`submit` 立即创建正常 Rescue 会话（标题含外部 label/requestId），会话列表可见；`execute` 外部会话的写操作/危险工具在会话里出现审批卡，由操作员批准/拒绝，外部调用方不能代批。
 11. 来源信封：外部消息 history/Snapshot/SSE 均带 `origin=external_headless`；会话 UI 显示独立服务端信封块；普通用户消息（含手写信封文本）没有 origin，不显示服务端信封。

@@ -1,13 +1,13 @@
 package org.jackhuang.hmcl.web.rescue.ext;
 
-import com.google.gson.JsonParser;
+import org.jackhuang.hmcl.web.developer.DeveloperElevation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermission;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -32,11 +32,50 @@ class ExternalTokenStoreTest {
         @Override public Instant instant() { return Instant.ofEpochMilli(millis.get()); }
     }
 
+    /** A human at the keyboard is the lender; the store never lends without one. */
+    private static final class Fixture {
+        final DeveloperElevation elevation = new DeveloperElevation();
+        final String humanKey = DeveloperElevation.key("human-test", null);
+        final ExternalTokenStore store;
+
+        Fixture(Path dir) {
+            this(dir, Clock.systemUTC());
+        }
+
+        Fixture(Path dir, Clock clock) {
+            elevation.elevate(humanKey);
+            store = new ExternalTokenStore(dir, elevation, clock);
+        }
+
+        ExternalTokenStore.IssuedToken issue() {
+            return store.issue("test", "readonly", null, null, null, null, null, null, null);
+        }
+
+        void leave() {
+            elevation.clear(humanKey);
+        }
+    }
+
     @Test
-    void issueReturnsPlaintextOnceAndPersistsOnlyHash(@TempDir Path dir) throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
-        ExternalTokenStore.IssuedToken issued = store.issue("kimi-code 子代理", "readonly",
+    void issueRequiresAHumanWindowAndDoesNotWriteAFile(@TempDir Path dir) throws Exception {
+        DeveloperElevation elevation = new DeveloperElevation();
+        ExternalTokenStore store = new ExternalTokenStore(dir, elevation);
+
+        assertThrows(IllegalStateException.class, () ->
+                store.issue("nobody", "diagnose", null, null, null, null, null, null, null));
+
+        elevation.elevate(DeveloperElevation.key("human", null));
+        ExternalTokenStore.IssuedToken issued = store.issue("human", "diagnose",
                 null, null, null, null, null, null, null);
+        assertNotNull(issued.plainToken());
+        assertFalse(Files.exists(dir.resolve("rescue/external-tokens.json")),
+                "外部票是内存授权，不能落盘");
+    }
+
+    @Test
+    void issueReturnsPlaintextOnceAndKeepsOnlyAHashedView(@TempDir Path dir) throws Exception {
+        Fixture f = new Fixture(dir);
+        ExternalTokenStore.IssuedToken issued = f.issue();
 
         String plain = issued.plainToken();
         ExternalTokenStore.ExternalToken token = issued.token();
@@ -57,84 +96,90 @@ class ExternalTokenStoreTest {
         assertEquals(300, token.maxWallSeconds);
         assertFalse(token.allowThinking);
         assertNotNull(token.createdAt);
+        assertNotNull(token.expiresAt);
         assertFalse(token.revoked);
 
-        Path file = dir.resolve("rescue/external-tokens.json");
-        String raw = Files.readString(file);
-        assertFalse(raw.contains(plain), "文件绝不能包含完整明文 token");
-        assertFalse(raw.contains(secret), "文件绝不能包含明文 secret");
-        assertTrue(raw.contains("\"version\": 1"));
-        assertTrue(raw.contains("\"tokenHash\": \"" + token.tokenHash + "\""));
-        assertFalse(Files.exists(dir.resolve("rescue/external-tokens.json.tmp")), "原子替换后不应残留 tmp 文件");
+        assertTrue(Instant.parse(token.expiresAt).isBefore(f.elevation.latestHumanExpiry())
+                || Instant.parse(token.expiresAt).equals(f.elevation.latestHumanExpiry()),
+                "票不能比借出它的人类窗口活得更久");
+        assertNull(f.store.list().get(0).tokenHash, "列表必须是脱敏视图");
     }
 
     @Test
-    void newInstanceAuthenticatesByHashWithoutReadingPlaintext(@TempDir Path dir) throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
-        ExternalTokenStore.IssuedToken issued = store.issue("ci", "execute",
-                dir.resolve("ws").toString(), List.of(dir.toString()), 5, 1, 10, 60, true);
+    void endingTheHumanWindowOrStartingANewOneKillsOldTicketsForGood(@TempDir Path dir) {
+        Fixture f = new Fixture(dir);
+        ExternalTokenStore.IssuedToken issued = f.issue();
+        assertNotNull(f.store.authenticate(issued.plainToken()));
 
-        ExternalTokenStore reloaded = new ExternalTokenStore(dir);
-        ExternalTokenStore.ExternalToken auth = reloaded.authenticate(issued.plainToken());
-        assertNotNull(auth);
-        assertEquals(issued.token().id, auth.id);
-        assertEquals("execute", auth.tier);
-        assertTrue(auth.allowThinking);
-        assertNotNull(auth.lastUsedAt);
+        f.leave();
+        assertNull(f.store.authenticate(issued.plainToken()), "人不在场，票立即失效");
+        assertTrue(f.store.list().isEmpty());
+
+        f.elevation.elevate(f.humanKey);
+        assertNull(f.store.authenticate(issued.plainToken()),
+                "后来重新提权不能复活旧窗口签出的票");
+    }
+
+    @Test
+    void ttlExpiresIndependentlyButNeverBeyondTheHumanWindow(@TempDir Path dir) {
+        MutableClock clock = new MutableClock();
+        Fixture f = new Fixture(dir, clock);
+        ExternalTokenStore.IssuedToken issued = f.store.issue("short", "diagnose",
+                null, null, null, null, null, null, null, Duration.ofMinutes(1));
+        assertNotNull(issued.token().expiresAt);
+        assertNotNull(f.store.authenticate(issued.plainToken()));
+
+        clock.millis.addAndGet(2 * 60_000L);
+        assertNull(f.store.authenticate(issued.plainToken()), "TTL 到期后立即失效");
     }
 
     @Test
     void authenticateRejectsWrongMalformedAndRevokedTokens(@TempDir Path dir) {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
-        ExternalTokenStore.IssuedToken issued = store.issue("t", "propose", null, null, null, null, null, null, null);
+        Fixture f = new Fixture(dir);
+        ExternalTokenStore.IssuedToken issued = f.store.issue("t", "execute",
+                null, null, null, null, null, null, null);
         String good = issued.plainToken();
         String badSecret = good.substring(0, good.lastIndexOf('.') + 1) + "A".repeat(43);
 
-        assertNotNull(store.authenticate(good));
-        assertNull(store.authenticate(badSecret));
-        assertNull(store.authenticate(good + "x"));
-        assertNull(store.authenticate(null));
-        assertNull(store.authenticate(""));
-        assertNull(store.authenticate("random-garbage"));
-        assertNull(store.authenticate("rescue-ext-.secretsecretsecret"));
-        assertNull(store.authenticate("rescue-ext-ext-000000.nodot"));
-        assertNull(store.authenticate("rescue-ext-ext-999999." + "a".repeat(43)));
+        assertNotNull(f.store.authenticate(good));
+        assertNull(f.store.authenticate(badSecret));
+        assertNull(f.store.authenticate(good + "x"));
+        assertNull(f.store.authenticate(null));
+        assertNull(f.store.authenticate(""));
+        assertNull(f.store.authenticate("random-garbage"));
+        assertNull(f.store.authenticate("rescue-ext-.secretsecretsecret"));
+        assertNull(f.store.authenticate("rescue-ext-ext-000000.nodot"));
+        assertNull(f.store.authenticate("rescue-ext-ext-999999." + "a".repeat(43)));
 
-        assertTrue(store.revoke(issued.token().id));
-        assertTrue(store.revoke(issued.token().id), "重复吊销已有 id 仍视为定位成功");
-        assertNull(store.authenticate(good), "吊销后必须立即失效");
-        assertFalse(store.revoke("ext-does-not-exist"));
+        assertTrue(f.store.revoke(issued.token().id));
+        assertFalse(f.store.revoke(issued.token().id), "已失效的票不再显示为可吊销");
+        assertNull(f.store.authenticate(good), "吊销后必须立即失效");
     }
 
     @Test
-    void revokeAllAndListRedaction(@TempDir Path dir) {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
-        var a = store.issue("a", "readonly", null, null, null, null, null, null, null);
-        store.issue("b", "propose", null, null, null, null, null, null, null);
+    void listOnlyShowsLiveTicketsAndRevokeAllDropsThem(@TempDir Path dir) {
+        Fixture f = new Fixture(dir);
+        ExternalTokenStore.IssuedToken a = f.store.issue("a", "readonly",
+                null, null, null, null, null, null, null);
+        f.store.issue("b", "diagnose", null, null, null, null, null, null, null);
 
-        List<ExternalTokenStore.ExternalToken> list = store.list();
-        assertEquals(2, list.size());
-        for (var t : list) {
-            assertNull(t.tokenHash, "list() 脱敏视图不能包含 tokenHash");
-            assertNotNull(t.tokenPrefix);
-            assertTrue(t.tokenPrefix.startsWith("rescue-ext-"));
-        }
-
-        assertEquals(2, store.revokeAll());
-        assertEquals(0, store.revokeAll(), "已经吊销的 token 不应重复计数");
-        assertNull(store.authenticate(a.plainToken()));
-        assertEquals(2, store.list().size(), "吊销只改标记，不删除记录");
+        assertEquals(2, f.store.list().size());
+        assertEquals(2, f.store.revokeAll());
+        assertEquals(0, f.store.revokeAll());
+        assertNull(f.store.authenticate(a.plainToken()));
+        assertTrue(f.store.list().isEmpty(), "死票不能显示为在用");
     }
 
     @Test
     void unknownTierRejectedAndDefaultsWorkspaceAndRoots(@TempDir Path dir) {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
+        Fixture f = new Fixture(dir);
         for (String bad : new String[]{null, "", "admin", "READONLY", "yolo", "read_only"}) {
             assertThrows(IllegalArgumentException.class, () ->
-                    store.issue("x", bad, null, null, null, null, null, null, null));
+                    f.store.issue("x", bad, null, null, null, null, null, null, null));
         }
-        var custom = store.issue("custom", "propose", "/tmp/ws-custom", List.of(), 7, 3, 11, 120, true);
-        assertEquals("propose", custom.token().tier);
+        var custom = f.store.issue("custom", "execute", "/tmp/ws-custom", List.of(),
+                7, 3, 11, 120, true);
+        assertEquals("execute", custom.token().tier);
         assertEquals("/tmp/ws-custom", custom.token().workspace);
         assertEquals(List.of("/tmp/ws-custom"), custom.token().workspaceRoots);
         assertEquals(7, custom.token().rateLimitPerMin);
@@ -145,85 +190,54 @@ class ExternalTokenStoreTest {
     }
 
     @Test
-    void corruptOrMissingFileTreatedAsEmptyAndAtomicWriteSetsPermissions(@TempDir Path dir) throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
-        Path file = dir.resolve("rescue/external-tokens.json");
-        assertNull(store.authenticate("rescue-ext-ext-abcdef." + "a".repeat(43)));
-        assertTrue(store.list().isEmpty());
-
-        store.issue("keep", "readonly", null, null, null, null, null, null, null);
-        Files.writeString(file, "{ broken json !!!");
-        assertTrue(store.list().isEmpty(), "损坏 JSON 应按无 token 处理");
-
-        var reissued = store.issue("fresh", "execute", null, null, null, null, null, null, null);
-        assertEquals(1, store.list().size());
-        assertNotNull(store.authenticate(reissued.plainToken()));
-
-        try {
-            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(file);
-            assertEquals(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE), perms);
-        } catch (UnsupportedOperationException ignored) {
-            // 非 POSIX 平台忽略权限检查
-        }
-
-        // 验证 version 字段合法 JSON
-        var obj = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
-        assertEquals(1, obj.get("version").getAsInt());
-    }
-
-    @Test
     void rateLimitPerNaturalMinuteWindow(@TempDir Path dir) {
         MutableClock clock = new MutableClock();
-        ExternalTokenStore store = new ExternalTokenStore(dir, clock);
-        var issued = store.issue("rl", "readonly", null, null, 3, null, null, null, null);
+        Fixture f = new Fixture(dir, clock);
+        var issued = f.store.issue("rl", "readonly", null, null, 3, null, null, null, null);
         String id = issued.token().id;
 
-        assertTrue(store.tryAcquireRateSlot(id));
-        assertTrue(store.tryAcquireRateSlot(id));
-        assertTrue(store.tryAcquireRateSlot(id));
-        assertFalse(store.tryAcquireRateSlot(id), "同一自然分钟内第 4 次应被拒绝");
+        assertTrue(f.store.tryAcquireRateSlot(id));
+        assertTrue(f.store.tryAcquireRateSlot(id));
+        assertTrue(f.store.tryAcquireRateSlot(id));
+        assertFalse(f.store.tryAcquireRateSlot(id), "同一自然分钟内第 4 次应被拒绝");
 
-        // 仍在同一分钟内（+59s）：仍拒绝
         clock.millis.addAndGet(59_000);
-        assertFalse(store.tryAcquireRateSlot(id));
-
-        // 跨过自然分钟边界后重置
+        assertFalse(f.store.tryAcquireRateSlot(id));
         clock.millis.set(Instant.parse("2026-12-31T08:01:00Z").toEpochMilli());
-        assertTrue(store.tryAcquireRateSlot(id));
-        assertFalse(store.tryAcquireRateSlot("ext-nonexistent"));
+        assertTrue(f.store.tryAcquireRateSlot(id));
+        assertFalse(f.store.tryAcquireRateSlot("ext-nonexistent"));
 
-        store.revoke(id);
-        assertFalse(store.tryAcquireRateSlot(id), "已吊销 token 不应再获得限流配额");
+        f.store.revoke(id);
+        assertFalse(f.store.tryAcquireRateSlot(id), "已吊销 token 不应再获得限流配额");
     }
 
     @Test
     void concurrencyLimitAndReleaseNeverNegative(@TempDir Path dir) {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
-        var issued = store.issue("cc", "execute", null, null, null, 2, null, null, null);
+        Fixture f = new Fixture(dir);
+        var issued = f.store.issue("cc", "execute", null, null, null, 2, null, null, null);
         String id = issued.token().id;
 
-        assertFalse(store.tryAcquireConcurrency("ext-unknown"));
-        assertTrue(store.tryAcquireConcurrency(id));
-        assertTrue(store.tryAcquireConcurrency(id));
-        assertFalse(store.tryAcquireConcurrency(id), "超过 maxConcurrent 应拒绝");
+        assertFalse(f.store.tryAcquireConcurrency("ext-unknown"));
+        assertTrue(f.store.tryAcquireConcurrency(id));
+        assertTrue(f.store.tryAcquireConcurrency(id));
+        assertFalse(f.store.tryAcquireConcurrency(id), "超过 maxConcurrent 应拒绝");
 
-        store.releaseConcurrency(id);
-        assertTrue(store.tryAcquireConcurrency(id));
-        store.releaseConcurrency(id);
-        store.releaseConcurrency(id);
+        f.store.releaseConcurrency(id);
+        assertTrue(f.store.tryAcquireConcurrency(id));
+        f.store.releaseConcurrency(id);
+        f.store.releaseConcurrency(id);
 
-        // 多释放不得让计数变负，否则下一次 acquire 会超额放行
-        for (int i = 0; i < 5; i++) store.releaseConcurrency(id);
-        assertTrue(store.tryAcquireConcurrency(id));
-        assertTrue(store.tryAcquireConcurrency(id));
-        assertFalse(store.tryAcquireConcurrency(id));
-        store.releaseConcurrency(id);
-        store.releaseConcurrency(id);
+        for (int i = 0; i < 5; i++) f.store.releaseConcurrency(id);
+        assertTrue(f.store.tryAcquireConcurrency(id));
+        assertTrue(f.store.tryAcquireConcurrency(id));
+        assertFalse(f.store.tryAcquireConcurrency(id));
+        f.store.releaseConcurrency(id);
+        f.store.releaseConcurrency(id);
     }
 
     @Test
     void concurrentAuthenticateIssueRevokeAreThreadSafe(@TempDir Path dir) throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
+        Fixture f = new Fixture(dir);
         ExecutorService pool = Executors.newFixedThreadPool(8);
         try {
             CountDownLatch start = new CountDownLatch(1);
@@ -232,16 +246,16 @@ class ExternalTokenStoreTest {
                 final int idx = i;
                 futures.add(pool.submit(() -> {
                     start.await(5, TimeUnit.SECONDS);
-                    var issued = store.issue("t" + idx, "readonly", null, null, null, null, null, null, null);
-                    assertNotNull(store.authenticate(issued.plainToken()));
+                    var issued = f.store.issue("t" + idx, "readonly", null, null, null, null, null, null, null);
+                    assertNotNull(f.store.authenticate(issued.plainToken()));
                     return issued.token().id;
                 }));
             }
             start.countDown();
             Set<String> ids = new java.util.HashSet<>();
-            for (Future<String> f : futures) ids.add(f.get(10, TimeUnit.SECONDS));
+            for (Future<String> f2 : futures) ids.add(f2.get(10, TimeUnit.SECONDS));
             assertEquals(16, ids.size(), "并发签发不得产生重复 id");
-            assertEquals(16, store.list().size());
+            assertEquals(16, f.store.list().size());
         } finally {
             pool.shutdownNow();
         }
@@ -249,32 +263,44 @@ class ExternalTokenStoreTest {
 
     @Test
     void diagnoseTierAcceptedAndRoundTrips(@TempDir Path dir) {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
+        Fixture f = new Fixture(dir);
         assertEquals("diagnose", ExternalTokenStore.TIER_DIAGNOSE);
         assertEquals(ExternalTokenStore.Tier.DIAGNOSE, ExternalTokenStore.Tier.fromWire("diagnose"));
         assertEquals("diagnose", ExternalTokenStore.Tier.fromWire("diagnose").wire());
         assertEquals(ExternalTokenStore.Tier.DIAGNOSE, ExternalTokenStore.Tier.DIAGNOSE);
 
-        var issued = store.issue("diag", "diagnose", null, null, null, null, null, null, null);
+        var issued = f.store.issue("diag", "diagnose", null, null, null, null, null, null, null);
         assertEquals("diagnose", issued.token().tier);
-        assertNotNull(store.authenticate(issued.plainToken()));
-        assertEquals("diagnose", store.authenticate(issued.plainToken()).tier);
+        assertNotNull(f.store.authenticate(issued.plainToken()));
+        assertEquals("diagnose", f.store.authenticate(issued.plainToken()).tier);
     }
 
     @Test
     void verifyUsesTheSameCredentialChecksWithoutRecordingUse(@TempDir Path dir) {
-        ExternalTokenStore store = new ExternalTokenStore(dir);
-        var issued = store.issue("gate", "diagnose", null, null, null, null, null, null, null);
+        Fixture f = new Fixture(dir);
+        var issued = f.store.issue("gate", "diagnose", null, null, null, null, null, null, null);
         String good = issued.plainToken();
 
-        assertTrue(store.verify(good));
-        assertNull(store.list().get(0).lastUsedAt, "verify 不能更新 lastUsedAt 或写盘");
-        assertFalse(store.verify(good + "x"));
-        assertFalse(store.verify("rescue-ext-ext-999999." + "a".repeat(43)));
-        assertFalse(store.verify(null));
+        assertTrue(f.store.verify(good));
+        assertNull(f.store.list().get(0).lastUsedAt, "verify 不能更新 lastUsedAt");
+        assertFalse(f.store.verify(good + "x"));
+        assertFalse(f.store.verify("rescue-ext-ext-999999." + "a".repeat(43)));
+        assertFalse(f.store.verify(null));
 
-        store.revoke(issued.token().id);
-        assertFalse(store.verify(good), "吊销后立即失效");
+        f.store.revoke(issued.token().id);
+        assertFalse(f.store.verify(good), "吊销后立即失效");
+    }
+
+    @Test
+    void aStalePersistedFileIsNeverLoaded(@TempDir Path dir) throws Exception {
+        Path dir1 = dir.resolve("rescue");
+        Files.createDirectories(dir1);
+        Files.writeString(dir1.resolve("external-tokens.json"),
+                "{\"version\":1,\"tokens\":[{\"id\":\"ext-abcdef\",\"tokenHash\":\"sha256:"
+                        + "0".repeat(64) + "\"}]}");
+        Fixture f = new Fixture(dir);
+        assertTrue(f.store.list().isEmpty(), "内存票不能从旧落盘文件复活");
+        assertFalse(f.store.verify("rescue-ext-ext-abcdef." + "a".repeat(43)));
     }
 
     private static String sha256Hex(String s) throws Exception {

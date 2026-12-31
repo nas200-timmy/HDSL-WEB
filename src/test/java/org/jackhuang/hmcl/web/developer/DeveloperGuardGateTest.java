@@ -135,7 +135,9 @@ class DeveloperGuardGateTest {
     @Test
     void allTreatsAValidRescueExtTokenAsAMachineCredential() throws Exception {
         try (TestSupport.RunningServer running = start(DeveloperGuardScope.ALL)) {
-            ExternalTokenStore tokens = new ExternalTokenStore(dataDir);
+            DeveloperElevation elevation = running.server().developerElevation();
+            elevation.elevate(DeveloperElevation.key("guard-test-session", null));
+            ExternalTokenStore tokens = running.server().externalTokenStore();
             ExternalTokenStore.IssuedToken issued = tokens.issue("guard-test", "diagnose",
                     null, null, null, null, null, null, null);
 

@@ -18,9 +18,10 @@ HTTP 通道，只接受**本机回环直连**（`127.0.0.1` / `::1`），供面�
 | 项 | 行为 |
 |---|---|
 | 网络可达性 | 仅 `127.0.0.1` / `::1` 直连可用；**带 `X-Forwarded-For` / `Forwarded` 头的请求一律 403**（`loopback_direct_only`），因此反代后的公网流量无法伪装成本机。 |
-| 认证 | 独立 Bearer token：`rescue-ext-<id>.<secret>`。服务端只存 **SHA-256 哈希**，明文只在**签发时返回一次**，此后不回读。与人类 Cookie、面板 13 类 scope 票据互不承认。 |
+| 认证 | 独立 Bearer token：`rescue-ext-<id>.<secret>`。明文只在**签发时返回一次**；内存中只保存 **SHA-256 哈希**用于校验。与人类 Cookie、面板 13 类 scope 票据互不承认。**票是内存临时授权，不落盘**。 |
+| 生命周期 | 与原面板 agent 票一致：只在内存；签发和每次使用都要求当前有人类开发者提权；到期时间 = min(请求 TTL, 当前人类提权到期)，最长 3 小时、不滑动；面板重启/容器重建、停止提权、登出、改开发者密码或 agent 密码都会让票（及名下运行中外部任务）立即失效。旧 `<data>/rescue/external-tokens.json` 不再读取，启动时清理。 |
 | 开发者守卫 | 外部 token 是**机器凭证**：`AuthFilter` 在开发者守卫之前验证合法 `rescue-ext-` Bearer，`submit` / `GET tasks/{id}` / 外部 `cancel` 走与面板 agent 票相同的“守卫只拦人”规则，`developer_guard.scope=all` 下不要求开发者密码。无效/吊销/带转发头/非回环的请求不会获得标记；`/admin/*` 与监视 `GET /tasks` 仍要求会话 + 开发者提权。 |
-| 权限档位 | 推荐 `diagnose`（环境检查：仅白名单只读面板/JVM/网络诊断工具，无 Bash/文件读写）、`execute`（**会话审批**：提交后直接创建可见 Rescue 会话，读操作自动执行；写操作/危险工具在会话里逐次由操作员批准，并受正常 scope 门约束）。旧 `propose` 是 `execute` 的兼容别名，不再有整句提案审批；旧 `readonly` 仍按只读兼容。外部请求的 tier 只能在 token 允许范围内同级或降级。 |
+| 权限档位 | 推荐 `diagnose`（环境检查：仅白名单只读面板/JVM/网络诊断工具，无 Bash/文件读写）、`execute`（**会话审批**：提交后直接创建可见 Rescue 会话，读操作自动执行；写操作/危险工具在会话里逐次由操作员批准，并受正常 scope 门约束）。旧 `propose` 是 `execute` 的兼容别名，不再有整句提案审批；旧 `readonly` 仍按只读兼容。外部请求的 tier 只能在 token 允许范围内同级或降级。**已落盘的旧票全部作废，不迁移。** |
 | 审批与可见性 | 外部提交不经过隐藏的「提案」页面，直接生成一个正常 Rescue 会话（标题 `外部调用·label·requestId`，出现在 Rescue 会话列表），作为用户消息写入；工具审批使用该会话里现有的审批卡，操作员在会话里批准/拒绝。外部结果同时经 API 返回 `answer`/`outcome` 与 `sessionId`。 |
 | 服务端来源信封 | 外部消息带结构化 `origin=external_headless`，会话 UI 把它渲染成独立的琥珀色「服务端注入 · 外部无头调用 · 不可信来源信封」块（正文仍含信封，供模型读取），并把消息头标为「外部无头调用」。普通用户消息的作者是 `你`，既没有该块也不带 origin；在无头会话里手动输入同样文本不会被当成服务端注入。 |
 | 固定策略 | 外部会话**不可**切 yolo/auto_edit、不可改模式、不可自提权；`Agent`（子代理，可能绕过外部会话策略）、`SshSession`（出站 SSH/SFTP）固定禁用；`elevate`/`agent-auth`/`panel-token`/`mode`/`plan-mode`/`subagent-model`（HTTP 层）一律拒绝。其余工具按正常 PermissionGate 的 ASK 审批与现有 scope 门执行，硬阻断（凭据、面板 jar、私钥等）始终保留。 |
@@ -32,14 +33,32 @@ HTTP 通道，只接受**本机回环直连**（`127.0.0.1` / `::1`），供面�
 
 ### 1. 签发 token（网页端）
 面板 → Rescue → 「外部接入」→ 签发外部 token：
+- 必须先有人用开发者密码保持提权；没有提权窗口时不能签发。签发时必须保持提权；
 - 填 label（必填，如 “Kimi Code 子代理”）；
 - 选档位（默认推荐 **`diagnose`**，日常只读诊断；需要执行/写操作选 **`execute`**，它会创建可见会话并在会话内逐次审批）；
 - 如需限定工作目录，填 `workspace` 与 `workspaceRoots`（一行一个绝对路径根，外部 `workdir` 只能落在这些根内；留空则用 `<data>/rescue/ext-ws/<id>`）；
 - 按需调整限额与 `allowThinking`（默认关闭思考返回）。
 
 签发成功后页面**只显示一次**明文 token（形如 `rescue-ext-xxxxxx.abcdef...`），请立即保存；
-面板不再提供查看原文的入口（只显示前缀）。可随时在列表里吊销单个 token，或点红色
-「一键熔断」吊销全部。
+面板不再提供查看原文的入口（只显示前缀）。这张票只在**当前人类提权窗口**内有效，最长 3 小时；到期/停止提权/登出/改密码/面板重启或容器重建都会立即失效。可随时在列表里吊销单个 token，或点红色
+「一键熔断」吊销全部；运行中的外部任务也会随票失效而终止。
+
+**Agent 用 agent 密码自签**：人已提权时，agent 也可以调用 `POST /api/developer/agent-auth`，
+把 `scopes` 设为 `["rescue-diagnose"]` 或 `["rescue-execute"]`（必须在 agent 密码的 cap 内），
+换取同类临时票。响应带 `kind: "rescue"`、`tier` 和 `expiresAt`；这仍受同一人类提权窗口、3 小时上限、
+吊销和内存生命周期约束。原面板 agent scope 的 agent-auth 路径保持不变；Rescue scope 不能与普通 scope
+混在同一次请求里。
+
+Agent 自签示例（需要先有人正在提权，且 agent 密码 cap 含对应能力）：
+
+```bash
+curl -sk -X POST "https://127.0.0.1:3080/api/developer/agent-auth" \
+  -H "Content-Type: application/json" \
+  -d '{"password":"<agent 密码>","label":"rescue-agent","scopes":["rescue-diagnose"]}'
+```
+
+返回 JSON 中 `kind` 为 `rescue`，`tier` 为 `diagnose`；返回的 `token` 直接用于 `/api/rescue-ext/submit`。
+它和操作员手签的票同样受人类提权窗口、3 小时上限、吊销与内存生命周期约束。
 
 外部任务没有单独的模型参数，执行时使用面板当前的**默认 Rescue 连接**（账户默认模型），每次任务开始时解析，
 所以在面板里更换默认模型后不需要重启；未配置可用默认模型时任务会失败并返回模型连接错误。

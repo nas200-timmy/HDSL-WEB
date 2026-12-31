@@ -41,6 +41,12 @@ class RescueExtApiServletTest {
     @TempDir
     Path tempDir;
 
+    private ExternalTokenStore newStore() {
+        DeveloperElevation elevation = new DeveloperElevation();
+        elevation.elevate(DeveloperElevation.key("test-session", null));
+        return new ExternalTokenStore(tempDir, elevation);
+    }
+
     // ---------- 回环判定纯函数 ----------
 
     @Test
@@ -119,7 +125,7 @@ class RescueExtApiServletTest {
 
     @Test
     void submitRejectsMissingOrBadBearerWith401AndAcceptsValidToken() throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(tempDir);
+        ExternalTokenStore store = newStore();
         ExternalTokenStore.IssuedToken issued = store.issue("cli", "readonly", null, null,
                 null, null, null, null, null);
         RecordingScheduler scheduler = new RecordingScheduler(store);
@@ -144,7 +150,7 @@ class RescueExtApiServletTest {
 
     @Test
     void submitBodyWithElevationActionReturns403WithoutCallingScheduler() throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(tempDir);
+        ExternalTokenStore store = newStore();
         ExternalTokenStore.IssuedToken issued = store.issue("cli", "readonly", null, null,
                 null, null, null, null, null);
         RecordingScheduler scheduler = new RecordingScheduler(store);
@@ -160,7 +166,7 @@ class RescueExtApiServletTest {
 
     @Test
     void pollAndCancelUseAuthenticatedTokenId() throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(tempDir);
+        ExternalTokenStore store = newStore();
         ExternalTokenStore.IssuedToken issued = store.issue("cli", "readonly", null, null,
                 null, null, null, null, null);
         RecordingScheduler scheduler = new RecordingScheduler(store);
@@ -181,11 +187,13 @@ class RescueExtApiServletTest {
 
     @Test
     void adminEndpointsRequireDeveloperElevationNotExternalToken() throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(tempDir);
+        DeveloperElevation elevation = new DeveloperElevation();
+        String sessionToken = "admin-session";
+        elevation.elevate(DeveloperElevation.key("issuer-session", null));
+        ExternalTokenStore store = new ExternalTokenStore(tempDir, elevation);
         ExternalTokenStore.IssuedToken issued = store.issue("cli", "readonly", null, null,
                 null, null, null, null, null);
         RecordingScheduler scheduler = new RecordingScheduler(store);
-        DeveloperElevation elevation = new DeveloperElevation();
         RescueExtApiServlet servlet = new RescueExtApiServlet(store, scheduler, elevation, null);
 
         // 外部 token 访问管理端点 → 拒绝
@@ -193,22 +201,27 @@ class RescueExtApiServletTest {
         assertEquals(403, withExtToken.status);
 
         // 无提权会话 → 403 developer_elevation_required
-        FakeResp unelevated = invoke(servlet, req("127.0.0.1", Map.of(), "GET", "/admin/tokens", null));
+        HttpServletRequest unelevatedReq = req("127.0.0.1", Map.of(), "GET", "/admin/tokens", null);
+        unelevatedReq.setAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE, sessionToken);
+        FakeResp unelevated = invoke(servlet, unelevatedReq);
         assertEquals(403, unelevated.status);
         assertEquals("developer_elevation_required",
                 JsonParser.parseString(unelevated.body()).getAsJsonObject().get("error").getAsString());
 
         // 提升后：列表脱敏（无 tokenHash），签发只返回一次明文
-        elevation.elevate(DeveloperElevation.key(null, "127.0.0.1"));
+        elevation.elevate(DeveloperElevation.key(sessionToken, null));
         HttpServletRequest adminGet = req("127.0.0.1", Map.of(), "GET", "/admin/tokens", null);
+        adminGet.setAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE, sessionToken);
         FakeResp list = invoke(servlet, adminGet);
         assertEquals(200, list.status);
         assertFalse(list.body().contains("tokenHash"));
         assertTrue(JsonParser.parseString(list.body()).getAsJsonObject().getAsJsonArray("tokens").size() >= 1);
 
-        FakeResp issue = invoke(servlet, req("127.0.0.1", Map.of(), "POST", "/admin/tokens",
-                "{\"label\":\"new-cli\",\"tier\":\"readonly\"}"));
-        assertEquals(200, issue.status);
+        HttpServletRequest issueReq = req("127.0.0.1", Map.of(), "POST", "/admin/tokens",
+                "{\"label\":\"new-cli\",\"tier\":\"readonly\"}");
+        issueReq.setAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE, sessionToken);
+        FakeResp issue = invoke(servlet, issueReq);
+        assertEquals(200, issue.status, issue.body());
         JsonObject issuedJson = JsonParser.parseString(issue.body()).getAsJsonObject();
         String plain = issuedJson.get("token").getAsString();
         assertTrue(plain.startsWith("rescue-ext-"));
@@ -216,12 +229,16 @@ class RescueExtApiServletTest {
         assertNotNull(store.authenticate(plain));
 
         String newId = issuedJson.getAsJsonObject("tokenInfo").get("id").getAsString();
-        FakeResp revoke = invoke(servlet, req("127.0.0.1", Map.of(), "POST",
-                "/admin/tokens/" + newId + "/revoke", "{}"));
+        HttpServletRequest revokeReq = req("127.0.0.1", Map.of(), "POST",
+                "/admin/tokens/" + newId + "/revoke", "{}");
+        revokeReq.setAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE, sessionToken);
+        FakeResp revoke = invoke(servlet, revokeReq);
         assertEquals(200, revoke.status);
         assertEquals(1, JsonParser.parseString(revoke.body()).getAsJsonObject().get("cancelledTasks").getAsInt());
 
-        FakeResp revokeAll = invoke(servlet, req("127.0.0.1", Map.of(), "POST", "/admin/revoke-all", "{}"));
+        HttpServletRequest revokeAllReq = req("127.0.0.1", Map.of(), "POST", "/admin/revoke-all", "{}");
+        revokeAllReq.setAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE, sessionToken);
+        FakeResp revokeAll = invoke(servlet, revokeAllReq);
         assertEquals(200, revokeAll.status);
         assertTrue(JsonParser.parseString(revokeAll.body()).getAsJsonObject().get("revoked").getAsInt() >= 1);
         assertNull(store.authenticate(issued.plainToken()));
@@ -229,9 +246,9 @@ class RescueExtApiServletTest {
 
     @Test
     void monitorTaskListAndBrowserCancelRequireElevation() throws Exception {
-        ExternalTokenStore store = new ExternalTokenStore(tempDir);
-        RecordingScheduler scheduler = new RecordingScheduler(store);
         DeveloperElevation elevation = new DeveloperElevation();
+        ExternalTokenStore store = new ExternalTokenStore(tempDir, elevation);
+        RecordingScheduler scheduler = new RecordingScheduler(store);
         RescueExtApiServlet servlet = new RescueExtApiServlet(store, scheduler, elevation, null);
 
         assertEquals(403, invoke(servlet, req("127.0.0.1", Map.of(), "GET", "/tasks", null)).status);
@@ -243,7 +260,10 @@ class RescueExtApiServletTest {
     }
 
     private static RescueExtApiServlet servlet(RecordingScheduler s) {
-        ExternalTokenStore store = new ExternalTokenStore(java.nio.file.Path.of("/tmp/unused-rescue-ext-test"));
+        DeveloperElevation elevation = new DeveloperElevation();
+        elevation.elevate(DeveloperElevation.key("test-session", null));
+        ExternalTokenStore store = new ExternalTokenStore(
+                java.nio.file.Path.of("/tmp/unused-rescue-ext-test"), elevation);
         return new RescueExtApiServlet(store, s != null ? s : new RecordingScheduler(store), null, null);
     }
 
