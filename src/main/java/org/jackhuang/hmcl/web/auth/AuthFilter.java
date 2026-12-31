@@ -611,7 +611,25 @@ public final class AuthFilter implements Filter {
                 // ticket — it would have to consume it — so the endpoint is
                 // the gate, and skipping the cookie check here is what lets an
                 // agent attach a console it was granted.
-                || ("GET".equals(method) && path.startsWith("/ws/terminal/"));
+                || ("GET".equals(method) && path.startsWith("/ws/terminal/"))
+                // Rescue 回环外部调用通道的外部端点（submit / tasks/{id} / tasks/{id}/cancel）：
+                // 放行到 RescueExtApiServlet 由独立 rescue-ext Bearer token 校验。
+                // 管理端点（/api/rescue-ext/admin/* 与监视 GET /api/rescue-ext/tasks）保持会话 +
+                // 开发者提权，**不**在这里放行（外部 token 不得到达管理接口）。
+                || isRescueExtExternalEndpoint(method, path);
+    }
+
+    private static boolean isRescueExtExternalEndpoint(String method, String path) {
+        if (!path.startsWith("/api/rescue-ext/")) return false;
+        if (path.startsWith("/api/rescue-ext/admin")) return false;
+        if ("POST".equals(method) && path.equals("/api/rescue-ext/submit")) return true;
+        if (path.startsWith("/api/rescue-ext/tasks/")) {
+            String rest = path.substring("/api/rescue-ext/tasks/".length());
+            if (rest.isEmpty()) return false;
+            if ("GET".equals(method) && !rest.contains("/")) return true;
+            if ("POST".equals(method) && rest.endsWith("/cancel") && rest.length() > "/cancel".length()) return true;
+        }
+        return false;
     }
 
     private static @Nullable String cookieValue(HttpServletRequest request, String name) {

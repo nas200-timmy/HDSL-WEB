@@ -544,6 +544,17 @@ public final class HdslServer {
                 new jakarta.servlet.MultipartConfigElement(
                         uploadStaging.toString(), 60L * 1024 * 1024, 65L * 1024 * 1024, 1024 * 1024));
         context.addServlet(rescueHolder, "/api/rescue/*");
+        // Rescue 外部回环调用通道：仅直连回环 + 独立 rescue-ext Bearer token（管理端点另需开发者提权），
+        // 不加入 AuthFilter/AgentScopes 白名单，servlet 内部自行完成回环与 token 校验。
+        org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore =
+                new org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore(config.dataDir);
+        context.addServlet(new ServletHolder(
+                new org.jackhuang.hmcl.web.rescue.ext.RescueExtApiServlet(
+                        externalTokenStore,
+                        new org.jackhuang.hmcl.web.rescue.ext.ExternalTaskScheduler(
+                                rescueService, externalTokenStore, ""),
+                        developerElevation, authService, config, tlsActive)),
+                "/api/rescue-ext/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,

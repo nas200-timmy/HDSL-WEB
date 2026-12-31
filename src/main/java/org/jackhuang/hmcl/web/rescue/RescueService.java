@@ -2579,6 +2579,151 @@ public final class RescueService {
         }
     }
 
+    /// Read-only seam for the external task scheduler: whether this session
+    /// currently has a turn running.
+    public boolean isExternalBusy(String sessionId) {
+        if (sessionId == null) return false;
+        RescueSession session = sessions.get(sessionId);
+        return session != null && session.running.get();
+    }
+
+    /// Read-only summary of the current turn for the external task scheduler.
+    ///
+    /// <p>[Message] carries no wall-clock timestamp, so the turn window is
+    /// anchored at the last `USER` message (the message submitted for the current
+    /// turn); `sinceEpochMs` is echoed back as `windowStartMs` for correlation.
+    /// Tool counts, guard interceptions (hard blocks / policy denials), modified
+    /// files (successful `Write`/`Edit` calls), trace rows and thinking segments
+    /// are all derived from the existing session history without touching any
+    /// mutable loop state.</p>
+    public @Nullable JsonObject externalTurnResult(String sessionId, long sinceEpochMs) {
+        if (sessionId == null) return null;
+        RescueSession session = sessions.get(sessionId);
+        if (session == null) return null;
+        JsonObject out = new JsonObject();
+        out.addProperty("sessionId", sessionId);
+        out.addProperty("windowStartMs", sinceEpochMs);
+        out.addProperty("running", session.running.get());
+        String answer = "";
+        int toolCalls = 0;
+        int failedToolCalls = 0;
+        JsonArray guardActions = new JsonArray();
+        JsonArray trace = new JsonArray();
+        JsonArray thinking = new JsonArray();
+        Set<String> modified = new java.util.LinkedHashSet<>();
+        Map<String, JsonObject> callsById = new java.util.HashMap<>();
+        synchronized (session.history) {
+            List<Message> history = session.history;
+            int start = 0;
+            for (int i = history.size() - 1; i >= 0; i--) {
+                if (history.get(i).role() == Message.Role.USER) {
+                    start = i + 1;
+                    break;
+                }
+            }
+            for (int i = start; i < history.size(); i++) {
+                Message m = history.get(i);
+                if (m.role() == Message.Role.ASSISTANT) {
+                    if (m.content() != null && !m.content().isEmpty()) answer = m.content();
+                    if (m.thinking() != null && !m.thinking().isBlank()) {
+                        thinking.add(m.thinking());
+                    }
+                    if (m.toolCalls() != null) {
+                        for (ToolCall c : m.toolCalls()) {
+                            toolCalls++;
+                            JsonObject info = new JsonObject();
+                            info.addProperty("name", c.name());
+                            info.addProperty("arguments", c.argumentsJson() == null ? "" : c.argumentsJson());
+                            if (c.id() != null) callsById.put(c.id(), info);
+                        }
+                    }
+                } else if (m.role() == Message.Role.TOOL) {
+                    String name = m.name() == null ? "" : m.name();
+                    boolean isError = m.isError();
+                    if (isError) failedToolCalls++;
+                    JsonObject info = callsById.get(m.toolCallId());
+                    String args = info != null ? info.get("arguments").getAsString() : "";
+                    String content = m.content() == null ? "" : m.content();
+                    String guardReason = guardReasonOf(content);
+                    if (isError && guardReason != null) {
+                        JsonObject ga = new JsonObject();
+                        ga.addProperty("tool", name);
+                        ga.addProperty("reason", guardReason);
+                        guardActions.add(ga);
+                    }
+                    if (!isError && ("Write".equals(name) || "Edit".equals(name))) {
+                        String path = filePathOf(args);
+                        if (path != null && !path.isBlank()) modified.add(path);
+                    }
+                    JsonObject row = new JsonObject();
+                    row.addProperty("kind", "tool");
+                    row.addProperty("name", name);
+                    row.addProperty("label", truncateLabel(toolLabel(name, args), 120));
+                    row.addProperty("status", guardReason != null && isError ? "blocked_by_guard"
+                            : isError ? "error" : "ok");
+                    row.addProperty("ms", 0);
+                    trace.add(row);
+                }
+            }
+        }
+        out.addProperty("answer", answer);
+        out.addProperty("toolCalls", toolCalls);
+        out.addProperty("failedToolCalls", failedToolCalls);
+        out.add("guardActions", guardActions);
+        out.add("modifiedFiles", GSON.toJsonTree(modified));
+        out.add("trace", trace);
+        out.add("thinking", thinking);
+        return out;
+    }
+
+    private static String guardReasonOf(String content) {
+        if (content == null || content.isEmpty()) return null;
+        String trimmed = content.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                JsonObject o = JsonParser.parseString(trimmed).getAsJsonObject();
+                if ((o.has("hardBlock") && o.get("hardBlock").getAsBoolean())
+                        || (o.has("error") && "hard_block".equals(o.get("error").getAsString()))) {
+                    return o.has("message") ? o.get("message").getAsString() : "hard_block";
+                }
+                if (o.has("error") && ("permission_rule_denied".equals(o.get("error").getAsString())
+                        || "sandbox_unavailable".equals(o.get("error").getAsString()))) {
+                    return o.has("message") ? o.get("message").getAsString() : o.get("error").getAsString();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (content.contains("外部会话固定策略") || content.contains("外部会话策略拒绝")
+                || content.contains("blocked by the permission policy")) {
+            return truncateLabel(content, 240);
+        }
+        return null;
+    }
+
+    private static String filePathOf(String argsJson) {
+        if (argsJson == null || argsJson.isBlank()) return null;
+        try {
+            JsonObject o = JsonParser.parseString(argsJson).getAsJsonObject();
+            for (String key : List.of("path", "filePath", "file_path")) {
+                if (o.has(key) && o.get(key).isJsonPrimitive()) return o.get(key).getAsString();
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
+    }
+
+    private static String toolLabel(String name, String argsJson) {
+        String path = filePathOf(argsJson);
+        if (path != null) return name + " " + path;
+        if (argsJson == null || argsJson.isBlank()) return name;
+        return name + " " + argsJson.replaceAll("\\s+", " ");
+    }
+
+    private static String truncateLabel(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max);
+    }
+
     private void cancelSessionActivity(RescueSession session, boolean notify) {
         synchronized (session) {
             session.cancelled.set(true);

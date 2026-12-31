@@ -57,6 +57,7 @@ import {
   presentedFromToolResult,
 } from "./ArtifactDelivery";
 const RescueAppearancePanel = lazy(() => import("./RescueAppearancePanel").then((m) => ({ default: m.RescueAppearancePanel })));
+const RescueExternalPanel = lazy(() => import("./RescueExternalPanel").then((m) => ({ default: m.RescueExternalPanel })));
 import { PermissionRulesPanel } from "./PermissionRulesPanel";
 import { ContextArchiveDialog } from "./ContextArchiveDialog";
 import {
@@ -535,7 +536,7 @@ export function RescueWorkbench() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [archiveCount, setArchiveCount] = useState(0);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance" | "ssh">("models");
+  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance" | "ssh" | "external">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
@@ -3419,10 +3420,10 @@ export function RescueWorkbench() {
 
       <RwModal
         open={settingsOpen}
-        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : settingsTab === "ssh" ? "设置 · SSH 连接" : "设置 · 授权与权限"}
+        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : settingsTab === "ssh" ? "设置 · SSH 连接" : settingsTab === "external" ? "外部接入 · 回环调用通道" : "设置 · 授权与权限"}
         onClose={closeSettings}
         wide
-        className={settingsTab === "settings" ? "rw-modal-settings rw-modal-auth" : "rw-modal-settings"}
+        className={settingsTab === "settings" ? "rw-modal-settings rw-modal-auth" : settingsTab === "external" ? "rw-modal-settings rw-modal-external" : "rw-modal-settings"}
       >
         <div className="rescue-settings">
           <div className="rescue-settings-tabs">
@@ -3442,6 +3443,10 @@ export function RescueWorkbench() {
               className={`btn ${settingsTab === "settings" ? "btn-raised" : "btn-text"}`}
               onClick={() => openAuthModal()}
             >授权与设置</button>
+            <button
+              className={`btn ${settingsTab === "external" ? "btn-raised" : "btn-text"}`}
+              onClick={() => setSettingsTab("external")}
+            >外部接入</button>
             <span className="studio-composer-spacer" />
             {settingsTab === "models" && (
               <button className="btn btn-text" onClick={() => void loadBootstrap()}>
@@ -3468,6 +3473,8 @@ export function RescueWorkbench() {
             </Suspense>
           ) : settingsTab === "appearance" ? (
             <Suspense fallback={<div className="rw-loading">加载中…</div>}><RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} /></Suspense>
+          ) : settingsTab === "external" ? (
+            <Suspense fallback={<div className="rw-loading">加载中…</div>}><RescueExternalPanel /></Suspense>
           ) : (
             <div className="rw-settings">
             <div className="rw-auth-dialog">
