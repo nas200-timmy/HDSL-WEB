@@ -865,10 +865,28 @@ export function RescueWorkbench() {
           if (typeof event.running === "boolean") {
             setCurrent((c) => (c ? { ...c, running: event.running! } : c));
             timelineFoldRef.current = { ...timelineFoldRef.current, running: event.running };
+            if (!event.running) {
+              clearStopTimer();
+              stoppingRef.current = false;
+              setStopping(false);
+            }
           }
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
           if (event.tasks) setTasks(event.tasks);
+          break;
+        case "heartbeat":
+          // 服务端心跳携带会话 running；连接活着但漏掉最终 turn_end 时，
+          // 下一拍也能把“正在处理…”和停止状态收敛掉。
+          if (typeof event.running === "boolean") {
+            setCurrent((c) => (c ? { ...c, running: event.running! } : c));
+            timelineFoldRef.current = { ...timelineFoldRef.current, running: event.running };
+            if (!event.running) {
+              clearStopTimer();
+              stoppingRef.current = false;
+              setStopping(false);
+            }
+          }
           break;
         case "title_changed":
         case "title":
@@ -1131,7 +1149,9 @@ export function RescueWorkbench() {
       try {
         const session = await rescueApi.openSession(id);
         applySession(session);
-        if (runningRef.current) await ensureStream(id);
+        // 服务端说这个会话仍在跑就必须挂流，不能只依赖全局 status 的渲染时机：
+        // 首次加载自动选中会话时 runningRef 可能还是旧值，漏流会让页面停在转圈。
+        if (runningRef.current || session.running) await ensureStream(id);
         followRef.current = true;
         setDoneNotice(false);
         setTimeout(scrollBottom, 60);

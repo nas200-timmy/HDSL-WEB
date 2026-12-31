@@ -117,12 +117,24 @@ export function RescueChatPanel({
       switch (event.type) {
         case "snapshot": {
           // 每次建立 SSE 连接时服务端先发一份完整会话快照；断线重连后用它
-          // 把会话元数据与上下文用量对齐，但不要回退本地已显示的运行状态。
+          // 对齐会话元数据、上下文用量，并以快照为准校正 running。
           const snap = event as unknown as RescueSession;
           if (snap.id && currentIdRef.current && snap.id !== currentIdRef.current) break;
-          setCurrent((c) => (c ? mergeContextFields(c, snap) : c));
+          setCurrent((c) => {
+            if (!c) return c;
+            const merged = mergeContextFields(c, snap);
+            // The snapshot is authoritative for liveness; a missed turn_end
+            // must not leave this surface spinning forever.
+            return typeof snap.running === "boolean" ? { ...merged, running: snap.running } : merged;
+          });
           break;
         }
+        case "heartbeat":
+        case "state":
+          if (typeof event.running === "boolean") {
+            setCurrent((c) => (c ? { ...c, running: event.running! } : c));
+          }
+          break;
         case "user": {
           // 本地发送已经乐观加入时间线；外部无头调用没有乐观项，按 origin 补入。
           const origin = (event as { origin?: string }).origin;

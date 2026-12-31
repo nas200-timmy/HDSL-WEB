@@ -2604,12 +2604,19 @@ public final class RescueService {
         }
     }
 
-    /// Read-only seam for the external task scheduler: whether this session
-    /// currently has a turn running.
-    public boolean isExternalBusy(String sessionId) {
+    /// Whether a currently-loaded session has a turn running. Used by the SSE
+    /// heartbeat to reconcile clients whose event stream stayed connected but
+    /// missed a final turn event.
+    public boolean isSessionRunning(String sessionId) {
         if (sessionId == null) return false;
         RescueSession session = sessions.get(sessionId);
         return session != null && session.running.get();
+    }
+
+    /// Read-only seam for the external task scheduler: whether this session
+    /// currently has a turn running.
+    public boolean isExternalBusy(String sessionId) {
+        return isSessionRunning(sessionId);
     }
 
     /// Marks a session as external (driven via /api/rescue-ext/*) with a specific tier so its
