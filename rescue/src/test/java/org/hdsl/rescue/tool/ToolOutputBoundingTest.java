@@ -107,10 +107,13 @@ class ToolOutputBoundingTest {
 
     @Test
     void slicedUtf8BytesInCommandOutputDoNotFailTheCall() throws Exception {
-        // `cut -c1-42` cuts 3 bytes into 40 'a's + the middle of a Chinese char.
+        // Emit 40 'a's + the first 2 bytes of '中' (0xE4 0xB8) via POSIX octal escapes:
+        // byte-exact on every locale and coreutils/busybox version. (`cut -c` is
+        // byte-based on older coreutils but character-based on multibyte builds,
+        // which made `cut -c1-42` slice cleanly at a char boundary on CI runners.)
         // Previously Files.readString(REPORT) threw MalformedInputException
-        // ("Input length = 3") and discarded the entire tool result.
-        JsonObject o = run("printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa中文中文中文\\n' | cut -c1-42");
+        // ("Input length = 2") and discarded the entire tool result.
+        JsonObject o = run("printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\344\\270'");
         assertEquals(0, o.get("exitCode").getAsInt());
         assertFalse(o.get("truncated").getAsBoolean());
         assertTrue(o.get("output").getAsString().contains("\uFFFD"), "sliced char replaced by U+FFFD");
