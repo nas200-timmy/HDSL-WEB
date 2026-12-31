@@ -121,6 +121,10 @@ key 的价值）全是部署者的责任。
   `Archive`/`CopyDir`/`Patch`/`JsonEdit` 参数、shell 文件操作数与重定向目标、符号链接 `toRealPath`
   目标一并核对）。Bash 硬阻断用 `ShellDanger` 结构化命令解析按程序与文件参数判定，避免搜索词或源码包名
   误伤；解压统一走 `ArchiveEngine`（防 Zip Slip、越界软链父目录与 1 GiB/8 GiB/10 万条预算，agent 默认跳过链接）。
+- Rescue 持久权限规则与出站 SSH/SFTP：持久 `allow` 规则禁止通配工具名、禁止裸 `Bash(*)` 及解释器/提权等高风险命令前缀，
+  「始终允许」对 Bash 只落精确命令全文、不满足条件退化为单次/会话同意；判定顺序为硬阻断/scope 门 → DENY → ASK → ALLOW → 模式默认。
+  SSH 卡片模型只能 `connect`（用户在聊天里主动给凭据时）不能自行断开（`disconnect` 强制人工审批），SFTP 上传源与下载目标在引擎层
+  做敏感文件与符号链接真实路径复查（`outboundSecretCheck`），拒绝外发私钥/`.env`/`/data/auth` 等凭据或用下载覆盖它们。
 - 容器内 root 但缺 util-linux `setpriv` 时权限门 **fail-closed**：修改类与 root 工具一律拒绝（只读工具仍可用）。
   外部 agent Bearer 票据访问 `/api/rescue/*` 与 `/api/pi-native/*` 一律 `403`（与 scope 多少无关）。
 - 详细权限模型、检查点回滚授权与符号链接边界见 [`rescue.md`](rescue.md) 与

@@ -118,7 +118,7 @@ Grok Build
 | 实例与插件 | 创建即安装；1.5 万+ 社区插件市场、版本锁与一键回滚 | [插件](docs/plugin-management.md) |
 | 媒体与转码 | 视频在线看、音乐文件夹歌单全局播，GPU 加速批量转码 | [转码](docs/transcode.md) |
 | Minecraft | 一键开服（默认关），种子地图秒出群系与结构俯视图 | [MC](docs/minecraft.md) · [种子地图](docs/seedmap.md) |
-| 应急 Agent | 容器出问题时面板自带的排障 Agent（默认关） | [应急 Agent](docs/rescue.md) |
+| 应急 Agent | 面板内置排障 Agent，也支持远端 SSH/SFTP 运维与细粒度权限规则（默认关） | [应急 Agent](docs/rescue.md) |
 | 安全与备份 | 双层密码 + 开发者第二因子；数据全在 `/data` 一个目录 | [安全](docs/security.md) |
 
 > 给模型测试用的施工提示词（与日常使用无关）：[从零重建](docs/build-from-scratch-prompt.md) · [前端重建](docs/frontend-rebuild-prompt.md)。
