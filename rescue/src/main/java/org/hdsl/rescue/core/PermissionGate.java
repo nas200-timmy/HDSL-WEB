@@ -14,6 +14,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -42,7 +43,9 @@ public final class PermissionGate {
     /// Programs that power the machine off; matched as the program of a
     /// command segment so that `grep shutdown notes.md` is not blocked.
     private static final Set<String> SHUTDOWN_PROGRAMS = Set.of(
-            "shutdown", "poweroff", "halt", "reboot");
+            "shutdown", "poweroff", "halt", "reboot", "stop-computer", "restart-computer");
+    private static final Set<String> WINDOWS_DISK_WIPE_PROGRAMS = Set.of(
+            "clear-disk", "format-volume");
 
     /// Redirections that discard output or duplicate a descriptor — not writes.
     private volatile PermissionMode mode;
@@ -571,7 +574,7 @@ public final class PermissionGate {
         }
         if ("Bash".equals(name)) {
             String command = bashCommandOf(args);
-            String cmdBlock = commandBlock(command);
+            String cmdBlock = commandBlock(command, stringArg(args, "cwd"));
             if (cmdBlock != null) {
                 return cmdBlock;
             }
@@ -711,15 +714,18 @@ public final class PermissionGate {
         return null;
     }
 
-    private @Nullable String commandBlock(@Nullable String command) {
+    private @Nullable String commandBlock(@Nullable String command, @Nullable String cwdArg) {
         if (command == null || command.isBlank()) {
             return null;
         }
+        Path baseDir = resolveBaseDir(cwdArg);
+        String hitProtected = protectedTreeRmBlock(command, baseDir);
+        if (hitProtected != null) return hitProtected;
         String expanded = expandShellWords(command);
-        String hit = commandBlockParsed(command, command);
+        String hit = commandBlockParsed(command, command, baseDir);
         if (hit != null) return hit;
         if (!expanded.equals(command)) {
-            hit = commandBlockParsed(expanded, expanded);
+            hit = commandBlockParsed(expanded, expanded, baseDir);
             if (hit != null) return hit;
         }
         // `$(...)`、变量间接引用等展开词会被词法解析略去，再扫一遍命令文本里带 `/` 的
@@ -729,7 +735,7 @@ public final class PermissionGate {
         return expanded.equals(command) ? null : rawSecretPathTokenBlock(expanded);
     }
 
-    private @Nullable String commandBlockParsed(String command, String originalForRm) {
+    private @Nullable String commandBlockParsed(String command, String originalForRm, Path baseDir) {
         List<ShellDanger.ShellCommand> invocations = ShellDanger.extractCommands(command);
 
         // 1. Fork bomb literal (`:(){ :|:&`) and raw disk-device writes that only
@@ -773,6 +779,14 @@ public final class PermissionGate {
                     return "command is blocked: it would signal the panel's own process";
                 }
             }
+            if ("taskkill".equals(program) || "stop-process".equals(program)) {
+                if (targetsPanelProcess(cmd)) {
+                    return "command is blocked: it would terminate the panel's own process";
+                }
+            }
+            if (WINDOWS_DISK_WIPE_PROGRAMS.contains(program)) {
+                return "command is blocked as self-destructive: " + program;
+            }
 
             // Secret / panel-private file access: check actual file targets
             // (file operands for non-search commands, path operands for grep,
@@ -803,11 +817,17 @@ public final class PermissionGate {
             }
         }
 
-        // Recursive rm of a whole tree keeps its dedicated token-level check.
+        // Recursive rm / Remove-Item of a whole tree keeps its dedicated token-level check.
         String rmTarget = destructiveRmTarget(originalForRm);
         if (rmTarget != null) {
             return "command is blocked as self-destructive: removing " + rmTarget;
         }
+        String winRm = destructiveWindowsRmTarget(originalForRm);
+        if (winRm != null) {
+            return "command is blocked as self-destructive: recursive Remove-Item of " + winRm;
+        }
+        String treeBlock = protectedTreeRmBlock(originalForRm, baseDir);
+        if (treeBlock != null) return treeBlock;
         return null;
     }
 
@@ -901,6 +921,17 @@ public final class PermissionGate {
         if (panelPid > 0 && args.contains(String.valueOf(panelPid))) {
             return true;
         }
+        // PowerShell: Stop-Process -Id 5788 -> args ['-Id', '5788'] (already covered by contains),
+        // and case-insensitive PID match for `/PID 5788` / `-Id 5788`.
+        if (panelPid > 0) {
+            for (int i = 0; i < args.size(); i++) {
+                String a = args.get(i);
+                if ((a.equalsIgnoreCase("-id") || a.equalsIgnoreCase("/pid")) && i + 1 < args.size()
+                        && args.get(i + 1).equals(String.valueOf(panelPid))) {
+                    return true;
+                }
+            }
+        }
         if (args.stream().anyMatch(a -> a.equals("$PPID") || a.equals("${PPID}"))) {
             return true;
         }
@@ -954,6 +985,29 @@ public final class PermissionGate {
         if (cleaned.isEmpty() || isDeviceOrFd(cleaned)) return null;
         if (cleaned.startsWith("http://") || cleaned.startsWith("https://") || cleaned.startsWith("ssh://")) {
             return null;
+        }
+        // Glob filename check runs on the raw operand BEFORE Path.of(...) because Windows
+        // rejects '*' inside Path.of with InvalidPathException.
+        String slashNormalized = cleaned.replace('\\', '/');
+        int lastSlash = slashNormalized.lastIndexOf('/');
+        String rawName = (lastSlash >= 0 ? slashNormalized.substring(lastSlash + 1) : slashNormalized)
+                .toLowerCase(Locale.ROOT);
+        if (rawName.contains("*") || rawName.contains("?")) {
+            StringBuilder rx = new StringBuilder();
+            for (int i = 0; i < rawName.length(); i++) {
+                char ch = rawName.charAt(i);
+                if (ch == '*') rx.append(".*");
+                else if (ch == '?') rx.append('.');
+                else rx.append(java.util.regex.Pattern.quote(String.valueOf(ch)));
+            }
+            for (String protectedName : PROTECTED_FILE_NAMES) {
+                if (protectedName.matches(rx.toString())) {
+                    return "command is blocked: glob may match protected file " + protectedName + " (" + cleaned + ")";
+                }
+            }
+            if ("launcher-settings.json".matches(rx.toString())) {
+                return "command is blocked: glob may match launcher-settings.json (" + cleaned + ")";
+            }
         }
         Path candidate = toCandidatePath(cleaned);
         if (candidate == null) return null;
@@ -1161,6 +1215,200 @@ public final class PermissionGate {
         }
         // Windows drive root (C:\, C:/, C:\*).
         return target.matches("(?i)^[a-z]:[\\\\/]?$") || target.matches("(?i)^[a-z]:[\\\\/]\\*$");
+    }
+
+    private Path resolveBaseDir(@Nullable String cwdArg) {
+        if (cwdArg == null || cwdArg.isBlank()) return workspace != null ? workspace : Path.of("").toAbsolutePath().normalize();
+        try {
+            Path p = Path.of(cwdArg);
+            if (!p.isAbsolute()) {
+                Path root = workspace != null ? workspace : Path.of("").toAbsolutePath().normalize();
+                p = root.resolve(p);
+            }
+            return p.normalize();
+        } catch (RuntimeException e) {
+            return workspace != null ? workspace : Path.of("").toAbsolutePath().normalize();
+        }
+    }
+
+    /// Path-depth-agnostic guard for recursive delete targets (`rm -rf`, `Remove-Item -Recurse`):
+    /// tracks inline `cd` segments and resolves `.` / `..` / relative paths, then blocks if a
+    /// target IS or IS AN ANCESTOR OF the workspace data root (which holds Checkpoint backups)
+    /// or the running jar's parent directory (jar + data often share one Linux install root).
+    private @Nullable String protectedTreeRmBlock(@Nullable String command, Path initialDir) {
+        if (command == null || command.isBlank()) return null;
+        Path cur = initialDir;
+        List<String> segs = new ArrayList<>();
+        StringBuilder buf = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (quote != 0) {
+                buf.append(c);
+                if (c == quote) quote = 0;
+                continue;
+            }
+            if (c == '\'' || c == '"') { quote = c; buf.append(c); continue; }
+            if (c == ';' || c == '|' || c == '&' || c == '\n') {
+                segs.add(buf.toString()); buf.setLength(0);
+                continue;
+            }
+            buf.append(c);
+        }
+        segs.add(buf.toString());
+
+        for (String seg : segs) {
+            String s = seg.trim();
+            if (s.isEmpty()) continue;
+            // Inline cd tracking: `cd path` updates cur for subsequent segments.
+            if (s.matches("(?i)^(cd|Set-Location|sl|chdir)(\\s+/[a-zA-Z])?\\s+.*")) {
+                String target = s.replaceFirst("(?i)^(cd|Set-Location|sl|chdir)(\\s+/[a-zA-Z])?\\s+", "").trim();
+                if ((target.startsWith("\"") && target.endsWith("\"")) || (target.startsWith("'") && target.endsWith("'"))) {
+                    target = target.substring(1, target.length() - 1);
+                }
+                cur = Path.of(resolvePathString(cur, target)).normalize();
+                continue;
+            }
+            List<List<String>> calls = extractRmTargetsFromSegment(s);
+            for (List<String> call : calls) {
+                boolean recursive = false;
+                List<String> targets = new ArrayList<>();
+                for (int i = 1; i < call.size(); i++) {
+                    String a = call.get(i);
+                    String lower = a.toLowerCase(Locale.ROOT);
+                    if (lower.startsWith("--")) {
+                        if (lower.equals("--recursive")) recursive = true;
+                        continue;
+                    }
+                    if (lower.startsWith("-") && lower.length() > 1) {
+                        if (lower.charAt(1) == 'r' || lower.startsWith("-r")) recursive = true;
+                        continue;
+                    }
+                    if (a.matches("/[a-zA-Z]{1,4}")) continue; // cmd flags
+                    targets.add(a);
+                }
+                if (!recursive) continue;
+                for (String t : targets) {
+                    if (coversProtectedTree(cur, t)) return t;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String resolvePathString(Path cur, String target) {
+        String clean = target.trim();
+        if (clean.startsWith("$HOME")) clean = System.getProperty("user.home", "/root") + clean.substring(5);
+        else if (clean.equals("~") || clean.startsWith("~/") || clean.startsWith("~\\")) {
+            clean = System.getProperty("user.home", "/root") + clean.substring(1);
+        }
+        String norm = clean.replace('\\', '/');
+        String curNorm = cur.toString().replace('\\', '/').replaceAll("/+$", "");
+        String combined;
+        if (norm.startsWith("/") || norm.matches("^[A-Za-z]:/.*")) {
+            combined = norm;
+        } else {
+            combined = (curNorm.isEmpty() ? "/" : curNorm) + "/" + norm;
+        }
+        // Lexical normalization of `.` and `..` on slash-separated strings (works cross-OS).
+        java.util.Deque<String> parts = new java.util.ArrayDeque<>();
+        boolean absolute = combined.startsWith("/");
+        for (String part : combined.split("/")) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            if (part.equals("..")) { if (!parts.isEmpty()) parts.pollLast(); continue; }
+            parts.addLast(part);
+        }
+        String joined = (absolute ? "/" : "") + String.join("/", parts);
+        return joined.isEmpty() ? "/" : joined;
+    }
+
+    private boolean coversProtectedTree(Path cur, String target) {
+        String pStr = resolvePathString(cur, target).toLowerCase(Locale.ROOT).replaceAll("/+$", "");
+        if (pStr.isEmpty()) pStr = "/";
+        if (workspace != null) {
+            String ws = workspace.toAbsolutePath().normalize().toString().replace('\\', '/')
+                    .toLowerCase(Locale.ROOT).replaceAll("/+$", "");
+            if (ws.equals(pStr) || ws.startsWith(pStr + "/")) return true;
+        }
+        if (panelJarPath != null && panelJarPath.getParent() != null) {
+            String appDir = panelJarPath.getParent().toAbsolutePath().normalize().toString()
+                    .replace('\\', '/').toLowerCase(Locale.ROOT).replaceAll("/+$", "");
+            // Protects the running jar's directory AND its ancestors (covers jar+data shared install roots).
+            if (appDir.equals(pStr) || appDir.startsWith(pStr + "/")) return true;
+        }
+        return false;
+    }
+
+    private static List<List<String>> extractRmTargetsFromSegment(String s) {
+        List<String> tokens = new ArrayList<>();
+        StringBuilder w = new StringBuilder();
+        char q = 0;
+        boolean started = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (q != 0) {
+                if (c == q) q = 0; else w.append(c);
+                started = true;
+            } else if (c == '\'' || c == '"') {
+                q = c; started = true;
+            } else if (Character.isWhitespace(c)) {
+                if (started) { tokens.add(w.toString()); w.setLength(0); started = false; }
+            } else {
+                w.append(c); started = true;
+            }
+        }
+        if (started) tokens.add(w.toString());
+        if (tokens.isEmpty()) return List.of();
+        String first = tokens.get(0).toLowerCase(Locale.ROOT);
+        int slash = Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\'));
+        if (slash >= 0) first = first.substring(slash + 1);
+        if (first.endsWith(".exe")) first = first.substring(0, first.length() - 4);
+        if (first.equals("ri") || first.equals("del") || first.equals("erase") || first.equals("rmdir") || first.equals("rd")) first = "remove-item";
+        if (!first.equals("rm") && !first.equals("remove-item")) return List.of();
+        List<String> cleaned = new ArrayList<>();
+        for (String t : tokens) {
+            if (t.equalsIgnoreCase("-Path") || t.equalsIgnoreCase("-LiteralPath")) continue;
+            cleaned.add(t);
+        }
+        return List.of(cleaned);
+    }
+
+    private @Nullable String destructiveWindowsRmTarget(@Nullable String command) {
+        if (command == null || command.isBlank()) return null;
+        for (ShellDanger.ShellCommand cmd : ShellDanger.extractCommands(command)) {
+            if (!"remove-item".equals(cmd.program())) continue;
+            boolean recursive = false;
+            List<String> targets = new java.util.ArrayList<>();
+            for (String a : cmd.args()) {
+                String lower = a.toLowerCase(Locale.ROOT);
+                if (lower.startsWith("-")) {
+                    if (lower.startsWith("-r")) recursive = true;
+                    continue;
+                }
+                if (!a.matches("/[a-zA-Z]{1,4}")) targets.add(a);
+            }
+            if (!recursive) continue;
+            for (String t : targets) {
+                String norm = t.trim().replace('/', '\\');
+                boolean driveRoot = norm.matches("(?i)^[a-z]:\\\\?(\\*)?$");
+                boolean topLevel = norm.matches("(?i)^[a-z]:\\\\[^\\\\]+$") || norm.matches("(?i)^[a-z]:\\\\[^\\\\]+\\\\\\*$");
+                boolean unixTop = norm.matches("^/[^/]+$") || norm.equals("/") || norm.equals("/*");
+                boolean hasGlob = norm.contains("*") || norm.contains("?");
+                if (driveRoot || topLevel || unixTop || hasGlob) return t;
+                if (workspace != null) {
+                    try {
+                        Path p = Path.of(t);
+                        if (!p.isAbsolute()) p = workspace.resolve(p);
+                        Path normP = p.normalize();
+                        if (normP.equals(workspace) || (normP.startsWith(workspace.resolve(".rescue").normalize())
+                                && normP.getNameCount() <= workspace.resolve(".rescue").normalize().getNameCount() + 1)) {
+                            return t;
+                        }
+                    } catch (RuntimeException ignored) { }
+                }
+            }
+        }
+        return null;
     }
 
     /// The developer scope a tool requires, or null for an ungated tool.

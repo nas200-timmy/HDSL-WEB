@@ -280,6 +280,16 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   `busybox`/`$(…)`/反引号解包后仍会被识别；分析不了的命令（`$CMD`、未闭合引号）在本模式放行；任何文件工具访问
   `.git` 控制路径仍会询问）/ `yolo`（完全自动，对应 kimi 的 Never Ask：所有工具审批自动处理且不再向 `AskUserQuestion`
   提问，生命线硬阻断仍生效）。
+- **Windows / 裸部署跨平台护栏**：命令解析同时走 POSIX bash 与 Windows/PowerShell 两套词法通道（保留 Windows 反斜杠路径、
+  识别 `Get-Content`/`Remove-Item`/`Stop-Process`/`taskkill` 等 cmdlet 与常用别名，并递归拆解 `powershell/pwsh -Command`
+  与 `-EncodedCommand`、`cmd /c` 载荷），凭据文件名匹配支持通配符展开比对。硬阻断除凭据与运行中 jar 外，还覆盖杀面板进程
+  （`kill`/`taskkill`/`Stop-Process`）、关机重启（含 `Stop-Computer`/`Restart-Computer`）、磁盘格式化（`Clear-Disk`/`Format-Volume`），
+  以及与具体目录层级无关的**受保护目录树祖先检查**（跟踪命令行内 `cd` 并归一化 `.`/`..` 相对路径，凡递归删除目标等于或是
+  工作区 data 根目录——内含 Checkpoint 回滚备份与审计日志——或运行 jar 所在目录/安装根目录的本身或祖先，均在所有模式硬阻断，
+  兼容 Linux 裸部署 jar 与 data 同根、位于 `/home`、`/volume1` 等任意深度目录的场景）。
+- **Windows 子进程编码与后台一致性**：PowerShell 前台与后台命令统一走 `-EncodedCommand` 包装（预置 UTF-8 输出编码与静默进度条，
+  避免 CLIXML 进度噪音与中文乱码），后台 `BackgroundTasks` 复用与前台完全相同的 shell 探测与子进程环境构造（含 Windows
+  `SystemRoot`/`TEMP`/`COMSPEC` 等）。
 - **审批四态**：`1 同意一次` / `2 本会话同类同意`（跨回合保持） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）。
   「本会话同意」对 `Bash` 按命令里**所有**被调用的程序记（`cd x && grep f | head` 记为
   `grep+head`，`cd` 不参与），所以批准一次 `cd ... && grep` 不会顺带批准别的 `cd ... && ...`。

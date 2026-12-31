@@ -104,11 +104,7 @@ public final class BackgroundTasks {
         pb.directory(cwd.toFile());
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
-        env.clear();
-        env.put("PATH", HostPlatform.defaultPath());
-        env.put("HOME", cwd.toString());
-        env.put("LANG", "C.UTF-8");
-        env.put("HDSL_DATA", cwd.toString());
+        org.hdsl.rescue.tool.RunCommandTool.applyShellEnvironment(env, cwd.toString(), cwd.toString());
         if (ctx != null) ctx.prepareChildEnvironment(env);
         task.process = pb.start();
         task.stdin = task.process.getOutputStream();
@@ -543,16 +539,8 @@ public final class BackgroundTasks {
     }
 
     static List<String> shellArgv(String command) {
-        for (String candidate : List.of("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")) {
-            if (Files.isExecutable(Path.of(candidate))) {
-                return List.of(candidate, "-c", command);
-            }
-        }
-        for (String candidate : List.of("/bin/busybox", "/usr/bin/busybox")) {
-            if (Files.isExecutable(Path.of(candidate))) {
-                return List.of(candidate, "sh", "-c", command);
-            }
-        }
-        return List.of(command.trim().split("\\s+"));
+        // Reuse RunCommandTool's shell resolution (POSIX bash/sh/busybox, Windows pwsh/powershell/cmd)
+        // instead of splitting on whitespace when /bin/bash is absent on Windows.
+        return org.hdsl.rescue.tool.RunCommandTool.shellCommandArgv(command);
     }
 }

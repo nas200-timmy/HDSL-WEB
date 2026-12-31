@@ -9,6 +9,9 @@
  */
 package org.hdsl.rescue.core;
 
+import java.util.Map;
+
+
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -54,7 +57,8 @@ public final class ShellDanger {
 
     private static final Set<String> SIMPLE_DANGEROUS = Set.of(
             "shutdown", "halt", "poweroff", "reboot", "bcdedit", "diskpart", "format",
-            "restart-computer", "stop-computer", "mkfs", "wipefs");
+            "restart-computer", "stop-computer", "mkfs", "wipefs",
+            "taskkill", "stop-process", "format-volume", "clear-disk");
 
     private static final Set<String> PRIVILEGE_WRAPPERS = Set.of("sudo", "doas");
 
@@ -154,13 +158,189 @@ public final class ShellDanger {
     }
 
     /// Extracts every command invocation this line can statically run (including
-    /// command substitutions and nested `sh -c` / `eval` bodies).
+    /// command substitutions and nested `sh -c` / `eval` bodies). Also runs the
+    /// Windows-aware pass so PowerShell/cmd syntax and Windows backslash paths are
+    /// not mangled by the POSIX lexer (where `\` escapes and backticks substitute).
     public static List<ShellCommand> extractCommands(@Nullable String command) {
         List<ShellCommand> out = new ArrayList<>();
         if (command == null || command.isBlank()) {
             return out;
         }
         collectCommands(command, 0, out);
+        List<ShellCommand> win = new ArrayList<>();
+        collectWindowsCommands(command, 0, win);
+        for (ShellCommand w : win) {
+            boolean duplicate = false;
+            for (ShellCommand existing : out) {
+                if (existing.program().equals(w.program()) && existing.args().equals(w.args())
+                        && existing.redirects().equals(w.redirects())) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) out.add(w);
+        }
+        return out;
+    }
+
+    private static final Map<String, String> PS_ALIASES = Map.ofEntries(
+            Map.entry("ri", "remove-item"), Map.entry("del", "remove-item"),
+            Map.entry("erase", "remove-item"), Map.entry("rmdir", "remove-item"),
+            Map.entry("rd", "remove-item"),
+            Map.entry("gc", "get-content"), Map.entry("cat", "get-content"), Map.entry("type", "get-content"),
+            Map.entry("sc", "set-content"), Map.entry("ac", "add-content"),
+            Map.entry("cp", "copy-item"), Map.entry("copy", "copy-item"),
+            Map.entry("mv", "move-item"), Map.entry("move", "move-item"),
+            Map.entry("ren", "rename-item"), Map.entry("rename", "rename-item"),
+            Map.entry("ni", "new-item"), Map.entry("md", "new-item"), Map.entry("mkdir", "new-item"));
+
+    /// Windows/PowerShell-aware command extraction: preserves backslashes and drive letters,
+    /// maps common cmdlets/aliases, and unwraps `powershell -Command` / `-EncodedCommand` and
+    /// `cmd /c` payloads recursively.
+    private static void collectWindowsCommands(String source, int depth, List<ShellCommand> out) {
+        if (source == null || source.isBlank()) return;
+        if (depth > MAX_NESTED_DEPTH) {
+            out.add(new ShellCommand("<dynamic>", List.of(), List.of(), List.of(), true));
+            return;
+        }
+        for (List<String> tokens : splitWindowsStatements(source)) {
+            if (tokens.isEmpty()) continue;
+            String prog = normalize(tokens.get(0));
+            prog = PS_ALIASES.getOrDefault(prog, prog);
+            List<String> args = new ArrayList<>(tokens.subList(1, tokens.size()));
+
+            if (prog.equals("powershell") || prog.equals("pwsh")) {
+                boolean handled = false;
+                for (int i = 0; i < args.size(); i++) {
+                    String a = args.get(i).toLowerCase(Locale.ROOT);
+                    if (a.equals("-command") || a.equals("-c")) {
+                        if (i + 1 < args.size()) {
+                            collectWindowsCommands(String.join(" ", args.subList(i + 1, args.size())), depth + 1, out);
+                        }
+                        handled = true;
+                        break;
+                    }
+                    if (a.equals("-encodedcommand") || a.equals("-enc") || a.equals("-e")) {
+                        if (i + 1 < args.size()) {
+                            try {
+                                String decoded = new String(java.util.Base64.getDecoder().decode(args.get(i + 1)),
+                                        java.nio.charset.StandardCharsets.UTF_16LE);
+                                collectWindowsCommands(decoded, depth + 1, out);
+                            } catch (RuntimeException ignored) {
+                                // Undecodable payload: leave to outer handling.
+                            }
+                        }
+                        handled = true;
+                        break;
+                    }
+                }
+                if (handled) continue;
+            }
+            if (prog.equals("cmd")) {
+                for (int i = 0; i < args.size(); i++) {
+                    String a = args.get(i).toLowerCase(Locale.ROOT);
+                    if (a.equals("/c") || a.equals("-c")) {
+                        if (i + 1 < args.size()) {
+                            String payload = String.join(" ", args.subList(i + 1, args.size()));
+                            if (payload.length() >= 2 && payload.startsWith("\"") && payload.endsWith("\"")) {
+                                payload = payload.substring(1, payload.length() - 1);
+                            }
+                            collectWindowsCommands(payload, depth + 1, out);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            List<String> files = plainWindowsOperands(prog, args);
+            out.add(new ShellCommand(prog, args, files, List.of(), false));
+        }
+    }
+
+    /// Splits a PowerShell/cmd line on top-level `;`, `|`, `&`, newlines (respecting quotes
+    /// and PowerShell backtick escapes), then tokenizes each segment by whitespace while
+    /// keeping quoted paths and backslashes intact.
+    private static final class WinLex {
+        final List<List<String>> segments = new ArrayList<>();
+        final List<String> cur = new ArrayList<>();
+        final StringBuilder word = new StringBuilder();
+        char quote = 0;
+        boolean wordStarted = false;
+
+        void flushWord() {
+            if (wordStarted) {
+                cur.add(word.toString());
+                word.setLength(0);
+                wordStarted = false;
+            }
+        }
+
+        void flushSeg() {
+            flushWord();
+            if (!cur.isEmpty()) segments.add(new ArrayList<>(cur));
+            cur.clear();
+        }
+    }
+
+    private static List<List<String>> splitWindowsStatements(String source) {
+        WinLex st = new WinLex();
+        for (int i = 0; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if (c == '`' && st.quote != '\'') {
+                // PowerShell escape character (`n, ``, `" etc.) — take next char literally.
+                if (i + 1 < source.length()) {
+                    st.word.append(source.charAt(i + 1));
+                    st.wordStarted = true;
+                    i++;
+                }
+                continue;
+            }
+            if (st.quote != 0) {
+                if (c == st.quote) st.quote = 0;
+                else st.word.append(c);
+                st.wordStarted = true;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                st.quote = c;
+                st.wordStarted = true;
+                continue;
+            }
+            if (Character.isWhitespace(c)) {
+                st.flushWord();
+                continue;
+            }
+            if (c == ';' || c == '|' || c == '&' || c == '\n') {
+                st.flushSeg();
+                continue;
+            }
+            if (c == '(' || c == ')' || c == '{' || c == '}') {
+                st.flushWord();
+                continue;
+            }
+            st.word.append(c);
+            st.wordStarted = true;
+        }
+        st.flushSeg();
+        return st.segments;
+    }
+
+    private static List<String> plainWindowsOperands(String prog, List<String> args) {
+        if (prog.equals("git") && args.size() > 1 && args.get(0).equalsIgnoreCase("grep")) {
+            // For `git grep`, skip the subcommand and the search pattern (first positional).
+            List<String> pos = new ArrayList<>();
+            for (int i = 1; i < args.size(); i++) {
+                String a = args.get(i);
+                if (!a.startsWith("-") && !a.matches("/[a-zA-Z]{1,4}")) pos.add(a);
+            }
+            return pos.size() <= 1 ? List.of() : new ArrayList<>(pos.subList(1, pos.size()));
+        }
+        List<String> out = new ArrayList<>();
+        for (String a : args) {
+            if (a.startsWith("-") && a.length() > 1) continue;
+            if (a.matches("/[a-zA-Z]{1,4}")) continue; // cmd switches: /F, /s, /q, /PID
+            out.add(a);
+        }
         return out;
     }
 
