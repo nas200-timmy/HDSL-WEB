@@ -1046,7 +1046,11 @@ public final class SshHostManager implements SshSessionBridge {
         String m = t.getMessage();
         if (m == null || m.isBlank()) m = t.getClass().getSimpleName();
         String low = m.toLowerCase(java.util.Locale.ROOT);
-        if (low.contains("auth fail") || low.contains("auth failed") || low.contains("authentication")) {
+        if (low.contains("auth fail") || low.contains("auth failed") || low.contains("authentication")
+                || low.contains("auth cancel") || low.contains("auth cancelled")) {
+            if (low.contains("auth cancel")) {
+                return "认证未完成（Auth cancel）：常见原因是私钥设置了口令但「私钥口令」留空、或私钥未获目标主机授权；请核对私钥口令和用户名（" + m + "）";
+            }
             return "认证失败：用户名、登录口令或私钥口令不正确（" + m + "）";
         }
         if (low.contains("connection refused")) {
