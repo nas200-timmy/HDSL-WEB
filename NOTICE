@@ -285,6 +285,15 @@ it backs the PTY glue of the web terminal, and nothing else.
       Apache License 2.0.
       https://github.com/lemire/javaewah
 
+  JSch (com.github.mwiede:jsch, pure-Java outbound SSH client)
+      BSD-3-Clause style license (plus bundled permissive licenses for
+      jBCrypt and JZlib); full texts ship inside the fat jar at
+      META-INF/LICENSE.txt, META-INF/LICENSE.jBCrypt.txt (Copyright (c) 2006
+      Damien Miller <djm@mindrot.org>) and META-INF/LICENSE.JZlib.txt.
+      JSch Copyright (c) 2002-2015 Atsuhiko Yamanaka, JCraft,Inc.
+      JZlib Copyright (c) 2000-2011 ymnk, JCraft,Inc.
+      https://github.com/mwiede/jsch
+
   XZ for Java (org.tukaani:xz)
       0BSD.
       https://tukaani.org/xz/java.html
