@@ -410,6 +410,7 @@ public final class RescueService {
         volatile int contextMaxOutput;
         volatile PermissionMode mode;
         volatile PermissionGate activeGate;
+        volatile boolean modelPlaceholder;
         /// Non-null when this session is driven by an external (loopback) caller; holds the
         /// token tier (`diagnose` / `propose` / `execute` / `readonly`) enforced by ExternalSessionPolicy.
         volatile @org.jetbrains.annotations.Nullable String externalTier;
@@ -1037,14 +1038,36 @@ public final class RescueService {
                 if (change[0] != null && !change[0].isBlank()) connectionId = change[0];
                 if (change[1] != null && !change[1].isBlank()) model = change[1];
             }
-            ModelConnection connection = connectionId == null ? null
+            ModelConnection connection = connectionId == null || connectionId.isBlank() ? null
                     : RescueConnections.resolve(chatStore, connectionId, model);
+            boolean modelPlaceholder = false;
             if (connection == null) {
-                connection = RescueConnections.resolve(
-                        chatStore, RescueConnections.defaultConnectionId(), model);
+                // 原账户失效（被删除、离线或模型名缺失）时依次 fallback 到默认连接与任一可用账户，
+                // 避免把磁盘上真实存在的会话误判为“不存在”。
+                String defaultId = RescueConnections.defaultConnectionId();
+                if (defaultId != null && !defaultId.isBlank() && !defaultId.equals(connectionId)) {
+                    connection = RescueConnections.resolve(chatStore, defaultId, null);
+                }
+                if (connection == null) {
+                    for (RescueConnections.Option opt : RescueConnections.list(chatStore)) {
+                        String m = opt.defaultModel() != null && !opt.defaultModel().isBlank() ? opt.defaultModel() : model;
+                        connection = RescueConnections.resolve(chatStore, opt.id(), m);
+                        if (connection != null) break;
+                    }
+                }
+                if (connection != null) {
+                    LOG.info("Rescue session " + id + " fell back to available model " + connection.model()
+                            + " from unavailable connectionId=" + connectionId);
+                }
             }
             if (connection == null) {
-                return null;
+                // 连任何可用账户都解析不到时，用占位连接把历史加载出来：查看历史与撤回操作不依赖模型，
+                // 只有在真正发消息时 runTurn 才重解析并报出真实的“未配置模型”错误。
+                modelPlaceholder = true;
+                String fallbackModel = model != null && !model.isBlank() ? model : "unconfigured";
+                connection = new ModelConnection(ModelConnection.PROTOCOL_OPENAI, "http://127.0.0.1", null,
+                        fallbackModel, null, null);
+                LOG.warning("Rescue session " + id + " loaded with placeholder connection (no model account resolves)");
             }
             String reasoning = store.lastReasoningLevel(id);
             if (reasoning == null) {
@@ -1055,6 +1078,7 @@ public final class RescueService {
             connection = connection.withReasoningLevel(level);
             RescueSession session = new RescueSession(id, title, connection,
                     PermissionMode.parse(modeId, PermissionMode.ASK), Set.of(), 0);
+            session.modelPlaceholder = modelPlaceholder;
             session.connectionId = connectionId;
             session.reasoningLevel = level;
             if (policy != null && policy[1] != null && !policy[1].isBlank()) {
@@ -1385,6 +1409,7 @@ public final class RescueService {
         o.addProperty("id", session.id);
         o.addProperty("title", session.title);
         o.addProperty("model", session.connection.model());
+        o.addProperty("modelPlaceholder", session.modelPlaceholder);
         if (session.connectionId != null) o.addProperty("connectionId", session.connectionId);
         o.addProperty("workspace", (session.workspace == null ? workspace : session.workspace).toString());
         o.addProperty("permissionMode", session.permissionModeId);
@@ -1759,6 +1784,19 @@ public final class RescueService {
                     session.cancelled::get, session.sessionAllowed, SYSTEM_PROMPT, session.injections);
 
             EventAdapter adapter = new EventAdapter(session);
+            if (session.modelPlaceholder) {
+                // 会话此前因无可用模型而用了占位连接：发消息前重解析可用连接，保证不会在 127.0.0.1 占位地址上空跑
+                String cid = session.connectionId != null && !session.connectionId.isBlank()
+                        ? session.connectionId : RescueConnections.defaultConnectionId();
+                ModelConnection resolvedConn = RescueConnections.resolve(chatStore, cid, session.connection.model());
+                if (resolvedConn == null) resolvedConn = RescueConnections.resolve(chatStore, RescueConnections.defaultConnectionId(), null);
+                if (resolvedConn != null) {
+                    session.connection = resolvedConn;
+                    session.modelPlaceholder = false;
+                } else {
+                    throw new IllegalStateException("当前会话没有可用的模型连接，请在模型选择器里切换一个可用模型后再发送（或先撤回/编辑历史）");
+                }
+            }
             ModelConnection turnConnection = forceThinkingConnection(session.connection);
             String stopReason = loop.runTurn(historyView(session), turnConnection, adapter);
             if ("error".equals(stopReason) && !session.cancelled.get()
@@ -3620,7 +3658,7 @@ public final class RescueService {
             openSession(id);
             session = sessions.get(id);
         }
-        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session == null) throw sessionNotAvailableError(id);
         ensureNotRunningForUndo(session, id);
         int lastRealOrdinal = countRealUserMessages(session.history);
         if (lastRealOrdinal <= 0) {
@@ -3638,7 +3676,7 @@ public final class RescueService {
             openSession(id);
             session = sessions.get(id);
         }
-        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session == null) throw sessionNotAvailableError(id);
         ensureNotRunningForUndo(session, id);
         int lastRealOrdinal = countRealUserMessages(session.history);
         if (lastRealOrdinal <= 0) throw new IllegalStateException("没有可撤回的用户提问");
@@ -3660,6 +3698,17 @@ public final class RescueService {
     /// (or the UI still shows running after the model finished). If a turn is
     /// running on this session, cancel it (same path as the Stop button) and
     /// wait briefly for the worker to release `running` before trimming history.
+    /// 会话确实加载不出来时给出真实原因，而不是把“模型连接解析失败/读取失败”一律说成“会话不存在”。
+    private IllegalArgumentException sessionNotAvailableError(String id) {
+        try {
+            var meta = store.meta(id);
+            if (meta == null) return new IllegalArgumentException("会话不存在（磁盘上找不到会话文件）: " + id);
+        } catch (Exception e) {
+            return new IllegalArgumentException("读取会话文件失败: " + e.getMessage() + " (id=" + id + ")");
+        }
+        return new IllegalArgumentException("会话存在但加载失败（未能解析可用模型连接，请先在模型管理检查账户配置）: " + id);
+    }
+
     private void ensureNotRunningForUndo(RescueSession session, String id) {
         if (!session.running.get()) return;
         cancelSessionActivity(session, true);
@@ -3707,7 +3756,7 @@ public final class RescueService {
             openSession(id);
             session = sessions.get(id);
         }
-        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session == null) throw sessionNotAvailableError(id);
         ensureNotRunningForUndo(session, id);
         List<Message> h = session.history;
         int cutIndex = indexOfNthRealUserMessage(h, userTurnOrdinal);

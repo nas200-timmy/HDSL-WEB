@@ -9,6 +9,7 @@ import type { SshCardInfo } from "./SshHostCards";
 const SshHostCards = lazy(() => import("./SshHostCards").then((m) => ({ default: m.SshHostCards })));
 const SubagentModelPolicyDialog = lazy(() => import("./SubagentModelPolicyDialog").then((m) => ({ default: m.SubagentModelPolicyDialog })));
 import {lazy, Suspense,  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -529,6 +530,7 @@ export function RescueWorkbench() {
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [sessionMenuId, setSessionMenuId] = useState<string | null>(null);
+  const [sessionMenuPos, setSessionMenuPos] = useState<{ top: number; right: number } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [todoOpen, setTodoOpen] = useState(false);
@@ -2469,38 +2471,64 @@ export function RescueWorkbench() {
                           aria-label="会话操作"
                           onClick={(e) => {
                             e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            // 挂在 document.body 下的 fixed 弹层：不再被 .chat-session-list 的 overflow 滚动区裁掉下半截菜单。
+                            const estHeight = 266;
+                            const spaceBelow = window.innerHeight - rect.bottom - 8;
+                            const top = spaceBelow >= estHeight || spaceBelow >= (rect.top - estHeight)
+                              ? Math.min(rect.bottom + 4, window.innerHeight - estHeight - 8)
+                              : Math.max(8, rect.top - estHeight - 4);
+                            setSessionMenuPos({ top: Math.max(8, top), right: Math.max(8, window.innerWidth - rect.right) });
                             setSessionMenuId((id) => (id === s.id ? null : s.id));
                           }}
                         >
                           ⋯
                         </button>
-                        {sessionMenuId === s.id && (
-                          <div
-                            className="rw-menu rw-session-row-menu"
-                            onClick={(e) => e.stopPropagation()}
-                            onMouseLeave={() => setSessionMenuId(null)}
-                          >
-                            <button onClick={() => {
-                              setRenameTarget({ id: s.id, title: s.title });
-                              setRenameValue(s.title);
-                              setRenameOpen(true);
-                              setSessionMenuId(null);
-                            }}>重命名</button>
-                            <button onClick={() => handleForkSession(s.id)}>分叉</button>
-                            <button onClick={() => handleTogglePin(s)}>
-                              {s.pinned ? "取消置顶" : "置顶"}
-                            </button>
-                            <button onClick={() => handleToggleArchive(s)}>
-                              {s.archived ? "取消归档" : "归档"}
-                            </button>
-                            <button onClick={() => handleExportSessionById(s.id, s.title)}>导出 Markdown</button>
-                            <button onClick={() => handleCopySessionId(s.id)}>复制会话 ID</button>
-                            <button className="danger" onClick={() => {
-                              setDeleteTarget({ id: s.id, title: s.title });
-                              setDeleteOpen(true);
-                              setSessionMenuId(null);
-                            }}>删除</button>
-                          </div>
+                        {sessionMenuId === s.id && sessionMenuPos && createPortal(
+                          <>
+                            <div
+                              className="rw-session-menu-backdrop"
+                              style={{ position: "fixed", inset: 0, zIndex: 900, background: "transparent" }}
+                              onClick={() => setSessionMenuId(null)}
+                              onContextMenu={(e) => { e.preventDefault(); setSessionMenuId(null); }}
+                            />
+                            <div
+                              className="rw-menu rw-session-row-menu"
+                              style={{
+                                position: "fixed",
+                                top: sessionMenuPos.top,
+                                right: sessionMenuPos.right,
+                                left: "auto",
+                                bottom: "auto",
+                                zIndex: 901,
+                                minWidth: 148,
+                                maxHeight: "calc(100vh - 16px)",
+                                overflowY: "auto",
+                              }}
+                            >
+                              <button type="button" onClick={() => {
+                                setRenameTarget({ id: s.id, title: s.title });
+                                setRenameValue(s.title);
+                                setRenameOpen(true);
+                                setSessionMenuId(null);
+                              }}>重命名</button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleForkSession(s.id); }}>分叉</button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleTogglePin(s); }}>
+                                {s.pinned ? "取消置顶" : "置顶"}
+                              </button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleToggleArchive(s); }}>
+                                {s.archived ? "取消归档" : "归档"}
+                              </button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleExportSessionById(s.id, s.title); }}>导出 Markdown</button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleCopySessionId(s.id); }}>复制会话 ID</button>
+                              <button type="button" className="danger" onClick={() => {
+                                setDeleteTarget({ id: s.id, title: s.title });
+                                setDeleteOpen(true);
+                                setSessionMenuId(null);
+                              }}>删除会话</button>
+                            </div>
+                          </>,
+                          document.body,
                         )}
                       </div>
                     ))}
