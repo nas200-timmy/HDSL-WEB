@@ -33,6 +33,21 @@ public final class ToolRegistry {
         return this;
     }
 
+    /// Empties the registry in place, keeping the same instance reference for callers
+    /// that already hold it (such as RescueService's `extraTools`).
+    public ToolRegistry clear() {
+        tools.clear();
+        return this;
+    }
+
+    /// Registers every tool from another registry (same name overwrites).
+    public ToolRegistry registerAll(ToolRegistry other) {
+        if (other != null) {
+            for (Tool tool : other.all()) tools.put(tool.name(), tool);
+        }
+        return this;
+    }
+
     public @Nullable Tool find(String name) {
         return tools.get(name);
     }

@@ -45,7 +45,8 @@ public final class ExternalSessionPolicy {
             "Agent",                  // 子代理派发：防外部→Rescue→子代理套娃扇出
             "SshSession",             // 出站 SSH/SFTP：防借面板身份横向移动
             "panel_instance_action",  // 实例启停/修复：外部会话一律不允许碰实例生命周期
-            "panel_mc_action",        // MC 实例管理：需要 mc:admin scope
+            "panel_mc_action",        // MC 实例启停：外部会话一律不允许碰实例生命周期（只读由 READONLY 档黑名单管）
+            "panel_mc_console",       // MC 控制台命令：直接控制游戏服务器，外部会话不开放
             "panel_transcode_action", // 转码实例动作：需要 transcode scope
             "transcode_inspect",      // 含宿主机媒体路径探测信息，外部会话不开放
             "present"                 // 交付卡片：外部结果走 API 返回，不走人类 UI 卡片

@@ -55,7 +55,7 @@ public final class ToolActivation {
             "panel_instance_action", "panel_config_show", "panel_audit_log",
             "panel_accounts_list", "panel_models_list", "panel_transcode_status",
             "panel_transcode_action", "panel_node_status", "panel_mc_status",
-            "panel_mc_action", "panel_disk_cleanup", "panel_runtime_manage",
+            "panel_mc_action", "panel_mc_console", "panel_disk_cleanup", "panel_runtime_manage",
             "transcode_inspect", "transcode_manage", "inspect_database");
 
     private final Map<String, Tool> deferred = new LinkedHashMap<>();

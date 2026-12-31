@@ -479,6 +479,22 @@ public final class PermissionGate {
             String action = stringArg(args, "action");
             return action == null || !"status".equalsIgnoreCase(action.trim());
         }
+        if ("panel_mc_action".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+            return !("inspect".equals(a) || "players".equals(a));
+        }
+        if ("panel_mc_console".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            String a = action == null || action.isBlank() ? "command" : action.trim().toLowerCase(Locale.ROOT);
+            if ("logs".equals(a) || "properties".equals(a)) return false;
+            if ("command".equals(a) && args != null && args.has("readOnly")
+                    && args.get("readOnly").isJsonPrimitive() && args.get("readOnly").getAsBoolean()
+                    && isReadOnlyMcConsoleCommand(stringArg(args, "command"))) {
+                return false;
+            }
+            return true;
+        }
         if (RuntimePolicy.TOOL_NAME.equals(tool.name())) {
             return RuntimePolicy.isMutating(args);
         }
@@ -502,6 +518,16 @@ public final class PermissionGate {
                     && !args.get("dry_run").getAsBoolean();
         }
         return tool.mutates();
+    }
+
+    private static boolean isReadOnlyMcConsoleCommand(@Nullable String cmd) {
+        if (cmd == null) return false;
+        String s = cmd.strip().toLowerCase(java.util.Locale.ROOT);
+        if (s.startsWith("/")) s = s.substring(1).stripLeading();
+        return s.equals("list") || s.startsWith("list ") || s.equals("seed")
+                || s.equals("tps") || s.equals("mspt") || s.equals("gc")
+                || s.equals("help") || s.startsWith("help ") || s.equals("version")
+                || s.startsWith("data get ") || s.startsWith("time query") || s.startsWith("worldborder get");
     }
 
     /// The refusal reason for a hard-blocked or scope-blocked call, or null.
@@ -1454,7 +1480,22 @@ public final class PermissionGate {
                         ? null : "instances:manage";
             }
             case "build_panel" -> "instances:manage";
-            case "panel_mc_action" -> "mc:admin";
+            case "panel_mc_action" -> {
+                String action = stringArg(args, "action");
+                String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+                yield ("inspect".equals(a) || "players".equals(a)) ? null : "mc:admin";
+            }
+            case "panel_mc_console" -> {
+                String action = stringArg(args, "action");
+                String a = action == null || action.isBlank() ? "command" : action.trim().toLowerCase(Locale.ROOT);
+                yield switch (a) {
+                    case "logs", "properties" -> null;
+                    case "command" -> args != null && args.has("readOnly") && args.get("readOnly").isJsonPrimitive()
+                            && args.get("readOnly").getAsBoolean()
+                            && isReadOnlyMcConsoleCommand(stringArg(args, "command")) ? null : "mc:admin";
+                    default -> "mc:admin";
+                };
+            }
             case "panel_transcode_action" -> "transcode";
             case "transcode_manage" -> {
                 String action = stringArg(args, "action");

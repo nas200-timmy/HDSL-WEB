@@ -144,8 +144,13 @@ final class RescueAgentExec {
         builder.redirectErrorStream(false);
         Map<String, String> env = builder.environment();
         env.clear();
-        String path = System.getenv("PATH");
-        env.put("PATH", path == null || path.isBlank() ? "/usr/local/bin:/usr/bin:/bin" : path);
+        env.put("PATH", org.hdsl.rescue.core.HostPlatform.defaultPath());
+        if (org.hdsl.rescue.core.HostPlatform.isWindows()) {
+            for (String k : List.of("SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "windir")) {
+                String v = System.getenv(k);
+                if (v != null) env.put(k, v);
+            }
+        }
         env.put("HOME", ctx.workspace().toString());
         env.put("LANG", "C.UTF-8");
         env.put("HDSL_DATA", ctx.workspace().toString());

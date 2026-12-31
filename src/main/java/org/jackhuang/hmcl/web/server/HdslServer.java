@@ -39,6 +39,7 @@ import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.eclipse.jetty.websocket.client.WebSocketClient;
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler;
+import org.hdsl.rescue.core.ToolRegistry;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.util.logging.Logger;
 import org.jackhuang.hmcl.web.acp.AcpSessionManager;
@@ -550,10 +551,14 @@ public final class HdslServer {
         // The built-in last-resort agent (Rescue): one in-process service, single
         // instance, lifecycle bound to the panel. The panel-side diagnosis and
         // instance-management tools are merged into every session's tool set.
+        // MC tools are rebound to the live McRuntime further down once it exists.
+        org.jackhuang.hmcl.web.rescue.RescuePanelTools rescuePanelTools =
+                new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir,
+                        chat == null ? null : chat.store(), runtime, terminals, config, taskService);
+        ToolRegistry rescueToolRegistry = rescuePanelTools.registry();
         org.jackhuang.hmcl.web.rescue.RescueService rescueService =
                 new org.jackhuang.hmcl.web.rescue.RescueService(config,
-                        new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir,
-                                chat == null ? null : chat.store(), runtime, terminals, config, taskService).registry(),
+                        rescueToolRegistry,
                         chat == null ? null : chat.store(),
                         developerElevation, mainConnector::getLocalPort, tlsActive);
         ServletHolder rescueHolder = new ServletHolder(
@@ -716,6 +721,12 @@ public final class HdslServer {
                 new org.jackhuang.hmcl.web.minecraft.McRuntime(
                         mcInstances, terminals, mcFeature, mcJava, mcVersionsRoot, mcJavaRoot,
                         config.mc.allowBundledJava);
+        // Bind Rescue MC tools to the exact runtime/manager used by the web console
+        // (overwrites only panel_mc_status / panel_mc_action / panel_mc_console).
+        for (org.hdsl.rescue.core.Tool tool : org.jackhuang.hmcl.web.rescue.McPanelTools
+                .registry(config.dataDir, config, terminals, mcRuntime).all()) {
+            rescueToolRegistry.register(tool);
+        }
         // E-Stop kills dsh processes in DeveloperApiServlet; these hooks extend
         // that brake to every other runtime and to in-process agent work. Each
         // hook runs independently on first engage only (PiNativeManager.stopAll

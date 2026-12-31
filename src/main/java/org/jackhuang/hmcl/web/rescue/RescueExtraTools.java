@@ -47,8 +47,6 @@ final class RescueExtraTools {
                 .register(new TranscodeStatusTool(dataDir))
                 .register(new TranscodeActionTool(dataDir))
                 .register(new NodeStatusTool())
-                .register(new McStatusTool(dataDir))
-                .register(new McActionTool(dataDir))
                 .register(new DiskCleanupTool(dataDir));
     }
 
@@ -234,8 +232,11 @@ final class RescueExtraTools {
         }
         private static String probe(String... cmd) {
             try {
+                // Resolve Windows .exe/.cmd/.bat via PATHEXT rules so `npm --version` or `node --version`
+                // never fails with error 2 just because the file is really `npm.cmd`.
+                var argv = org.jackhuang.hmcl.util.platform.Executables.startable(List.of(cmd));
                 var p = org.jackhuang.hmcl.util.platform.Privileges
-                        .agentProcessBuilder(List.of(cmd)).redirectErrorStream(true).start();
+                        .agentProcessBuilder(argv).redirectErrorStream(true).start();
                 if (!p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) {
                     p.destroyForcibly();
                     return "(超时)";
@@ -445,7 +446,7 @@ final class RescueExtraTools {
         @Override public boolean mutates() { return false; }
         @Override public String execute(JsonObject args, ToolContext ctx) {
             StringBuilder out = new StringBuilder("运行时状态\n");
-            for (String bin : List.of("node", "npm", "pnpm", "python3", "uv")) {
+            for (String bin : List.of("node", "npm", "pnpm", "python3", "python", "java", "uv")) {
                 out.append(bin).append(": ").append(SelfCheckTool.probe(bin, "--version")).append('\n');
             }
             out.append("PATH: ").append(System.getenv("PATH")).append('\n');
@@ -453,50 +454,8 @@ final class RescueExtraTools {
         }
     }
 
-    private static final class McStatusTool implements Tool {
-        private final Path dataDir;
-        McStatusTool(Path dataDir) { this.dataDir = dataDir; }
-        @Override public String name() { return "panel_mc_status"; }
-        @Override public String description() { return "List Minecraft server instances and their directories."; }
-        @Override public JsonObject parametersSchema() { return schema(new JsonObject()); }
-        @Override public boolean mutates() { return false; }
-        @Override public String execute(JsonObject args, ToolContext ctx) {
-            return instancesJson(dataDir, "minecraft/instances", false).toString();
+        private static final class McRemovedPlaceholder {
         }
-    }
-
-    private static final class McActionTool implements Tool {
-        private final Path dataDir;
-        McActionTool(Path dataDir) { this.dataDir = dataDir; }
-        @Override public String name() { return "panel_mc_action"; }
-        @Override public String description() {
-            return "Inspect or maintain an MC instance (requires mc:admin scope). action=inspect|repair.";
-        }
-        @Override public JsonObject parametersSchema() {
-            JsonObject p = new JsonObject();
-            p.add("action", prop("string", "inspect or repair"));
-            p.add("id", prop("string", "MC instance id"));
-            return schema(p, "action", "id");
-        }
-        @Override public boolean mutates() { return true; }
-        @Override public String execute(JsonObject args, ToolContext ctx) throws ToolException {
-            String action = args.has("action") ? args.get("action").getAsString() : "";
-            String id = args.has("id") ? args.get("id").getAsString() : "";
-            if (!id.matches("[A-Za-z0-9][A-Za-z0-9._-]*") || id.contains("..")) {
-                throw new ToolException("实例 id 不合法: " + id);
-            }
-            Path dir = dataDir.resolve("minecraft/instances").resolve(id);
-            if (!Files.isDirectory(dir)) throw new ToolException("找不到 MC 实例: " + id);
-            if ("inspect".equalsIgnoreCase(action)) {
-                return "MC 实例目录: " + dir + "\n" + tail(dir.resolve("latest.log"), 40);
-            }
-            if ("repair".equalsIgnoreCase(action)) {
-                int handed = org.jackhuang.hmcl.util.platform.Privileges.handTreeToAgent(dir);
-                return "已移交 " + handed + " 个条目给 agent（uid 1000）";
-            }
-            throw new ToolException("支持 action=inspect|repair");
-        }
-    }
 
     /// Frees disk space by deleting only from a fixed allowlist, and only after
     /// showing exactly what would go (`dry_run`, the default).
