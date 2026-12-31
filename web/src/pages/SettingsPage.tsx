@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState } from "react";
+import { lazy, Suspense, useEffect, useReducer, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, isNotImplemented, type NetworkTrust } from "../api";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
@@ -3639,6 +3639,10 @@ function secondsUntil(iso: string): number {
 }
 
 /// 「agent 访问」：一把较小的钥匙，加上它发出去的票。
+const RescueExternalPanelLazy = lazy(() =>
+  import("../rescue/RescueExternalPanel").then((m) => ({ default: m.RescueExternalPanel })),
+);
+
 function AgentAccessCard() {
   const [status, setStatus] = useState<AgentPasswordStatus | null>(null);
   const [grants, setGrants] = useState<AgentGrantRow[]>([]);
@@ -4616,6 +4620,24 @@ function DeveloperTab() {
           但你仍需对每一次批准负责。关闭开关会立即停止它。保存进
           <span className="mono"> &lt;data&gt;/rescue/policy.json</span>。
         </p>
+      </div>
+
+      {/* Rescue 外部回环调用通道管理：直接放在开发者模式的应急 Agent 卡下方，不用去 Rescue 设置里找 */}
+      <div className="card">
+        <div className="comp-row">
+          <span className="comp-label">Rescue 外部调用通道（无头 / 外部 Agent）</span>
+          <span className="comp-value">
+            <span className="tag plain">仅回环 127.0.0.1</span>
+          </span>
+        </div>
+        <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 8px", lineHeight: 1.6 }}>
+          供本机品牌 Agent、子代理通过 <span className="mono">/api/rescue-ext/*</span> 以独立 token 调用应急 Agent（默认推荐 <b>diagnose 环境检查档</b>，仅开放只读诊断工具；也可提交 <b>propose 提案</b>走下方人工审批）。与人类会话 Cookie、面板其它 scope 票据完全隔离，可用红色按钮一键吊销全部外部 token 并终止任务。
+        </p>
+        <div style={{ padding: "0 4px 8px" }} className="rw-root">
+          <Suspense fallback={<div style={{ padding: 8, fontSize: 12 }}>正在加载外部接入管理…</div>}>
+            <RescueExternalPanelLazy />
+          </Suspense>
+        </div>
       </div>
 
       <div className="card">
