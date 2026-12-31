@@ -3662,3 +3662,129 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rwx-form-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rwx-form-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------------- 移动端正文行内代码断行与输入栏两行布局统一修复 ---------------- */
+/* 长路径/长英文代码 token 不再把气泡撑破向右溢出，内部代码块各自横向滚动 */
+.rw-root .studio-timeline-prose,
+.rw-root .chat-markdown {
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+  min-width: 0 !important;
+}
+.rw-root .chat-markdown :not(pre) > code {
+  white-space: normal !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+@media (max-width: 768px) {
+  /* 覆盖此前多组互相冲突的 flex-wrap / width:100% 规则，固定为干净的两行 */
+  .rw-root .rescue-chat-composer .chat-composer-bar {
+    display: flex !important;
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    padding: 6px 0 0 !important;
+    margin: 6px 0 0 !important;
+  }
+  /* 第一行：[+] [完全自动 v] [思考·默认 v] ................ (上下文环) */
+  .rw-root .rescue-chat-composer .rescue-bar-primary {
+    order: 1 !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+    gap: 5px !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .studio-composer-tools {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .rw-mode-wrap {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .rw-mode-btn {
+    max-width: 98px !important;
+    font-size: 11.5px !important;
+    white-space: nowrap !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .rescue-thinking-field {
+    flex: 0 1 auto !important;
+    max-width: 86px !important;
+    min-width: 0 !important;
+  }
+  /* primary 里在 ContextMeter 之前的 spacer 负责把圆环推到最右 */
+  .rw-root .rescue-chat-composer .rescue-bar-primary .studio-composer-spacer {
+    display: block !important;
+    flex: 1 1 auto !important;
+    width: auto !important;
+    min-width: 4px !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .context-meter {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    max-width: none !important;
+    margin-left: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .context-meter-text {
+    display: none !important;
+  }
+
+  /* 第二行：[k3.2-flash v （撑满整行）] [发送/停止] */
+  .rw-root .rescue-chat-composer .rescue-bar-secondary {
+    order: 2 !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: stretch !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+    gap: 8px !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rescue-model-field {
+    flex: 1 1 auto !important;
+    width: auto !important;
+    max-width: none !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rescue-model-field > span:first-child {
+    display: none !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .chat-model-button {
+    display: flex !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    height: 34px !important;
+    border: 1px solid var(--monet-outline-variant) !important;
+    border-radius: 8px !important;
+    padding: 0 8px !important;
+    box-sizing: border-box !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .chat-model-button-label {
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+  /* 去掉 secondary 里的弹性 spacer，避免抢走模型框宽度 */
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rw-model-spacer {
+    display: none !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rescue-send-btn,
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .studio-send,
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .studio-stop {
+    flex: 0 0 auto !important;
+    min-width: 40px !important;
+  }
+}
