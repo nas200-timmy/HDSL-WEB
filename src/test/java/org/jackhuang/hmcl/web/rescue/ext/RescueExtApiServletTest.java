@@ -400,4 +400,19 @@ class RescueExtApiServletTest {
             return out;
         }
     }
+
+    @Test
+    void adminEndpointsNotBlockedByLoopbackEvenFromRemoteDomainAccess() throws Exception {
+        RescueExtApiServlet s = servlet(null);
+        FakeResp extBlocked = invoke(s, req("192.168.1.11",
+                Map.of("X-Forwarded-For", "8.8.8.8"), "POST", "/submit", "{\"prompt\":\"x\",\"requestId\":\"r1\"}"));
+        assertEquals(403, extBlocked.status);
+        assertEquals("loopback_direct_only",
+                JsonParser.parseString(extBlocked.body()).getAsJsonObject().get("error").getAsString());
+
+        FakeResp adminAllowed = invoke(s, req("192.168.1.11",
+                Map.of("X-Forwarded-For", "8.8.8.8"), "POST", "/admin/tokens", "{\"tier\":\"diagnose\"}"));
+        assertNotEquals("loopback_direct_only",
+                JsonParser.parseString(adminAllowed.body()).getAsJsonObject().get("error").getAsString());
+    }
 }

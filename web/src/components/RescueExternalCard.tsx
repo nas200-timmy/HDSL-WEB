@@ -68,7 +68,6 @@ export default function RescueExternalCard() {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [tier, setTier] = useState("diagnose");
-  const [bindLabel, setBindLabel] = useState("");
   const [minting, setMinting] = useState(false);
   const [minted, setMinted] = useState<string | null>(null);
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
@@ -123,7 +122,7 @@ export default function RescueExternalCard() {
   const mintForAgent = async () => {
     setMinting(true);
     setError(null);
-    const labelText = bindLabel.trim() || `外部 ${tierLabel(tier)}`;
+    const labelText = `外部 ${tierLabel(tier)}`;
     try {
       const answer = await extFetch<{ token: string }>("/api/rescue-ext/admin/tokens", jsonPost({
         label: labelText,
@@ -198,17 +197,10 @@ export default function RescueExternalCard() {
             按下面选的档位签一张票，同时自动生成一段包含本机回环地址、token、调用方法与安全红线的提示词并复制到剪贴板。
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <select className="input" style={{ maxWidth: 210 }} value={tier} disabled={minting} onChange={(e) => setTier(e.target.value)}>
+            <select className="input" style={{ maxWidth: 230 }} value={tier} disabled={minting} onChange={(e) => setTier(e.target.value)}>
               <option value="diagnose">环境检查（只读诊断工具，推荐）</option>
               <option value="propose">提案审批（人工批准后执行）</option>
             </select>
-            <input
-              className="input"
-              style={{ maxWidth: 200 }}
-              placeholder="备注（可选，如 kimi-code）"
-              value={bindLabel}
-              onChange={(e) => setBindLabel(e.target.value)}
-            />
             <button className="btn btn-raised ripple-host" disabled={minting} onClick={() => void mintForAgent()}>
               {minting ? "生成中…" : "生成外部票并复制给 agent"}
             </button>

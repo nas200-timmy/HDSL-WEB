@@ -122,18 +122,26 @@ public class RescueExtApiServlet extends HttpServlet {
     @Override
     protected void service(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         resp.setCharacterEncoding("utf-8");
-        Set<String> trusted = config != null && config.network != null
-                ? config.network.trustedProxies : Set.of();
-        if (!isDirectLoopback(req, trusted)) {
-            JsonObject o = new JsonObject();
-            o.addProperty("error", LOOPBACK_ERROR);
-            o.addProperty("message", LOOPBACK_MESSAGE);
-            Json.write(resp, HttpServletResponse.SC_FORBIDDEN, o);
-            return;
-        }
-
         String path = routePath(req);
         String method = req.getMethod();
+        // 回环直连限制只作用于外部调用端点（外部 token 的 submit / tasks/{id}）；网页管理端点（/admin/*、
+        // 监视列表、无外部 Bearer 的取消）面向操作员浏览器（可能经域名/HTTPS/反代访问），由开发者密码提权把关。
+        String bearerHeader = bearerToken(req);
+        boolean isExtBearer = bearerHeader != null && bearerHeader.startsWith("rescue-ext-");
+        boolean isAdminRoute = path.startsWith("/admin")
+                || (path.equals("/tasks") && "GET".equals(method))
+                || (path.startsWith("/tasks/") && path.endsWith("/cancel") && "POST".equals(method) && !isExtBearer);
+        if (!isAdminRoute) {
+            Set<String> trusted = config != null && config.network != null
+                    ? config.network.trustedProxies : Set.of();
+            if (!isDirectLoopback(req, trusted)) {
+                JsonObject o = new JsonObject();
+                o.addProperty("error", LOOPBACK_ERROR);
+                o.addProperty("message", LOOPBACK_MESSAGE);
+                Json.write(resp, HttpServletResponse.SC_FORBIDDEN, o);
+                return;
+            }
+        }
         try {
             String bearer = bearerToken(req);
             boolean externalBearer = bearer != null && bearer.startsWith("rescue-ext-");
