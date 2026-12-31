@@ -261,6 +261,22 @@ class ExternalTokenStoreTest {
         assertEquals("diagnose", store.authenticate(issued.plainToken()).tier);
     }
 
+    @Test
+    void verifyUsesTheSameCredentialChecksWithoutRecordingUse(@TempDir Path dir) {
+        ExternalTokenStore store = new ExternalTokenStore(dir);
+        var issued = store.issue("gate", "diagnose", null, null, null, null, null, null, null);
+        String good = issued.plainToken();
+
+        assertTrue(store.verify(good));
+        assertNull(store.list().get(0).lastUsedAt, "verify 不能更新 lastUsedAt 或写盘");
+        assertFalse(store.verify(good + "x"));
+        assertFalse(store.verify("rescue-ext-ext-999999." + "a".repeat(43)));
+        assertFalse(store.verify(null));
+
+        store.revoke(issued.token().id);
+        assertFalse(store.verify(good), "吊销后立即失效");
+    }
+
     private static String sha256Hex(String s) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));

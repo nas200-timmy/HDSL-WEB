@@ -124,6 +124,14 @@ RescueSession (外部会话) + ExternalSessionPolicy (固定硬策略)
 - `GET  /api/rescue-ext/tasks` — 列外部任务（供监视页签）。
 - `POST /api/rescue-ext/tasks/{id}/cancel` — 外部方取消自己任务（限本 token 名下）。
 
+### 4.5 开发者守卫与机器凭证
+外部 token 是机器凭证，不是人类会话，也不是面板开发者令牌。`AuthFilter` 在开发者守卫之前验证
+外部端点上的 `rescue-ext-` Bearer；验证通过的 `submit` / `GET /api/rescue-ext/tasks/{id}` /
+外部 `cancel` 被标记为机器凭证，`DeveloperGuardFilter` 按“守卫只拦人”的既有规则放行（其 authority
+是 token 的档位与限额，不是开发者密码；与面板 agent 票原则一致，见 `panel-agent.md`）。
+`/api/rescue-ext/admin/*` 与监视 `GET /api/rescue-ext/tasks` 不在该集合内，仍要求会话 + 开发者
+提权。无效、吊销、经转发或非回环的请求不会获得标记，仍被守卫或 servlet 拒绝。
+
 ## 5. ExternalSessionPolicy（外部会话固定硬策略，独立于 mode）
 对标记为 `external=true` 的会话，在 `PermissionGate.decide` 之外叠加：
 1. 模式锁定：会话 mode 强制 `ASK`（不可 yolo / 不可 auto_edit 危险命令放行），HTTP `/mode`/`plan-mode`/`subagent-model` 变更对外部会话 403。

@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.web.developer;
 import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.web.TestSupport;
 import org.jackhuang.hmcl.web.config.DeveloperGuardScope;
+import org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -128,6 +129,45 @@ class DeveloperGuardGateTest {
             // Without this the panel could not explain itself or be unlocked.
             assertEquals(200, send(running, "GET", "/api/developer/status").statusCode());
             assertEquals(200, send(running, "GET", "/api/health").statusCode());
+        }
+    }
+
+    @Test
+    void allTreatsAValidRescueExtTokenAsAMachineCredential() throws Exception {
+        try (TestSupport.RunningServer running = start(DeveloperGuardScope.ALL)) {
+            ExternalTokenStore tokens = new ExternalTokenStore(dataDir);
+            ExternalTokenStore.IssuedToken issued = tokens.issue("guard-test", "diagnose",
+                    null, null, null, null, null, null, null);
+
+            // A valid external token is a machine credential admitted by
+            // AuthFilter; the human developer guard must not ask it for a
+            // password. The rescue-ext servlet then answers the poll itself.
+            HttpRequest poll = HttpRequest.newBuilder(URI.create(
+                            running.baseUrl() + "/api/rescue-ext/tasks/no-such-task"))
+                    .header("Authorization", "Bearer " + issued.plainToken())
+                    .GET()
+                    .build();
+            HttpResponse<String> response = TestSupport.client()
+                    .send(poll, HttpResponse.BodyHandlers.ofString());
+            assertEquals(404, response.statusCode(), response.body());
+            assertEquals("task_not_found", error(response));
+
+            // Without that credential the human guard still gates the endpoint.
+            HttpResponse<String> noToken = send(running, "GET", "/api/rescue-ext/tasks/no-such-task");
+            assertEquals(403, noToken.statusCode());
+            assertTrue(error(noToken).startsWith("developer_elevation_required"), error(noToken));
+
+            // The operator-only admin route keeps the human second factor even
+            // when a valid external token is presented.
+            HttpRequest admin = HttpRequest.newBuilder(URI.create(
+                            running.baseUrl() + "/api/rescue-ext/admin/tokens"))
+                    .header("Authorization", "Bearer " + issued.plainToken())
+                    .GET()
+                    .build();
+            HttpResponse<String> adminResponse = TestSupport.client()
+                    .send(admin, HttpResponse.BodyHandlers.ofString());
+            assertEquals(403, adminResponse.statusCode(), adminResponse.body());
+            assertTrue(error(adminResponse).startsWith("developer_elevation_required"), error(adminResponse));
         }
     }
 

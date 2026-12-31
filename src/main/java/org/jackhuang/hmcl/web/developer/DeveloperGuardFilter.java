@@ -101,14 +101,17 @@ public final class DeveloperGuardFilter implements Filter {
             return;
         }
 
-        // This guard polices **people**: it asks for the developer password. An
-        // agent never has one — its authority is the grant's scope, and
-        // [AuthFilter] enforced that before this filter ran. Letting it through
-        // is what keeps the `mc` and `instances` scopes from dying on a password
-        // wall the agent cannot climb. The closed routes never reach here:
-        // AuthFilter answers them 403 first. The emergency stop above still
-        // applies to agents, because it freezes work, not a door.
-        if (org.jackhuang.hmcl.web.auth.AuthFilter.isAgent(http)) {
+        // This guard polices **people**: it asks for the developer password. A
+        // machine credential never has one — a panel agent's authority is its
+        // grant's scope, and a rescue-ext token's authority is its tier. Both
+        // are verified by [AuthFilter] before this filter runs; the rescue-ext
+        // servlet still enforces loopback and its own policy afterwards.
+        // Letting them through keeps an already-authorised machine credential
+        // from dying on a password wall it cannot climb. The closed routes
+        // never reach here: AuthFilter answers them 403 first. The emergency
+        // stop above still applies to both, because it freezes work, not a door.
+        if (org.jackhuang.hmcl.web.auth.AuthFilter.isAgent(http)
+                || org.jackhuang.hmcl.web.auth.AuthFilter.isRescueExtAgent(http)) {
             chain.doFilter(request, response);
             return;
         }

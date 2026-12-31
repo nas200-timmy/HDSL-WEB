@@ -19,6 +19,7 @@ HTTP 通道，只接受**本机回环直连**（`127.0.0.1` / `::1`），供面�
 |---|---|
 | 网络可达性 | 仅 `127.0.0.1` / `::1` 直连可用；**带 `X-Forwarded-For` / `Forwarded` 头的请求一律 403**（`loopback_direct_only`），因此反代后的公网流量无法伪装成本机。 |
 | 认证 | 独立 Bearer token：`rescue-ext-<id>.<secret>`。服务端只存 **SHA-256 哈希**，明文只在**签发时返回一次**，此后不回读。与人类 Cookie、面板 13 类 scope 票据互不承认。 |
+| 开发者守卫 | 外部 token 是**机器凭证**：`AuthFilter` 在开发者守卫之前验证合法 `rescue-ext-` Bearer，`submit` / `GET tasks/{id}` / 外部 `cancel` 走与面板 agent 票相同的“守卫只拦人”规则，`developer_guard.scope=all` 下不要求开发者密码。无效/吊销/带转发头/非回环的请求不会获得标记；`/admin/*` 与监视 `GET /tasks` 仍要求会话 + 开发者提权。 |
 | 权限档位 | 推荐 `diagnose`（环境检查：仅白名单只读面板/JVM/网络诊断工具，无 Bash/文件读写）、`propose`（提案审批：不直接执行任何工具，人工批准后以 execute 策略执行）、`execute`（受限执行，品牌 Agent 自身已有 shell 一般不需此档，保留兼容）；`readonly` 为兼容旧档（禁写与 Bash）。外部请求的 tier 只能**同级或降级**。 |
 | 固定策略 | 外部会话**不可**切 yolo；`Agent`（子代理）、`SshSession`（出站 SSH/SFTP）、`root_file`/`pkg`（变更）、实例/转码/运行时管理（变更）、`elevate`/`agent-auth`/`panel-token`/`mode`/`plan-mode`/`subagent-model`（HTTP 层）一律拒绝；危险命令仍走 PermissionGate 硬阻断。 |
 | 预算与配额 | 每个 token 独立 `rateLimitPerMin`（每分钟频率）、`maxConcurrent`（并发）、`maxToolCalls`、`maxWallSeconds`；超限优雅收尾并标记 `budget_exhausted`。同一允许写目录同时只有一个写任务（其余 `queued`）。 |

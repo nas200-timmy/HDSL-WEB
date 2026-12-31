@@ -277,33 +277,51 @@ public class ExternalTokenStore {
      */
     public synchronized ExternalToken authenticate(String rawToken) {
         try {
-            if (rawToken == null || !rawToken.startsWith(TOKEN_PREFIX)) return null;
-            String rest = rawToken.substring(TOKEN_PREFIX.length());
-            int dot = rest.indexOf('.');
-            if (dot <= 0 || dot != rest.lastIndexOf('.')) return null;
-            String id = rest.substring(0, dot);
-            String secret = rest.substring(dot + 1);
-            if (!ID_PATTERN.matcher(id).matches() || secret.length() < 16
-                    || !HASH_PATTERN.matcher(hashSecret(secret)).matches()) {
-                return null;
-            }
-
             StoreDocument doc = load();
-            for (ExternalToken t : doc.tokens) {
-                if (!t.id.equals(id) || t.revoked || t.tokenHash == null) continue;
-                boolean ok = MessageDigest.isEqual(
-                        t.tokenHash.getBytes(StandardCharsets.US_ASCII),
-                        hashSecret(secret).getBytes(StandardCharsets.US_ASCII));
-                if (ok) {
-                    t.lastUsedAt = Instant.now(clock).truncatedTo(ChronoUnit.SECONDS).toString();
-                    save(doc);
-                    return t.copy();
-                }
-            }
-            return null;
+            ExternalToken t = match(doc, rawToken);
+            if (t == null) return null;
+            t.lastUsedAt = Instant.now(clock).truncatedTo(ChronoUnit.SECONDS).toString();
+            save(doc);
+            return t.copy();
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * 只校验明文 token 是否有效，不更新 {@code lastUsedAt}、不写盘。
+     *
+     * <p>认证网关（{@code AuthFilter}）用它判断请求是否携带合法的外部机器凭证，
+     * 从而在开发者守卫之前给请求打上机器凭证标记；真正执行时 servlet 仍会调用
+     * {@link #authenticate} 记录使用并落实档位、限速与并发策略。
+     */
+    public synchronized boolean verify(String rawToken) {
+        try {
+            return match(load(), rawToken) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static ExternalToken match(StoreDocument doc, String rawToken) {
+        if (rawToken == null || !rawToken.startsWith(TOKEN_PREFIX)) return null;
+        String rest = rawToken.substring(TOKEN_PREFIX.length());
+        int dot = rest.indexOf('.');
+        if (dot <= 0 || dot != rest.lastIndexOf('.')) return null;
+        String id = rest.substring(0, dot);
+        String secret = rest.substring(dot + 1);
+        if (!ID_PATTERN.matcher(id).matches() || secret.length() < 16
+                || !HASH_PATTERN.matcher(hashSecret(secret)).matches()) {
+            return null;
+        }
+        for (ExternalToken t : doc.tokens) {
+            if (!t.id.equals(id) || t.revoked || t.tokenHash == null) continue;
+            boolean ok = MessageDigest.isEqual(
+                    t.tokenHash.getBytes(StandardCharsets.US_ASCII),
+                    hashSecret(secret).getBytes(StandardCharsets.US_ASCII));
+            if (ok) return t;
+        }
+        return null;
     }
 
     public synchronized boolean revoke(String id) {

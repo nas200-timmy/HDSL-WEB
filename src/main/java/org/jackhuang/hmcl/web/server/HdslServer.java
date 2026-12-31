@@ -297,12 +297,19 @@ public final class HdslServer {
                 instanceId, config.port);
         org.jackhuang.hmcl.web.auth.SessionCookies.bind(sessionCookieName);
         logger.info("Panel instance " + instanceId + " (session cookie " + sessionCookieName + ")");
+        // The rescue-ext token store is created before the session gate: the
+        // gate recognises a verified rescue-ext bearer as a machine credential,
+        // so the developer guard (which asks people for a password) lets it
+        // through. The external servlet still enforces loopback, tier and
+        // budgets afterwards.
+        org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore =
+                new org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore(config.dataDir);
         AuthFilter authFilter = new AuthFilter(authService, config.auth.disabled,
                 request -> request.isSecure()
                         || org.jackhuang.hmcl.web.http.RequestSecurity.forwardedHttps(request, config),
                 ttlSeconds, config.basePath, developerElevation, peerIdentity,
                 config.agent.remoteNeedsSession, config.agent.loopbackOnly,
-                () -> config.network.trustedProxies, sessionCookieName);
+                () -> config.network.trustedProxies, sessionCookieName, externalTokenStore);
         PasswordCrypto passwordCrypto = new PasswordCrypto();
         ChatCryptoService chatCrypto = new ChatCryptoService();
 
@@ -544,10 +551,9 @@ public final class HdslServer {
                 new jakarta.servlet.MultipartConfigElement(
                         uploadStaging.toString(), 60L * 1024 * 1024, 65L * 1024 * 1024, 1024 * 1024));
         context.addServlet(rescueHolder, "/api/rescue/*");
-        // Rescue 外部回环调用通道：仅直连回环 + 独立 rescue-ext Bearer token（管理端点另需开发者提权），
-        // 不加入 AuthFilter/AgentScopes 白名单，servlet 内部自行完成回环与 token 校验。
-        org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore =
-                new org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore(config.dataDir);
+        // Rescue 外部回环调用通道：仅直连回环 + 独立 rescue-ext Bearer token（管理端点另需开发者提权）。
+        // AuthFilter 把合法 token 识别为机器凭证（不进入面板 AgentScopes），随后 servlet
+        // 仍自行完成回环、档位、限速与预算校验；管理/监视端点不在该识别集合内。
         context.addServlet(new ServletHolder(
                 new org.jackhuang.hmcl.web.rescue.ext.RescueExtApiServlet(
                         externalTokenStore,
