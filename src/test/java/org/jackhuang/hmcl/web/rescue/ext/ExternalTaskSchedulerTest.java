@@ -39,6 +39,7 @@ class ExternalTaskSchedulerTest {
         final Map<String, JsonObject> results = new ConcurrentHashMap<>();
         final List<String> sentTexts = new CopyOnWriteArrayList<>();
         final List<String> sentOrigins = new CopyOnWriteArrayList<>();
+        final List<String> createdConnections = new CopyOnWriteArrayList<>();
         final List<String> cancelled = new CopyOnWriteArrayList<>();
         final List<String> markedTiers = new CopyOnWriteArrayList<>();
         final AtomicBoolean holdTurns = new AtomicBoolean(false);
@@ -49,6 +50,7 @@ class ExternalTaskSchedulerTest {
         @Override
         public JsonObject createSession(String title, String connectionId, String modelOverride,
                                         String permissionMode, String workspacePath, String reasoningLevel) {
+            createdConnections.add(connectionId == null ? "<null>" : connectionId);
             String id = "sess-" + (busy.size() + 1) + "-" + System.nanoTime();
             JsonObject o = new JsonObject();
             o.addProperty("id", id);
@@ -433,6 +435,18 @@ class ExternalTaskSchedulerTest {
             assertEquals(List.of("execute"), client.markedTiers);
             assertEquals(List.of("external_headless"), client.sentOrigins);
             assertTrue(res.get("sessionId").isJsonPrimitive());
+        }
+    }
+
+    @Test
+    void externalTaskUsesPanelDefaultConnectionSupplier() {
+        ExternalTokenStore ts = store();
+        String raw = rawTokenFor(ts, "conn", "execute", tempDir, 20, 5);
+        FakeClient client = new FakeClient();
+        try (ExternalTaskScheduler s = new ExternalTaskScheduler(ts, client, () -> "account:default-test")) {
+            JsonObject res = s.submit(body("conn-1", raw, null));
+            assertEquals("completed", res.get("status").getAsString());
+            assertEquals(List.of("account:default-test"), client.createdConnections);
         }
     }
 

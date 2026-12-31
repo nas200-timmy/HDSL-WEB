@@ -180,7 +180,7 @@ Rescue 会话，标题为 `外部调用·label·requestId`（requestId 过长时
 |---|---|---|---|
 | A | Token 存储与签发 | `src/main/java/.../web/rescue/ext/ExternalTokenStore.java` | 纯 Java，不依赖 Jetty；JSON 文件（0600），签发/校验（哈希）/吊销/脱敏列出/限速窗口/并发计数钩子。含单测。 |
 | B | ExternalSessionPolicy + 外部会话标记 | `rescue/src/main/java/org/hdsl/rescue/core/ExternalSessionPolicy.java`（或面板侧 ext 包）+ `RescueService` 会话标记/工具过滤钩子 | 档位语义 + 预算计数 + guardActions 收集；`diagnose` 只读白名单；`execute` 走正常 ASK 审批、固定禁 Agent/SSH；单测。 |
-| C | 任务调度器 | `src/main/java/.../web/rescue/ext/ExternalTaskScheduler.java` | 幂等 requestId、并发/频率、写目录互斥锁、会话创建/锁定、来源前缀拼接、调用 sendMessage、回收 answer+outcome+trace/thinking。单测（mock RescueService/AgentLoop 边界）。 |
+| C | 任务调度器 | `src/main/java/.../web/rescue/ext/ExternalTaskScheduler.java` | 幂等 requestId、并发/频率、写目录互斥锁、会话创建/锁定、来源前缀拼接、调用 sendMessage、回收 answer+outcome+trace/thinking。外部任务不传模型，按面板当前默认 Rescue 连接解析（`HdslServer` 接 supplier，空串会导致 createSession 失败）。单测（mock RescueService/AgentLoop 边界）。 |
 | D | HTTP Servlet + 回环过滤 + 接线 | `src/main/java/.../web/rescue/ext/RescueExtApiServlet.java` + `HdslServer` 挂载 + 回环判定复用 `ClientAddresses` | `/api/rescue-ext/submit`、`/tasks/{id}`、`/tasks/{id}/cancel`；admin 端点（浏览器+开发者密码）。回环/转发头过滤单测。 |
 | E | 前端「外部接入」控制台 | `web/src/rescue/RescueExternalPanel.tsx`（+ rescue.css/workbench.css 小改）| token 管理（签发一次明文、列表、吊销）、任务实时监视（轮询 tasks）、熔断按钮、接入示例（curl/Python，含回环自签证书说明）。前端 typecheck 通过。 |
 | F | 文档 | `docs/rescue-ext.md` + `docs/rescue.md` 引用 + `CHANGELOG.md` 条目 | 部署/鉴权/回环限制/接入示例/限制说明。 |

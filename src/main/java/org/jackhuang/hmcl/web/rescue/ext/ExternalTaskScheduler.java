@@ -236,6 +236,14 @@ public class ExternalTaskScheduler implements AutoCloseable {
         this(tokenStore, new RescueServiceTurnClient(rescueService, connectionId, null), connectionId);
     }
 
+    /// 外部任务未携带模型选择，按面板当前默认 Rescue 连接解析（每次执行时取，
+    /// 支持操作员在面板里换默认模型后无需重启）。空/null 连接会让 createSession
+    /// 直接失败，因此生产接线不应传空字符串。
+    public ExternalTaskScheduler(org.jackhuang.hmcl.web.rescue.RescueService rescueService,
+                                 ExternalTokenStore tokenStore, Supplier<String> connectionIdSupplier) {
+        this(tokenStore, new RescueServiceTurnClient(rescueService), connectionIdSupplier);
+    }
+
     /**
      * 提交外部任务。任何业务拒绝（400/401/403/409/429）都以带 {@code error} 与
      * {@code httpStatus} 的 JsonObject 返回，不向 HTTP 层抛未处理异常。

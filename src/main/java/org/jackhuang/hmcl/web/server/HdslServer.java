@@ -558,7 +558,8 @@ public final class HdslServer {
                 new org.jackhuang.hmcl.web.rescue.ext.RescueExtApiServlet(
                         externalTokenStore,
                         new org.jackhuang.hmcl.web.rescue.ext.ExternalTaskScheduler(
-                                rescueService, externalTokenStore, ""),
+                                rescueService, externalTokenStore,
+                                org.jackhuang.hmcl.web.rescue.RescueConnections::defaultConnectionId),
                         developerElevation, authService, config, tlsActive)),
                 "/api/rescue-ext/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
