@@ -19,7 +19,7 @@ export type TEntry =
     };
 
 export type TItem =
-  | { key: string; role: "user"; text: string; images?: string[]; attachments?: unknown[]; turnOrdinal?: number }
+  | { key: string; role: "user"; text: string; images?: string[]; attachments?: unknown[]; origin?: string; turnOrdinal?: number }
   | { key: string; role: "assistant"; entries: TEntry[]; live?: boolean; model?: string; userTurnOrdinal?: number }
   | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
@@ -206,6 +206,7 @@ export interface HistoryLikeMessage {
   runtimeContext?: boolean;
   injectedContext?: boolean;
   isError?: boolean;
+  origin?: string;
   toolCalls?: { id: string; name: string; arguments: string }[];
   toolCallId?: string;
   name?: string;
@@ -244,7 +245,7 @@ export function stateFromSnapshot(session: SnapshotLike, mk: MakeKey = defaultMa
         ...state,
         items: [...state.items, {
           key: mk(), role: "user", text: m.content ?? "",
-          images: m.images, attachments: m.attachments,
+          images: m.images, attachments: m.attachments, origin: m.origin,
           turnOrdinal: internal ? undefined : realUserOrdinal,
         }],
       };
@@ -386,12 +387,13 @@ export function reduceSseEvent(state: TimelineFoldState, event: Record<string, u
       const text = (event.text as string) ?? "";
       const images = event.images as string[] | undefined;
       const attachments = event.attachments as unknown[] | undefined;
+      const origin = event.origin as string | undefined;
       const last24 = state.items.slice(Math.max(0, state.items.length - 24));
       const exists = last24.some((it) => it.role === "user" && it.text === text
         && ((it.attachments?.length ?? 0) === (attachments?.length ?? 0)));
       if (exists) return state;
       const ord = realPromptCount(state.items) + 1;
-      return { ...state, items: [...state.items, { key: mk(), role: "user", text, images, attachments, turnOrdinal: ord }] };
+      return { ...state, items: [...state.items, { key: mk(), role: "user", text, images, attachments, origin, turnOrdinal: ord }] };
     }
     case "thinking_delta":
     case "assistant_delta": {

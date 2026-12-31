@@ -38,6 +38,7 @@ class ExternalTaskSchedulerTest {
         final Map<String, Boolean> busy = new ConcurrentHashMap<>();
         final Map<String, JsonObject> results = new ConcurrentHashMap<>();
         final List<String> sentTexts = new CopyOnWriteArrayList<>();
+        final List<String> sentOrigins = new CopyOnWriteArrayList<>();
         final List<String> cancelled = new CopyOnWriteArrayList<>();
         final List<String> markedTiers = new CopyOnWriteArrayList<>();
         final AtomicBoolean holdTurns = new AtomicBoolean(false);
@@ -56,6 +57,12 @@ class ExternalTaskSchedulerTest {
 
         @Override
         public boolean sendMessage(String sessionId, String text) {
+            return sendMessage(sessionId, text, null);
+        }
+
+        @Override
+        public boolean sendMessage(String sessionId, String text, String origin) {
+            sentOrigins.add(origin == null ? "" : origin);
             sentTexts.add(text);
             busy.put(sessionId, true);
             JsonObject r = new JsonObject();
@@ -424,6 +431,7 @@ class ExternalTaskSchedulerTest {
             assertFalse(res.has("proposal"));
             assertEquals(1, client.sentTexts.size());
             assertEquals(List.of("execute"), client.markedTiers);
+            assertEquals(List.of("external_headless"), client.sentOrigins);
             assertTrue(res.get("sessionId").isJsonPrimitive());
         }
     }

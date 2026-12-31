@@ -40,6 +40,8 @@ export interface RescueHistoryMessage {
   attachments?: import("../types").ChatAttachment[];
   runtimeContext?: boolean;
   injectedContext?: boolean;
+  /** 服务端写入的用户消息来源；外部无头调用为 external_headless。 */
+  origin?: string;
   toolCalls?: { id: string; name: string; arguments: string }[];
   toolCallId?: string;
   name?: string;
@@ -258,6 +260,8 @@ export interface RescueEvent {
   type: string;
   running?: boolean;
   text?: string;
+  /** 外部无头调用注入的用户消息事件带服务端来源标记。 */
+  origin?: string;
   name?: string;
   id?: string;
   arguments?: string;

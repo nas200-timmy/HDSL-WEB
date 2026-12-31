@@ -110,7 +110,7 @@ type AssistantItem = {
   userTurnOrdinal?: number;
 };
 type ChatItem =
-  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[]; turnOrdinal?: number }
+  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[]; origin?: string; turnOrdinal?: number }
   | AssistantItem
   | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
@@ -398,6 +398,16 @@ function pinScrollToBottom(el: HTMLDivElement): void {
   el.style.scrollBehavior = "auto";
   el.scrollTop = el.scrollHeight;
   el.style.scrollBehavior = prev;
+}
+
+/// External Rescue messages carry a server-injected source envelope as the
+/// prefix of the user message. Only the server-authored `origin` marker makes
+/// it render as a separate envelope block; a human typing the same text in a
+/// session is just a normal user bubble and cannot spoof the server banner.
+function splitServerEnvelope(text: string): { envelope: string; prompt: string } {
+  const sep = text.indexOf("\n---\n");
+  if (sep < 0) return { envelope: text, prompt: "" };
+  return { envelope: text.slice(0, sep), prompt: text.slice(sep + 5) };
 }
 
 export function RescueWorkbench() {
@@ -2090,15 +2100,24 @@ export function RescueWorkbench() {
   const renderChatItem = (item: ChatItem): ReactNode => {
 
                 if (item.role === "user") {
+                  const isExternal = item.origin === "external_headless";
+                  const serverEnvelope = isExternal ? splitServerEnvelope(item.text) : null;
+                  const promptText = serverEnvelope ? serverEnvelope.prompt : item.text;
                   return (
                     <div key={item.key} className="chat-msg user">
                       {/* 与写作台一致：头部行（名字 + 头像）在气泡上方整行右对齐，
                           气泡与操作行在 body 里靠右，用户消息因此自动贴右，助手消息贴左。 */}
                       <div className="chat-msg-user-head">
-                        <span className="chat-msg-name">你</span>
-                        <span className="studio-avatar">你</span>
+                        <span className="chat-msg-name">{isExternal ? "外部无头调用" : "你"}</span>
+                        <span className="studio-avatar">{isExternal ? "外" : "你"}</span>
                       </div>
                       <div className="chat-msg-body">
+                        {serverEnvelope && (
+                          <div className="rw-server-envelope" role="note" aria-label="服务端注入的不可信来源信封">
+                            <div className="rw-server-envelope-title">服务端注入 · 外部无头调用 · 不可信来源信封</div>
+                            <pre className="rw-server-envelope-body">{serverEnvelope.envelope}</pre>
+                          </div>
+                        )}
                         <div className="chat-bubble">
                           {item.attachments && item.attachments.length > 0 ? (
                             <div className="rescue-user-attachments">
@@ -2141,7 +2160,7 @@ export function RescueWorkbench() {
                               </div>
                             )
                           )}
-                          {item.text && <UserPromptText text={item.text} />}
+                          {promptText && <UserPromptText text={promptText} />}
                         </div>
                         <div className="chat-msg-actions studio-user-actions">
                           <button

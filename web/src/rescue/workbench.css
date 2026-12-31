@@ -3788,3 +3788,29 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
     min-width: 40px !important;
   }
 }
+
+/* 服务端注入的外部无头调用信封：与用户气泡分开，只能由 origin 元数据触发。 */
+.rw-root .rw-server-envelope {
+  width: min(100%, 920px);
+  margin: 0 0 8px auto;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 119, 6, 0.55);
+  border-left: 4px solid #d97706;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.10);
+}
+.rw-root .rw-server-envelope-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--monet-primary);
+  margin-bottom: 4px;
+}
+.rw-root .rw-server-envelope-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--monet-on-surface-variant);
+}

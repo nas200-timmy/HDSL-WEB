@@ -973,3 +973,36 @@
   background: color-mix(in srgb, var(--monet-primary, #3f51b5) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--monet-primary, #3f51b5) 28%, transparent);
 }
+
+/* 外部无头调用的服务端注入信封（旧对话面板）。 */
+.rescue-external-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 92%;
+}
+.rescue-server-envelope {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid rgba(217, 119, 6, 0.55);
+  border-left: 4px solid #d97706;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.10);
+  text-align: left;
+}
+.rescue-server-envelope-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--monet-primary);
+  margin-bottom: 4px;
+}
+.rescue-server-envelope-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--monet-on-surface-variant);
+}

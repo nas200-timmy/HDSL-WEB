@@ -29,7 +29,7 @@ const SubagentModelPolicyDialog = lazy(() => import("./SubagentModelPolicyDialog
 type ToolStatus = "running" | "done" | "error" | "rejected";
 
 type TimelineItem =
-  | { key: string; kind: "user"; text: string }
+  | { key: string; kind: "user"; text: string; origin?: string }
   | { key: string; kind: "thinking"; text: string }
   | { key: string; kind: "assistant"; text: string }
   | { key: string; kind: "tool"; id: string; name: string; status: ToolStatus; detail?: string }
@@ -37,6 +37,14 @@ type TimelineItem =
 
 let keySeq = 0;
 const nextKey = () => `k${++keySeq}`;
+
+/// 与服务端 ExternalTaskScheduler 的信封格式配套：只对带 origin 的消息拆出信封，
+/// 普通用户消息即使手写同样文本也不会被当成服务端注入。
+function splitExternalEnvelope(text: string): { envelope: string; prompt: string } {
+  const sep = text.indexOf("\n---\n");
+  if (sep < 0) return { envelope: text, prompt: "" };
+  return { envelope: text.slice(0, sep), prompt: text.slice(sep + 5) };
+}
 
 export function RescueChatPanel({
   status,
@@ -115,9 +123,20 @@ export function RescueChatPanel({
           setCurrent((c) => (c ? mergeContextFields(c, snap) : c));
           break;
         }
-        case "user":
-          // 本地发送时已经加入时间线，忽略服务端回声。
+        case "user": {
+          // 本地发送已经乐观加入时间线；外部无头调用没有乐观项，按 origin 补入。
+          const origin = (event as { origin?: string }).origin;
+          if (origin === "external_headless") {
+            const text = event.text ?? "";
+            setTimeline((prev) => (
+              prev.some((it) => it.kind === "user" && it.text === text)
+                ? prev
+                : [...prev, { key: nextKey(), kind: "user", text, origin }]
+            ));
+            scrollBottom();
+          }
           break;
+        }
         case "assistant_delta":
           setTimeline((prev) => appendAssistantDelta(prev, event.text ?? ""));
           scrollBottom();
@@ -841,6 +860,20 @@ function ApprovalCard({
 function TimelineRow({ item }: { item: TimelineItem }) {
   switch (item.kind) {
     case "user":
+      if (item.origin === "external_headless") {
+        const { envelope, prompt } = splitExternalEnvelope(item.text);
+        return (
+          <div className="rescue-row rescue-row-user">
+            <div className="rescue-external-message">
+              <div className="rescue-server-envelope" role="note" aria-label="服务端注入的不可信来源信封">
+                <div className="rescue-server-envelope-title">服务端注入 · 外部无头调用 · 不可信来源信封</div>
+                <pre className="rescue-server-envelope-body">{envelope}</pre>
+              </div>
+              {prompt && <div className="rescue-bubble-user">{prompt}</div>}
+            </div>
+          </div>
+        );
+      }
       return (
         <div className="rescue-row rescue-row-user">
           <div className="rescue-bubble-user">{item.text}</div>
@@ -922,7 +955,7 @@ function historyToTimeline(session: RescueSession): TimelineItem[] {
       continue;
     }
     if (m.role === "user" && m.content) {
-      items.push({ key: nextKey(), kind: "user", text: m.content });
+      items.push({ key: nextKey(), kind: "user", text: m.content, origin: m.origin });
     } else if (m.role === "assistant") {
       if (m.thinking) items.push({ key: nextKey(), kind: "thinking", text: m.thinking });
       if (m.content) items.push({ key: nextKey(), kind: "assistant", text: m.content });

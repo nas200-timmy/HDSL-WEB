@@ -61,6 +61,11 @@ public class ExternalTaskScheduler implements AutoCloseable {
         /** @return true 表示回合已启动；false 表示会话已在运行未能启动。 */
         boolean sendMessage(String sessionId, String text);
 
+        /** Variant carrying the server-side origin marker (`external_headless`). */
+        default boolean sendMessage(String sessionId, String text, @Nullable String origin) {
+            return sendMessage(sessionId, text);
+        }
+
         void cancel(String sessionId);
 
         /** 将外部会话标记为指定执行档位（绑定策略 hook 与 ASK 模式）。 */
@@ -100,6 +105,11 @@ public class ExternalTaskScheduler implements AutoCloseable {
         @Override
         public boolean sendMessage(String sessionId, String text) {
             return service.sendMessage(sessionId, text, null, null, null);
+        }
+
+        @Override
+        public boolean sendMessage(String sessionId, String text, @Nullable String origin) {
+            return service.sendMessage(sessionId, text, null, null, null, origin);
         }
 
         @Override
@@ -504,11 +514,11 @@ public class ExternalTaskScheduler implements AutoCloseable {
             client.markExternal(sid, executionTier);
             String text = buildExternalPrompt(task.token.label, task.taskId, task.prompt);
             long since = System.currentTimeMillis();
-            boolean started = client.sendMessage(sid, text);
+            boolean started = client.sendMessage(sid, text, "external_headless");
             if (!started) {
                 // 会话正被占用（例如残留状态）：短暂等待后重试一次，仍失败则报错。
                 Thread.sleep(100);
-                started = client.sendMessage(sid, text);
+                started = client.sendMessage(sid, text, "external_headless");
             }
             if (!started) {
                 task.status = "failed";

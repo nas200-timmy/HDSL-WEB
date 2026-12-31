@@ -340,7 +340,8 @@ public final class RescueService {
     /// One live session: its history, model connection, loop, approval broker,
     /// event subscribers, and the flag that serializes turns.
     private record QueuedPrompt(String text, @Nullable List<String> images,
-                                @Nullable List<Message.Attachment> attachments) { }
+                                @Nullable List<Message.Attachment> attachments,
+                                @Nullable String origin) { }
 
     /// Item sitting in the visible staging queue ("steer" = inject into running turn, "queue" = next turn).
     private static final class StagedItem {
@@ -1004,7 +1005,7 @@ public final class RescueService {
         if (!changed) {
             return m;
         }
-        return Message.user(m.content() == null ? "" : m.content(), images, list);
+        return Message.user(m.content() == null ? "" : m.content(), images, list, m.origin());
     }
 
     /// Resumes an existing session from disk.
@@ -1504,6 +1505,15 @@ public final class RescueService {
     /// message for the model — the same split panel chat uses.
     public boolean sendMessage(String id, String text, @Nullable List<String> images,
                                @Nullable List<String> attachmentIds, @Nullable String delivery) {
+        return sendMessage(id, text, images, attachmentIds, delivery, null);
+    }
+
+    /// Server-attributed variant: only the external task scheduler sets
+    /// [origin] (`external_headless`); browser and other internal sends leave it
+    /// null. The UI uses it to render the injected envelope as server-authored.
+    public boolean sendMessage(String id, String text, @Nullable List<String> images,
+                               @Nullable List<String> attachmentIds, @Nullable String delivery,
+                               @Nullable String origin) {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止，无法发送新指令");
         }
@@ -1568,7 +1578,7 @@ public final class RescueService {
                     synchronized (session.staged) {
                         session.staged.add(new StagedItem(sidItem, "steer", messageText, System.currentTimeMillis()));
                     }
-                    session.injections.add(Message.user(messageText, finalImages, finalAttachments));
+                    session.injections.add(Message.user(messageText, finalImages, finalAttachments, origin));
                     broadcastStaged(session);
                     return true;
                 }
@@ -1579,23 +1589,24 @@ public final class RescueService {
                 synchronized (session.staged) {
                     session.staged.add(new StagedItem(qidItem, "queue", messageText, System.currentTimeMillis()));
                 }
-                session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments));
+                session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments, origin));
                 broadcastStaged(session);
                 return true;
             }
         }
-        return submitTurn(session, messageText, finalImages, finalAttachments);
+        return submitTurn(session, messageText, finalImages, finalAttachments, origin);
     }
 
     private boolean submitTurn(RescueSession session, String text, @Nullable List<String> images,
-                               @Nullable List<Message.Attachment> messageAttachments) {
+                               @Nullable List<Message.Attachment> messageAttachments,
+                               @Nullable String origin) {
         synchronized (session) {
             if (!session.running.compareAndSet(false, true)) return false;
             session.cancelled.set(false);
             RescueSession.TurnControl control = new RescueSession.TurnControl();
             session.activeTurn.set(control);
             try {
-                executor.submit(() -> runTurn(session, control, text, images, messageAttachments));
+                executor.submit(() -> runTurn(session, control, text, images, messageAttachments, origin));
                 return true;
             } catch (RuntimeException e) {
                 session.running.set(false);
@@ -1608,7 +1619,8 @@ public final class RescueService {
 
     private void runTurn(RescueSession session, RescueSession.TurnControl control, String text,
                          @Nullable List<String> images,
-                         @Nullable List<Message.Attachment> messageAttachments) {
+                         @Nullable List<Message.Attachment> messageAttachments,
+                         @Nullable String origin) {
         Thread current = Thread.currentThread();
         control.attachThread(current);
         if (control.cancelled.get() || session.cancelled.get()) {
@@ -1649,12 +1661,13 @@ public final class RescueService {
             // extracted text) from the attachment store before the loop sends
             // the history to the model — the JSONL only carries metadata.
             hydrateSessionAttachments(session);
-            Message user = Message.user(text, images, messageAttachments);
+            Message user = Message.user(text, images, messageAttachments, origin);
             synchronized (session.history) {
                 session.history.add(user);
             }
             persist(session, user);
             JsonObject userEvent = event("user", "text", text);
+            if (origin != null && !origin.isBlank()) userEvent.addProperty("origin", origin);
             if (images != null && !images.isEmpty()) {
                 JsonArray arr = new JsonArray();
                 for (String img : images) arr.add(img);
@@ -1789,11 +1802,12 @@ public final class RescueService {
             QueuedPrompt next = session.queued.poll();
             if (next != null) {
                 markStagedConsumedByText(session, "queue", next.text());
-                submitTurn(session, next.text(), next.images(), next.attachments());
+                submitTurn(session, next.text(), next.images(), next.attachments(), next.origin());
             } else {
                 Message injected = session.injections.poll();
                 if (injected != null) {
-                    submitTurn(session, injected.content(), injected.images(), injected.attachments());
+                    submitTurn(session, injected.content(), injected.images(), injected.attachments(),
+                            injected.origin());
                 }
             }
         }
@@ -4618,7 +4632,7 @@ public final class RescueService {
             session.injections.add(Message.user(text));
             return;
         }
-        submitTurn(session, text, null, null);
+        submitTurn(session, text, null, null, null);
     }
 
     private static String boundNotificationOutput(String output, String taskId) {
@@ -5587,6 +5601,9 @@ public final class RescueService {
         }
         if (m.model() != null && !m.model().isBlank()) {
             o.addProperty("model", m.model());
+        }
+        if (m.origin() != null && !m.origin().isBlank()) {
+            o.addProperty("origin", m.origin());
         }
         if (!m.calls().isEmpty()) {
             JsonArray calls = new JsonArray();

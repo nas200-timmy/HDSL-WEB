@@ -22,6 +22,7 @@ HTTP 通道，只接受**本机回环直连**（`127.0.0.1` / `::1`），供面�
 | 开发者守卫 | 外部 token 是**机器凭证**：`AuthFilter` 在开发者守卫之前验证合法 `rescue-ext-` Bearer，`submit` / `GET tasks/{id}` / 外部 `cancel` 走与面板 agent 票相同的“守卫只拦人”规则，`developer_guard.scope=all` 下不要求开发者密码。无效/吊销/带转发头/非回环的请求不会获得标记；`/admin/*` 与监视 `GET /tasks` 仍要求会话 + 开发者提权。 |
 | 权限档位 | 推荐 `diagnose`（环境检查：仅白名单只读面板/JVM/网络诊断工具，无 Bash/文件读写）、`execute`（**会话审批**：提交后直接创建可见 Rescue 会话，读操作自动执行；写操作/危险工具在会话里逐次由操作员批准，并受正常 scope 门约束）。旧 `propose` 是 `execute` 的兼容别名，不再有整句提案审批；旧 `readonly` 仍按只读兼容。外部请求的 tier 只能在 token 允许范围内同级或降级。 |
 | 审批与可见性 | 外部提交不经过隐藏的「提案」页面，直接生成一个正常 Rescue 会话（标题 `外部调用·label·requestId`，出现在 Rescue 会话列表），作为用户消息写入；工具审批使用该会话里现有的审批卡，操作员在会话里批准/拒绝。外部结果同时经 API 返回 `answer`/`outcome` 与 `sessionId`。 |
+| 服务端来源信封 | 外部消息带结构化 `origin=external_headless`，会话 UI 把它渲染成独立的琥珀色「服务端注入 · 外部无头调用 · 不可信来源信封」块（正文仍含信封，供模型读取），并把消息头标为「外部无头调用」。普通用户消息的作者是 `你`，既没有该块也不带 origin；在无头会话里手动输入同样文本不会被当成服务端注入。 |
 | 固定策略 | 外部会话**不可**切 yolo/auto_edit、不可改模式、不可自提权；`Agent`（子代理，可能绕过外部会话策略）、`SshSession`（出站 SSH/SFTP）固定禁用；`elevate`/`agent-auth`/`panel-token`/`mode`/`plan-mode`/`subagent-model`（HTTP 层）一律拒绝。其余工具按正常 PermissionGate 的 ASK 审批与现有 scope 门执行，硬阻断（凭据、面板 jar、私钥等）始终保留。 |
 | 预算与配额 | 每个 token 独立 `rateLimitPerMin`（每分钟频率）、`maxConcurrent`（并发）、`maxToolCalls`、`maxWallSeconds`；超限优雅收尾并标记 `budget_exhausted`。同一允许写目录同时只有一个写任务（其余 `queued`）。 |
 | 幂等 | `requestId` 必填；同 `requestId` 重放**绝不重复执行**，直接返回原任务当前状态。 |

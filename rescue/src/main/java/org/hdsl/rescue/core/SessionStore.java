@@ -522,6 +522,9 @@ public final class SessionStore {
         if (m.model() != null && !m.model().isBlank()) {
             o.addProperty("model", m.model());
         }
+        if (m.origin() != null && !m.origin().isBlank()) {
+            o.addProperty("origin", m.origin());
+        }
         if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
             JsonArray calls = new JsonArray();
             for (ToolCall c : m.toolCalls()) {
@@ -612,7 +615,9 @@ public final class SessionStore {
                                         ? a.get("size").getAsLong() : 0L));
                     }
                 }
-                return Message.user(content, images, attachments);
+                String origin = o.has("origin") && o.get("origin").isJsonPrimitive()
+                        ? o.get("origin").getAsString() : null;
+                return Message.user(content, images, attachments, origin);
             }
             case "assistant": {
                 List<ToolCall> calls = new ArrayList<>();

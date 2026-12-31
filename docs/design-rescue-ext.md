@@ -142,6 +142,14 @@ Rescue 会话，标题为 `外部调用·label·requestId`（requestId 过长时
 在网页批准或拒绝，外部调用方不能代替审批。会话的 SQL/工具/scope 授权仍由操作员在会话里明确授予；未授权的面板
 工具会被正常 scope 门拒绝。旧的隐藏 `/api/rescue-ext/admin/proposals/*` 入口和前端提案卡已移除。
 
+### 4.7 服务端来源信封的可验证展示
+外部消息在写入 history 时携带 `origin="external_headless"`（`Message.origin`，由服务端任务调度器的
+`sendMessage(..., origin)` 专用重载设置，普通发送接口没有这个字段），并随 JSONL 持久化、随 SSE `user` 事件和
+快照 history 发到前端。会话 UI 仅在 `origin=external_headless` 时渲染独立的「服务端注入 · 外部无头调用 · 不可信来源信封」
+块和「外部无头调用」消息头；信封正文仍留在消息 content 里供模型读取。普通用户消息没有 origin，即使手动输入相同
+信封文本也只会显示为「你」的普通气泡，不能伪造服务端注入标记。历史文件里没有 origin 的旧消息不会回填——否则会把
+人工手写的信封误标成服务端注入。
+
 ## 5. ExternalSessionPolicy（外部会话固定硬策略，独立于 mode）
 对标记为 `external=true` 的会话，在 `PermissionGate.decide` 之外叠加：
 1. 模式锁定：会话 mode 强制 `ASK`（不可 yolo / 不可 auto_edit 危险命令放行），HTTP `/mode`/`plan-mode`/`subagent-model` 变更对外部会话 403。
@@ -195,6 +203,7 @@ Rescue 会话，标题为 `外部调用·label·requestId`（requestId 过长时
 8. 回归：`rescue` 模块全部测试通过（含本特性新增单测），不破坏既有 435 个测试；前端 `npm run typecheck` 通过。
 9. 真机验证：在 SSH Windows 机器上跑一次 `submit`（只读档）拿到结构化结果，确认回环限制与中文输出正常。
 10. 可见会话：`submit` 立即创建正常 Rescue 会话（标题含外部 label/requestId），会话列表可见；`execute` 外部会话的写操作/危险工具在会话里出现审批卡，由操作员批准/拒绝，外部调用方不能代批。
+11. 来源信封：外部消息 history/Snapshot/SSE 均带 `origin=external_headless`；会话 UI 显示独立服务端信封块；普通用户消息（含手写信封文本）没有 origin，不显示服务端信封。
 
 ## 9. 已知限制（诚实清单，写进文档）
 - **Windows 无 uid 隔离**：外部 execute 档的 Bash 与面板同用户身份运行，可读到该用户可读且不在硬阻断名单内的文件（含部分实例数据）。**默认建议只发 diagnose 档**；execute 档仅在隔离 workdir 内使用，并接受这一现实。
