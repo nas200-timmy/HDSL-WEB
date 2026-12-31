@@ -168,6 +168,7 @@ export function MainSideBar() {
       <button
         className={`side-item ripple-host${selected("/chat") ? " selected" : ""}`}
         onClick={go("/chat")}
+        onMouseEnter={() => void import("../pages/ChatPage")}
       >
         <span className="side-graphic">
           <ChatIcon size={20} />

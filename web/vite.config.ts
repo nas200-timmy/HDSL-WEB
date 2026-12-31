@@ -113,9 +113,9 @@ function piAgegr(): Plugin {
     transform(code, id) {
       const clean = normalizePath(id.split("?")[0]);
       if (!clean.startsWith(dir)) return null;
-      // Only rewrite icon asset prefixes; `/api/` URLs are routed by the
-      // runtime fetch/EventSource/open bridge in `src/pi/agegr/mount.tsx` so
-      // TypeScript union types like `"/api/a" | "/api/b"` stay untouched.
+      // Only rewrite icon asset prefixes; `/api/` and `/pi-agegr/` URLs are routed
+      // (including basePath 子路径前缀) by the runtime bridge in `src/pi/agegr/mount.tsx`
+      // so TypeScript union types like `"/api/a" | "/api/b"` stay untouched.
       const finalCode = code
         .replace(/(["'\`])\/icons\//g, "$1/pi-agegr/icons/")
         .replace(/(["'\`])\/provider-icons\.svg/g, "$1/pi-agegr/provider-icons.svg");

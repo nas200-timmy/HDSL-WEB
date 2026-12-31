@@ -60,4 +60,10 @@ tasks.test {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
     systemProperty("junit.jupiter.execution.timeout.default", "60s")
+    // Forward runtime thread-mode toggle into the test JVM so CI/devs can run
+    // `:rescue:test -Dhdsl.rescue.forcePlatformThreads=true` and actually exercise
+    // the Java 17 platform-thread fallback path.
+    if (System.getProperty("hdsl.rescue.forcePlatformThreads") != null) {
+        systemProperty("hdsl.rescue.forcePlatformThreads", System.getProperty("hdsl.rescue.forcePlatformThreads"))
+    }
 }

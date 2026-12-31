@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { isTuiBrand, setTuiBrands } from "./brandKind";
@@ -11,7 +11,6 @@ import { SnackbarHost } from "./components/Snackbar";
 import { ElevationHost } from "./components/ElevationDialog";
 import { NodeGateHost } from "./components/NodeGateDialog";
 import { AccountsPage } from "./pages/AccountsPage";
-import { ChatPage } from "./pages/ChatPage";
 import { ChatSettingsPage } from "./pages/chat/ChatSettingsPage";
 import { DownloadPage } from "./pages/DownloadPage";
 import { InstallInstanceWizard } from "./pages/InstallInstanceWizard";
@@ -26,20 +25,88 @@ import { McSeedPreviewPage } from "./pages/McSeedPreviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TranscodePage } from "./pages/TranscodePage";
-import { RescueWorkbench } from "./rescue/RescueWorkbench";
-import { StudioPage } from "./studio/StudioPage";
-import StudioCreatePage from "./studio/pages/CreatePage";
-import StudioAssetsPage from "./studio/pages/AssetsPage";
-import StudioQueuePage from "./studio/pages/QueuePage";
-import StudioStylesPage from "./studio/pages/StylesPage";
-import StudioSettingsPage from "./studio/pages/SettingsPage";
-import StudioLogsPage from "./studio/pages/LogsPage";
 import { bootstrap, useAppState } from "./store";
 import { refreshWallpapers, useWallpaperUrl } from "./wallpaper";
 import { api } from "./api";
 import { requestDeveloperPassword } from "./elevation";
 import { refreshServerVersion } from "./version";
 import { refreshTranscodeFeature } from "./transcodeFeature";
+
+/// 无感懒加载：一旦模块被后台预取完成，PreloadedLazy 直接同步渲染真实组件，
+/// 不进入 React.lazy 的挂起分支，因此切页不会出现 loading / 转圈。
+function preloadedRoute<K extends string>(load: () => Promise<Record<string, any>>, exportName: K) {
+  let resolved: ComponentType<any> | null = null;
+  const promise = load().then((mod) => {
+    resolved = mod[exportName] as ComponentType<any>;
+    return { default: resolved };
+  });
+  const LazyComp = lazy(() => promise);
+  function PreloadedRouteComp(props: Record<string, unknown>) {
+    if (resolved) {
+      const C = resolved;
+      return <C {...props} />;
+    }
+    return (
+      <Suspense fallback={null}>
+        <LazyComp {...props} />
+      </Suspense>
+    );
+  }
+  return { Component: PreloadedRouteComp, preload: () => { void promise.catch(() => {}); } };
+}
+
+const chatRoute = preloadedRoute(() => import("./pages/ChatPage"), "ChatPage");
+const rescueRoute = preloadedRoute(() => import("./rescue/RescueWorkbench"), "RescueWorkbench");
+const studioRoute = preloadedRoute(() => import("./studio/StudioPage"), "StudioPage");
+const studioCreateRoute = preloadedRoute(() => import("./studio/pages/CreatePage"), "default");
+const studioAssetsRoute = preloadedRoute(() => import("./studio/pages/AssetsPage"), "default");
+const studioQueueRoute = preloadedRoute(() => import("./studio/pages/QueuePage"), "default");
+const studioStylesRoute = preloadedRoute(() => import("./studio/pages/StylesPage"), "default");
+const studioSettingsRoute = preloadedRoute(() => import("./studio/pages/SettingsPage"), "default");
+const studioLogsRoute = preloadedRoute(() => import("./studio/pages/LogsPage"), "default");
+
+const ChatPageRoute = chatRoute.Component;
+const RescueWorkbenchRoute = rescueRoute.Component;
+const StudioPageRoute = studioRoute.Component;
+const StudioCreateRoute = studioCreateRoute.Component;
+const StudioAssetsRoute = studioAssetsRoute.Component;
+const StudioQueueRoute = studioQueueRoute.Component;
+const StudioStylesRoute = studioStylesRoute.Component;
+const StudioSettingsRoute = studioSettingsRoute.Component;
+const StudioLogsRoute = studioLogsRoute.Component;
+
+const ALL_ROUTE_PRELOADS: Array<() => void> = [
+  chatRoute.preload, rescueRoute.preload,
+  studioRoute.preload, studioCreateRoute.preload, studioAssetsRoute.preload,
+  studioQueueRoute.preload, studioStylesRoute.preload, studioSettingsRoute.preload,
+  studioLogsRoute.preload,
+];
+
+/// 登录后趁浏览器空闲逐个后台预取懒加载路由 chunk（内网/本机环境下基本在几百毫秒内拉完），
+/// 用户稍后切页时模块已在内存，直接同步渲染零感知。只在有页面/网络空闲时发起，失败不影响后续。
+function usePrefetchLazyRoutes(username: string | undefined | null) {
+  useEffect(() => {
+    if (!username) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    const runNext = (idx: number) => {
+      if (cancelled || idx >= ALL_ROUTE_PRELOADS.length) return;
+      const trigger = () => {
+        if (cancelled) return;
+        ALL_ROUTE_PRELOADS[idx]();
+        timer = window.setTimeout(() => runNext(idx + 1), 120);
+      };
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (ric) ric(trigger, { timeout: 1500 });
+      else timer = window.setTimeout(trigger, 400);
+    };
+    timer = window.setTimeout(() => runNext(0), 800);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [username]);
+}
 
 function SplashScreen() {
   return (
@@ -75,7 +142,7 @@ function RequireAuth() {
       <Navigate
         to={s.setupRequired ? "/setup" : "/login"}
         replace
-        state={{ from: location.pathname }}
+        state={{ from: location.pathname + location.search }}
       />
     );
   }
@@ -281,6 +348,7 @@ function EmergencyStopBanner() {
 
 export default function App() {
   const s = useAppState();
+  usePrefetchLazyRoutes(s.username);
 
   useEffect(() => {
     void bootstrap();
@@ -331,16 +399,16 @@ export default function App() {
         />
         <Route element={<RequireAuth />}>
           {/* Studio 是独立页签：不套面板的 Shell/Decorator，也就没有返回面板的顶栏。 */}
-          <Route path="/studio/:instanceId" element={<StudioPage />}>
-            <Route index element={<StudioCreatePage />} />
-            <Route path="assets" element={<StudioAssetsPage />} />
-            <Route path="queue" element={<StudioQueuePage />} />
-            <Route path="styles" element={<StudioStylesPage />} />
-            <Route path="settings" element={<StudioSettingsPage />} />
-            <Route path="logs" element={<StudioLogsPage />} />
+          <Route path="/studio/:instanceId" element={<StudioPageRoute />}>
+            <Route index element={<StudioCreateRoute />} />
+            <Route path="assets" element={<StudioAssetsRoute />} />
+            <Route path="queue" element={<StudioQueueRoute />} />
+            <Route path="styles" element={<StudioStylesRoute />} />
+            <Route path="settings" element={<StudioSettingsRoute />} />
+            <Route path="logs" element={<StudioLogsRoute />} />
           </Route>
           {/* 应急 Agent 独立整页工作台：不套面板 Decorator/壁纸，自己一套极简布局。 */}
-          <Route path="/rescue" element={<RescueWorkbench />} />
+          <Route path="/rescue" element={<RescueWorkbenchRoute />} />
           <Route path="/rescue/chat" element={<Navigate to="/rescue" replace />} />
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />
@@ -359,7 +427,7 @@ export default function App() {
             <Route path="/accounts" element={<AccountsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/transcode" element={<TranscodePage />} />
-            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/chat" element={<ChatPageRoute />} />
             <Route path="/chat/settings" element={<ChatSettingsPage />} />
             {/* 旧版路径兼容 */}
             <Route path="/packs" element={<Navigate to="/download?tab=modpack" replace />} />

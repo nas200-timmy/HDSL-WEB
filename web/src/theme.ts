@@ -126,16 +126,27 @@ function generatePalette(seedHex: string, isDark: boolean): Palette {
   const scheme: DynamicScheme = new SchemeFidelity(seed, isDark, 0, "2025");
   // 库私有结构：升级后字段可能改名/消失。结构没了就返回空 palette——
   // 调用方整体回落 monet.css 内嵌默认值，而不是连主题初始化一起炸掉。
-  const colors = (scheme as unknown as {
-    colors?: Record<string, () => { getArgb(s: DynamicScheme): number }>;
-  }).colors;
+  // 兼容新版 @material/material-color-utilities：scheme[role] 直接是 ARGB number；
+  // 同时保留对旧版 scheme.colors[role] 动态颜色对象的兼容。
+  const dyn = scheme as unknown as Record<string, unknown> & {
+    colors?: { allColors?: Record<string, { getArgb(s: DynamicScheme): number }> } & Record<string, unknown>;
+  };
   const palette: Palette = {};
-  if (colors) {
-    for (const role of ROLES) {
-      const accessor = colors[role];
-      if (typeof accessor === "function") {
-        palette[role] = hexFromArgb(accessor().getArgb(scheme)).toUpperCase();
-      }
+  for (const role of ROLES) {
+    const direct = dyn[role];
+    if (typeof direct === "number") {
+      palette[role] = hexFromArgb(direct).toUpperCase();
+      continue;
+    }
+    const legacyAccessor = dyn.colors?.[role];
+    if (typeof legacyAccessor === "function") {
+      const dc = (legacyAccessor as () => { getArgb(s: DynamicScheme): number }).call(dyn.colors);
+      if (dc && typeof dc.getArgb === "function") palette[role] = hexFromArgb(dc.getArgb(scheme)).toUpperCase();
+      continue;
+    }
+    const allColor = dyn.colors?.allColors?.[role];
+    if (allColor && typeof allColor.getArgb === "function") {
+      palette[role] = hexFromArgb(allColor.getArgb(scheme)).toUpperCase();
     }
   }
   return palette;

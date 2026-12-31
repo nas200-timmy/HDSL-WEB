@@ -158,7 +158,8 @@ public final class PythonRuntimeManager {
                     ? (url.toLowerCase(Locale.ROOT).endsWith(".zip") ? "zip" : "tar.gz")
                     : archive.trim().toLowerCase(Locale.ROOT);
             if (!archive.equals("zip") && !archive.equals("tar.gz") && !archive.equals("tgz")
-                    && !archive.equals("tar")) {
+                    && !archive.equals("tar") && !archive.equals("tar.xz")
+                    && !archive.equals("txz")) {
                 throw new IllegalArgumentException("unsupported Python archive: " + archive);
             }
         }
@@ -450,14 +451,30 @@ public final class PythonRuntimeManager {
 
     /// Installs and activates the default 3.12 line when it is absent.
     public Installed ensureDefault() throws IOException {
-        return install(defaultVersion());
+        return ensureDefault(BootstrapRuntimeManager.Progress.NONE);
+    }
+
+    /// Installs and activates the default 3.12 line when it is absent, reporting
+    /// progress (notably during a source build, which takes minutes).
+    public Installed ensureDefault(BootstrapRuntimeManager.Progress progress) throws IOException {
+        return install(defaultVersion(), progress);
     }
 
     /// Installs and activates `version` from the pinned catalogue.
     ///
-    /// @throws IOException when this platform has no pinned archive or the
-    ///                     download fails
+    /// When python-build-standalone publishes no archive for this platform
+    /// (FreeBSD, OpenBSD, an unlisted Linux architecture or macOS), the default
+    /// line falls back to compiling the pinned official CPython source tarball
+    /// with the host's own C compiler (`clang` on the BSDs).
+    ///
+    /// @throws IOException when this platform has neither a pinned archive nor
+    ///                     source fallback, or when the download/build fails
     public Installed install(String version) throws IOException {
+        return install(version, BootstrapRuntimeManager.Progress.NONE);
+    }
+
+    /// Installs and activates `version` with a progress sink.
+    public Installed install(String version, BootstrapRuntimeManager.Progress progress) throws IOException {
         Installed existing = find(version);
         if (existing != null) {
             activate(version);
@@ -466,22 +483,40 @@ public final class PythonRuntimeManager {
                     existing.interpreter(), existing.record(), true);
         }
         Artifact artifact = defaultVersion().equals(version) ? defaultArtifact() : null;
-        if (artifact == null) {
-            String reason;
-            if (isMusl(Files::exists)) {
-                reason = " (this musl host only pins the " + BootstrapCatalog.current().python().version()
-                        + " musl archive; install the requested version with the system"
-                        + " package manager, e.g. Alpine: apk add python3)";
-            } else {
-                reason = " (this platform/architecture is not pinned; currently pinned: linux-x64, linux-arm64,"
-                        + " windows-x64, plus musl variants on Alpine — install Python with the system package manager"
-                        + " (macOS: brew install python; FreeBSD: pkg install python) and configure PATH)";
-            }
-            throw new IOException("python_runtime_unavailable: no pinned CPython " + version
-                    + " archive for " + platformTag() + reason);
+        if (artifact != null) {
+            return install(version, artifact, new HttpSource(), progress);
         }
-        return install(version, artifact, new HttpSource(), (message, fraction) -> {
-        });
+        BootstrapCatalog.PythonSource source = defaultVersion().equals(version) ? sourcePin() : null;
+        if (source != null && sourceBuildSupported(OperatingSystem.CURRENT_OS)) {
+            return installFromSource(version, source, new HttpSource(), progress);
+        }
+        String reason;
+        if (isMusl(Files::exists)) {
+            reason = " (this musl host only pins the " + BootstrapCatalog.current().python().version()
+                    + " musl archive; install the requested version with the system"
+                    + " package manager, e.g. Alpine: apk add python3)";
+        } else {
+            reason = " (this platform/architecture has no prebuilt archive and no source build fallback;"
+                    + " install Python with the system package manager"
+                    + " (macOS: brew install python; FreeBSD: pkg install python) and configure PATH)";
+        }
+        throw new IOException("python_runtime_unavailable: no pinned CPython " + version
+                + " archive for " + platformTag() + reason);
+    }
+
+    /// The pinned official source tarball, or `null` when the catalogue omits it.
+    public static @Nullable BootstrapCatalog.PythonSource sourcePin() {
+        return python().source();
+    }
+
+    /// Whether the catalogue carries a source pin for this platform's fallback
+    /// (POSIX only; Windows MSVC builds do not use `configure`/`make`).
+    public static boolean sourceFallbackAvailable() {
+        return sourceBuildSupported(OperatingSystem.CURRENT_OS) && sourcePin() != null;
+    }
+
+    static boolean sourceBuildSupported(OperatingSystem os) {
+        return os != OperatingSystem.WINDOWS && os != OperatingSystem.UNKNOWN;
     }
 
     /// Installs and activates one version.
@@ -682,6 +717,409 @@ public final class PythonRuntimeManager {
 
     // -------------------------------------------------------------- archives --
 
+    /// Compiles the pinned official CPython source archive with the host's C
+    /// compiler (FreeBSD's base clang, or `cc`/`gcc` on Linux) and publishes the
+    /// result into `<root>/<version>` using the same staging/record/atomic-move
+    /// discipline as the binary install.
+    ///
+    /// Configure choices:
+    /// - `--disable-shared`: statically links libpython into `python3.12` so the
+    ///   binary is self-contained and needs no `LD_LIBRARY_PATH` (the preferred
+    ///   usage is node-gyp/uv, which spawn the interpreter);
+    /// - `--with-ensurepip=no`: no pip is embedded; `uv` (or a venv the caller
+    ///   creates) installs packages, keeping `/usr/local` clean;
+    /// - `make altinstall`: never writes an unversioned `python3` itself — this
+    ///   method creates the `bin/python3 -> python3.12` relative symlink after
+    ///   staging is assembled, matching the binary layout;
+    /// - `DESTDIR=<workDir>/dest` with `--prefix=<final versionDir>`: files are
+    ///   staged outside `workDir` yet carry the final prefix, so moving `staging`
+    ///   to `versionDir` leaves `sys.prefix` correct without relocation.
+    ///
+    /// Package license is PSF-2.0; `make altinstall` installs `LICENSE.txt` into
+    /// `lib/python<major.minor>/LICENSE.txt`.
+    public Installed installFromSource(String version, BootstrapCatalog.PythonSource source,
+                                       BootstrapRuntimeManager.ArtifactSource fetcher,
+                                       BootstrapRuntimeManager.Progress progress) throws IOException {
+        if (!usableSegment(version)) {
+            throw new IOException("python_runtime_invalid: '" + version + "' is not a usable version name");
+        }
+        if (!sourceBuildSupported(OperatingSystem.CURRENT_OS)) {
+            throw new IOException("python_runtime_unavailable: source builds require a POSIX host");
+        }
+        synchronized (installLock()) {
+            Installed existing = find(version);
+            if (existing != null) {
+                activate(version);
+                return new Installed(existing.version(), existing.directory(),
+                        existing.interpreter(), existing.record(), true);
+            }
+            Path versionDir = safeChild(root, version);
+            Path compiler = findExecutable(List.of("cc", "clang", "gcc"));
+            Path make = findExecutable(List.of("make", "gmake"));
+            if (compiler == null || make == null) {
+                throw new IOException("python_runtime_compiler_missing: source fallback for CPython "
+                        + source.version() + " needs a C compiler and make on PATH"
+                        + (compiler == null ? " (missing cc/clang/gcc)" : "")
+                        + (make == null ? " (missing make/gmake)" : "")
+                        + ". FreeBSD base normally ships clang; if stripped, install llvm/clang"
+                        + " or gcc via pkg (e.g. pkg install llvm) and retry.");
+            }
+
+            BootstrapRuntimeManager.ensureToolchainsRoot();
+            Privileges.keepRootOwnedDirectory(root);
+            BootstrapRuntimeManager.deleteStaleStaging(root);
+            BootstrapRuntimeManager.deleteTree(versionDir);
+            Path staging = root.resolve("." + version + ".installing-" + UUID.randomUUID());
+            Path work = root.resolve("." + version + ".build-" + UUID.randomUUID());
+            boolean activated = false;
+            try {
+                Files.createDirectories(staging);
+                Files.createDirectories(work);
+                Privileges.keepRootOwnedDirectory(staging);
+                progress.stage("downloading CPython " + source.version() + " source", 0.05);
+                Path download = work.resolve("cpython-source.download");
+                String url = sourceMirrorUrl(source.url());
+                try {
+                    fetcher.fetch(url, download);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("python_runtime_interrupted", e);
+                }
+                progress.stage("verifying CPython source", 0.12);
+                verify(download, source.sha256(), source.size());
+
+                Path sourceTree = work.resolve("src");
+                Files.createDirectories(sourceTree);
+                extract(download, source.archive(), sourceTree);
+                Path project = sourceProjectDir(sourceTree);
+                if (project == null) {
+                    throw new IOException("python_runtime_invalid: the source archive holds no configure script");
+                }
+
+                Map<String, String> env = new java.util.LinkedHashMap<>();
+                env.put("CC", compiler.toString());
+                applyLibffiHints(env, System.getenv(), (name) -> Files.isRegularFile(Path.of(name)));
+                // Out-of-tree build dir keeps the unpacked source clean and makes
+                // cleanup trivial.
+                Path buildDir = work.resolve("build");
+                Files.createDirectories(buildDir);
+                int jobs = Math.max(1, Math.min(16, Runtime.getRuntime().availableProcessors()));
+
+                progress.stage("configuring CPython " + source.version() + " with " + compiler.getFileName(), 0.16);
+                runBuildStep(buildDir, env,
+                        List.of(project.resolve("configure").toString(),
+                                "--prefix=" + versionDir,
+                                "--disable-shared",
+                                "--with-ensurepip=no"),
+                        Duration.ofMinutes(10), "configure", progress, 0.16, 0.24);
+
+                progress.stage("compiling CPython " + source.version() + " (this takes a few minutes)", 0.24);
+                runBuildStep(buildDir, env, List.of(make.toString(), "-j" + jobs),
+                        Duration.ofMinutes(45), "make", progress, 0.24, 0.72);
+
+                Path destRoot = work.resolve("dest");
+                Files.createDirectories(destRoot);
+                progress.stage("installing CPython " + source.version() + " into staging", 0.72);
+                runBuildStep(buildDir, env,
+                        List.of(make.toString(), "altinstall", "DESTDIR=" + destRoot),
+                        Duration.ofMinutes(20), "make altinstall", progress, 0.72, 0.84);
+
+                Path installedPrefix = destRoot.resolve(versionDir.toString().replaceFirst("^/", "")).normalize();
+                if (!installedPrefix.startsWith(destRoot) || !Files.isDirectory(installedPrefix)) {
+                    throw new IOException("python_runtime_invalid: staged install prefix is missing: "
+                            + installedPrefix);
+                }
+                moveContents(installedPrefix, staging);
+                linkInterpreter(staging);
+
+                Path interpreter = interpreterIn(staging);
+                if (interpreter == null) {
+                    throw new IOException("python_runtime_invalid: the source build produced no bin/python3");
+                }
+                verifyRuns(interpreter);
+                verifyCoreModules(interpreter);
+
+                String platform = platformTag();
+                PythonRecord record = new PythonRecord();
+                record.version = version;
+                record.os = platform.substring(0, platform.indexOf('-'));
+                record.arch = platform.substring(platform.indexOf('-') + 1);
+                record.build = "source";
+                record.url = url;
+                record.sha256 = source.sha256();
+                record.size = source.size();
+                record.archive = source.archive();
+                record.interpreter = relative(staging, interpreter);
+                record.installedAt = Instant.now().toString();
+                writeJson(staging.resolve(RECORD), GSON.toJson(record));
+
+                progress.stage("activating CPython " + version, 0.9);
+                try {
+                    move(staging, versionDir);
+                } catch (IOException e) {
+                    Installed raced = e.getMessage() != null
+                            && e.getMessage().startsWith("target already exists")
+                            ? find(version) : null;
+                    if (raced != null) {
+                        activate(version);
+                        activated = true;
+                        BootstrapTrace.reused("python", version, raced.directory());
+                        return new Installed(raced.version(), raced.directory(),
+                                raced.interpreter(), raced.record(), true);
+                    }
+                    throw e;
+                }
+                Privileges.keepRootExecutable(versionDir);
+                activate(version);
+                activated = true;
+                progress.stage("CPython " + version + " compiled and installed", 1);
+                BootstrapTrace.installed("python", version, url,
+                        "sha256:" + source.sha256(), versionDir);
+                return new Installed(version, versionDir, versionDir.resolve(record.interpreter),
+                        record, true);
+            } finally {
+                BootstrapRuntimeManager.deleteTree(staging);
+                BootstrapRuntimeManager.deleteTree(work);
+                if (!activated) {
+                    BootstrapRuntimeManager.deleteTree(versionDir);
+                }
+            }
+        }
+    }
+
+    /// Optional https mirror prefix for the official CPython source tarball
+    /// (`HDSL_PYTHON_SOURCE_MIRROR`). Accepts either the python/ mirror root
+    /// (version directory is appended from the canonical URL) or a prefix that
+    /// already ends in the version directory. SHA-256 verification is unchanged.
+    static String sourceMirrorUrl(String canonicalUrl) {
+        return sourceMirrorUrl(canonicalUrl, System.getenv("HDSL_PYTHON_SOURCE_MIRROR"));
+    }
+
+    /// Pure overload used by tests so mirror resolution is testable without
+    /// mutating process environment variables.
+    static String sourceMirrorUrl(String canonicalUrl, @Nullable String base) {
+        if (base == null || base.isBlank()) {
+            return canonicalUrl;
+        }
+        String trimmed = base.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        try {
+            BootstrapCatalog.validateHttps(trimmed);
+        } catch (IllegalArgumentException e) {
+            LOG.warning("HDSL_PYTHON_SOURCE_MIRROR is not a usable https base ("
+                    + e.getMessage() + "); using python.org");
+            return canonicalUrl;
+        }
+        String asset = assetName(canonicalUrl);
+        String versionName = parentDirName(canonicalUrl);
+        if (!versionName.isEmpty() && trimmed.substring(trimmed.lastIndexOf('/') + 1).equals(versionName)) {
+            return trimmed + "/" + asset;
+        }
+        return versionName.isEmpty() ? trimmed + "/" + asset : trimmed + "/" + versionName + "/" + asset;
+    }
+
+    private static String parentDirName(String url) {
+        try {
+            String path = URI.create(url).getPath();
+            int slash = path.lastIndexOf('/');
+            String parent = slash <= 0 ? "" : path.substring(0, slash);
+            int prev = parent.lastIndexOf('/');
+            return prev >= 0 ? parent.substring(prev + 1) : parent;
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private static @Nullable Path sourceProjectDir(Path sourceTree) throws IOException {
+        try (Stream<Path> entries = Files.list(sourceTree)) {
+            for (Path child : entries.filter(Files::isDirectory).toList()) {
+                if (Files.isRegularFile(child.resolve("configure"))) {
+                    return child;
+                }
+            }
+        }
+        return null;
+    }
+
+    static void linkInterpreter(Path root) throws IOException {
+        Path bin = root.resolve("bin");
+        Path versioned;
+        try (Stream<Path> entries = Files.list(bin)) {
+            versioned = entries
+                    .filter(p -> p.getFileName().toString().matches("python3\\.\\d+"))
+                    .filter(Files::isRegularFile)
+                    .sorted()
+                    .reduce((a, b) -> b) // highest minor version
+                    .orElseThrow(() -> new IOException("python_runtime_invalid: no versioned python3 binary in " + bin));
+        }
+        Path link = bin.resolve("python3");
+        Files.deleteIfExists(link);
+        Files.createSymbolicLink(link, versioned.getFileName());
+        Path plain = bin.resolve("python");
+        if (!Files.exists(plain)) {
+            Files.createSymbolicLink(plain, Path.of("python3"));
+        }
+    }
+
+    private static void moveContents(Path from, Path to) throws IOException {
+        try (Stream<Path> children = Files.list(from)) {
+            for (Path child : children.toList()) {
+                move(child, to.resolve(child.getFileName()));
+            }
+        }
+    }
+
+    /// libffi discovery hints for CPython's configure script. On FreeBSD (and
+    /// many BSD ports layouts) ffi.h is installed under /usr/local/include and
+    /// libffi under /usr/local/lib (not searched by base clang by default, and
+    /// libffi.pc lives in libdata/pkgconfig rather than standard pkgconfig).
+    /// Explicit LIBFFI_CFLAGS / LIBFFI_LIBS bypass pkg-config entirely.
+    static void applyLibffiHints(Map<String, String> env, Map<String, String> existingEnv,
+                                 java.util.function.Predicate<String> exists) {
+        for (String prefix : List.of("/usr/local", "/opt/local", "/opt")) {
+            String inc = prefix + "/include";
+            String lib = prefix + "/lib";
+            if (exists.test(inc + "/ffi.h")) {
+                if (!env.containsKey("LIBFFI_CFLAGS")) {
+                    env.put("LIBFFI_CFLAGS", "-I" + inc);
+                }
+                if (!env.containsKey("LIBFFI_LIBS")) {
+                    env.put("LIBFFI_LIBS", "-L" + lib + " -lffi");
+                }
+                mergeFlag(env, existingEnv, "CPPFLAGS", "-I" + inc);
+                mergeFlag(env, existingEnv, "LDFLAGS", "-L" + lib);
+                return;
+            }
+        }
+    }
+
+    private static void mergeFlag(Map<String, String> env, Map<String, String> existingEnv,
+                                  String key, String flag) {
+        String existing = existingEnv != null ? existingEnv.get(key) : null;
+        String value = env.getOrDefault(key, "");
+        if (!value.contains(flag)) {
+            value = value.isEmpty() ? flag : flag + " " + value;
+        }
+        StringBuilder sb = new StringBuilder(value);
+        for (String tok : (existing == null ? "" : existing).split("\\s+")) {
+            if (!tok.isEmpty() && !value.contains(tok)) sb.append(' ').append(tok);
+        }
+        env.put(key, sb.toString().trim());
+    }
+
+    private static void verifyCoreModules(Path interpreter) throws IOException {
+        ProcessBuilder builder = new ProcessBuilder(interpreter.toString(), "-c",
+                "import ssl, zlib, ctypes");
+        builder.redirectErrorStream(true);
+        try {
+            Process process = builder.start();
+            byte[] output = process.getInputStream().readAllBytes();
+            if (!process.waitFor(60, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                String detail = tail(new String(output, StandardCharsets.UTF_8));
+                throw new IOException("python_runtime_missing_deps: compiled Python lacks required"
+                        + " modules (_ssl/zlib/_ctypes). The C compiler worked, but development headers"
+                        + " or libffi were missing (FreeBSD: pkg install libffi — note ffi.h lives in"
+                        + " /usr/local/include, not base /usr/include; Debian/Ubuntu: apt install"
+                        + " libssl-dev zlib1g-dev libffi-dev). Detail: " + detail);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("python_runtime_interrupted", e);
+        }
+    }
+
+    private static void runBuildStep(Path workDir, Map<String, String> env, List<String> command,
+                                     Duration timeout, String label,
+                                     BootstrapRuntimeManager.Progress progress,
+                                     double from, double to) throws IOException {
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.directory(workDir.toFile());
+        builder.redirectErrorStream(true);
+        Map<String, String> environment = builder.environment();
+        // Don't let a parent PYTHONHOME/PYTHONPATH poison the interpreter being built.
+        environment.remove("PYTHONHOME");
+        environment.remove("PYTHONPATH");
+        environment.putAll(env);
+        Process process;
+        try {
+            process = builder.start();
+        } catch (IOException e) {
+            throw new IOException("python_source_build_failed: could not start " + label + ": "
+                    + e.getMessage(), e);
+        }
+        StringBuilder output = new StringBuilder();
+        Thread reader = new Thread(() -> {
+            try (InputStream in = process.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    synchronized (output) {
+                        output.append(new String(buffer, 0, n, StandardCharsets.UTF_8));
+                        if (output.length() > 16000) {
+                            output.delete(0, output.length() - 12000);
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+                // Process exited and closed the pipe.
+            }
+        }, "python-source-build-reader");
+        reader.setDaemon(true);
+        reader.start();
+        long start = System.nanoTime();
+        try {
+            while (!process.waitFor(5, TimeUnit.SECONDS)) {
+                double elapsed = (System.nanoTime() - start) / 1_000_000_000.0;
+                if (elapsed > timeout.toSeconds()) {
+                    process.destroyForcibly();
+                    throw new IOException("python_source_build_failed: " + label + " timed out after "
+                            + timeout.toMinutes() + " minutes");
+                }
+                double fraction = Math.min(to - 0.01,
+                        from + (to - from) * Math.min(1.0, elapsed / Math.max(1, timeout.toSeconds() / 2)));
+                progress.stage("CPython " + label + " running (" + (int) elapsed + "s)", fraction);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+            throw new IOException("python_runtime_interrupted", e);
+        }
+        try {
+            reader.join(5000);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        if (process.exitValue() != 0) {
+            String tail;
+            synchronized (output) {
+                tail = tail(output.toString());
+            }
+            throw new IOException("python_source_build_failed: " + label + " exited with "
+                    + process.exitValue() + (tail.length() > 1200 ? " ..." + tail.substring(tail.length() - 1200) : (tail.isEmpty() ? "" : ": " + tail)));
+        }
+    }
+
+    private static @Nullable Path findExecutable(List<String> names) {
+        String path = System.getenv("PATH");
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        for (String entry : path.split(java.io.File.pathSeparator)) {
+            if (entry.isBlank()) {
+                continue;
+            }
+            for (String name : names) {
+                Path candidate = Path.of(entry).resolve(name);
+                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
+                    return candidate.toAbsolutePath().normalize();
+                }
+            }
+        }
+        return null;
+    }
+
     /// Unpacks `install_only` into `destination`, dropping the archive's
     /// `python/` member.
     static void extract(Path archive, String kind, Path destination) throws IOException {
@@ -689,6 +1127,11 @@ public final class PythonRuntimeManager {
         Files.createDirectories(root);
         if (kind.equals("zip")) {
             extractZip(archive, root);
+        } else if (kind.equals("tar.xz") || kind.equals("txz")) {
+            try (InputStream file = new BufferedInputStream(Files.newInputStream(archive));
+                 InputStream data = new org.tukaani.xz.XZInputStream(file)) {
+                extractTarStream(data, root);
+            }
         } else if (kind.equals("tar") || kind.equals("tar.gz") || kind.equals("tgz")) {
             extractTar(archive, kind, root);
         } else {
@@ -698,8 +1141,13 @@ public final class PythonRuntimeManager {
 
     private static void extractTar(Path archive, String kind, Path root) throws IOException {
         try (InputStream file = new BufferedInputStream(Files.newInputStream(archive));
-             InputStream data = kind.equals("tar") ? file : new GZIPInputStream(file);
-             kala.compress.archivers.tar.TarArchiveInputStream tar =
+             InputStream data = kind.equals("tar") ? file : new GZIPInputStream(file)) {
+            extractTarStream(data, root);
+        }
+    }
+
+    private static void extractTarStream(InputStream data, Path root) throws IOException {
+        try (kala.compress.archivers.tar.TarArchiveInputStream tar =
                      new kala.compress.archivers.tar.TarArchiveInputStream(data)) {
             boolean decided = false;
             boolean strip = false;

@@ -64,6 +64,9 @@ public class BootstrapCatalogTest {
         assertEquals(64, catalog.uv().sha256("linux-x64").length());
 
         assertNotNull(catalog.python());
+        assertNotNull(catalog.python().source(), "official CPython source pin for BSD/unlisted platforms");
+        assertEquals("3.12.16", catalog.python().source().version());
+        assertEquals("tar.xz", catalog.python().source().archive());
         assertNotNull(catalog.python().artifact("linux-x64"));
         assertNotNull(catalog.python().artifact("linux-arm64"));
         assertNotNull(catalog.python().artifact("linux-x64-musl"));

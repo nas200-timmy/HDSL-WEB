@@ -90,12 +90,14 @@ final class PiHostRuntime {
         }
 
         Path launchDir = home.resolve(".hdsl-pi").resolve("agegr-host");
+        requireNotSymlink(home.resolve(".hdsl-pi"));
+        requireNotSymlink(launchDir);
         Privileges.prepareAgentDirectory(home.resolve(".hdsl-pi"), Privileges.AGENT_SHARED_DIRECTORY);
         Privileges.prepareAgentDirectory(launchDir, Privileges.AGENT_SHARED_DIRECTORY);
         Path revisionFile = launchDir.resolve(".revision");
-        String existingRevision = Files.isRegularFile(revisionFile)
+        String existingRevision = Files.isRegularFile(revisionFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                 ? Files.readString(revisionFile, StandardCharsets.UTF_8).trim() : "";
-        if (!revision.equals(existingRevision) || !Files.isRegularFile(launchDir.resolve("pi-agegr-host.mjs"))) {
+        if (!revision.equals(existingRevision) || !Files.isRegularFile(launchDir.resolve("pi-agegr-host.mjs"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             for (JsonElement element : files) {
                 String name = safe(element.getAsString());
                 if (!name.endsWith(".mjs")) {
@@ -106,8 +108,7 @@ final class PiHostRuntime {
                 Files.copy(shared.resolve(name), dest);
                 Privileges.handToAgent(dest, Privileges.AGENT_SHARED_FILE);
             }
-            Files.writeString(revisionFile, revision + "\n", StandardCharsets.UTF_8);
-            Privileges.handToAgent(revisionFile, Privileges.AGENT_SHARED_FILE);
+            writeRevisionAtomic(revisionFile, revision + "\n");
         }
 
         String installed = readSdkVersion(packageDir.resolve("node_modules"));
@@ -146,15 +147,17 @@ final class PiHostRuntime {
         }
 
         Path launchDir = home.resolve(".hdsl-pi").resolve("host");
+        requireNotSymlink(home.resolve(".hdsl-pi"));
+        requireNotSymlink(launchDir);
         Privileges.prepareAgentDirectory(home.resolve(".hdsl-pi"), Privileges.AGENT_SHARED_DIRECTORY);
         Privileges.prepareAgentDirectory(launchDir, Privileges.AGENT_SHARED_DIRECTORY);
         // Copy (not symlink) the .mjs files: Node resolves realpath() on the entry
         // and its chunks, and would otherwise look for node_modules next to the
         // shared cache instead of the launch directory's own node_modules.
         Path revisionFile = launchDir.resolve(".revision");
-        String existingRevision = Files.isRegularFile(revisionFile)
+        String existingRevision = Files.isRegularFile(revisionFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                 ? Files.readString(revisionFile, StandardCharsets.UTF_8).trim() : "";
-        if (!revision.equals(existingRevision) || !Files.isRegularFile(launchDir.resolve("pi-host.mjs"))) {
+        if (!revision.equals(existingRevision) || !Files.isRegularFile(launchDir.resolve("pi-host.mjs"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             for (JsonElement element : files) {
                 String name = safe(element.getAsString());
                 if (!name.endsWith(".mjs")) {
@@ -165,8 +168,7 @@ final class PiHostRuntime {
                 Files.copy(shared.resolve(name), dest);
                 Privileges.handToAgent(dest, Privileges.AGENT_SHARED_FILE);
             }
-            Files.writeString(revisionFile, revision + "\n", StandardCharsets.UTF_8);
-            Privileges.handToAgent(revisionFile, Privileges.AGENT_SHARED_FILE);
+            writeRevisionAtomic(revisionFile, revision + "\n");
         }
 
         Path sdkRoot = resolveSdkRoot(dataDir, packageDir, requiredSdk);
@@ -276,6 +278,29 @@ final class PiHostRuntime {
         }
     }
 
+    private static void requireNotSymlink(Path path) throws IOException {
+        if (Files.isSymbolicLink(path)) {
+            throw new IOException("refusing to materialize Pi host through symbolic link: " + path);
+        }
+    }
+
+    /// Writes via a fresh temp file + atomic rename so an agent-planted `.revision`
+    /// symlink is replaced as a directory entry and never followed for writing.
+    private static void writeRevisionAtomic(Path revisionFile, String content) throws IOException {
+        Path tmp = Files.createTempFile(revisionFile.getParent(), ".revision-", ".tmp");
+        try {
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            Privileges.handToAgent(tmp, Privileges.AGENT_SHARED_FILE);
+            try {
+                Files.move(tmp, revisionFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, revisionFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
     private static void linkNodeModules(Path sdkRoot, Path launchDir, String requiredSdk) throws IOException {
         Path releaseModules = sdkRoot.resolve("node_modules");
         Path modules = launchDir.resolve("node_modules");
@@ -311,6 +336,9 @@ final class PiHostRuntime {
         collectScope(releaseModules.resolve("@earendil-works"), scoped);
 
         Path scopeDir = modules.resolve("@earendil-works");
+        if (Files.isSymbolicLink(scopeDir)) {
+            Files.delete(scopeDir);
+        }
         Files.createDirectories(scopeDir);
         Privileges.handToAgent(scopeDir, Privileges.AGENT_SHARED_DIRECTORY);
         for (Map.Entry<String, Path> item : scoped.entrySet()) {

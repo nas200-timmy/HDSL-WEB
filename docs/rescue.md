@@ -26,7 +26,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     `diff`/`patch` 代码块走红绿 `DiffView`、`mermaid` 代码块懒加载图表（`securityLevel: strict`，
     流式未完成显示提示、语法错误回退源码，可切源码/复制），超长代码块（>120K 字符）跳过重高亮；
     用户提示词气泡默认用 `StreamingMarkdown` 渲染并保留段落内单换行，可一键切「原文」看原始空格。
-    每个助手正文气泡下方有操作菜单（`AssistantCopyActions`）：一键复制正文或按范围/格式复制，`clipboard.ts` 在非安全上下文或剪贴板权限拒绝时有降级复制兜底；工具配对按 `toolCallId` 校正孤儿转圈与假耗时（`toolPairing.ts`）；分叉支持 `afterUserTurnOrdinal` 截到指定用户轮次之后（运行中拒绝分叉）。
+    每个助手回复末尾只保留一条轻量操作栏（`FullAnswerCopyActions`，主按钮默认复制最终结论、菜单可选全部正文/纯文本/完整记录，及分叉、撤回，`clipboard.ts` 在非安全上下文或剪贴板权限拒绝时有降级复制兜底）；时间线实时 SSE 事件与 HTTP/SSE 快照重放统一走纯函数事件折叠器 `timelineReducer.ts`（`reduceSseEvent` / `stateFromSnapshot` 共享同一组工具配对与相邻文本合并规则，乐观气泡回滚同步写回 fold 状态，消除刷新/重连后正文块数、工具配对或模型标签漂移）；分叉支持 `afterUserTurnOrdinal` 截到指定用户轮次之后（运行中拒绝分叉）。
     Studio 侧 `AssistantTimeline` 的正文末块与思考块同样改用 `StreamingMarkdown`（流式只重解析尾部块）。
     `Bash` 以命令 + 退出码 + 输出块展示。**`Edit` / `Write` 工具行**标题带文件名与增删行数
     （`编辑文件 PermissionGate.java +1 -11`，新建文件显示「已创建」），展开后是统一的 diff
@@ -82,15 +82,20 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     让占用环立刻按新值计算。
 - **账户**：直接复用面板账户库（打开就能选模型，不用重填 key），并标注计费类型；面板账户为空
   或损坏时降级到 `HDSL_RESCUE_*` / `OPENAI_*` / `ANTHROPIC_*` 环境变量，或内网免密端点。
+- **工具按需激活（`LoadTools`）**：主会话默认只向模型内联下发高频核心工具 schema（文件/搜索/`Bash`/`Git`、任务/子 Agent、网络/上下文、`present` 及常用面板只读诊断工具等约 27 个）；重型或领域专用工具（`Archive`、`CopyDir`、`Patch`、`JsonEdit`、`http_request`、`NetInfo`、`jvm_diag`、`net_probe`、`Download`、`pkg`、`root_file`、`panel_instance_action`、`transcode_inspect`/`transcode_manage`、`panel_mc_*`、`panel_disk_cleanup`、`panel_runtime_manage`、`inspect_database` 等）改为在常驻的 `LoadTools` 工具描述里列出「精确名称 + 一句话用途」。模型调用 `LoadTools({names:[...]})` 后，下一轮模型请求的 `tools` 列表即加入对应完整 schema；加载结果持久化在 `<data>/rescue/sessions/<id>.loaded-tools`，跨轮次与面板重启恢复后仍然可用（删除会话时一并清理）。`LoadTools` 自身 description 在会话创建后固定不变以保护 prompt cache；模型若未加载就直接调用延迟工具，返回 `tool_not_loaded` 提示先调 `LoadTools` 而不执行底层操作。宿主自行添加、未列入默认延迟清单的自定义工具始终内联可见；子 Agent 保持原有固定工具子集，不受影响。
 - **引擎**：自适应模型输出（OpenAI 兼容与 Anthropic 两种协议、思考流、流式工具预备事件、
-  DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，普通调用
+  DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；**虚拟线程运行时自适应**（`org.hdsl.rescue.core.VirtualThreadSupport`）：代码仍以 `--release 17` 编译保证 jar 能在 Java 17 启动，运行时通过反射解析并惰性实测 `Executors.newVirtualThreadPerTaskExecutor` / `Thread.isVirtual`（惰性探针不在 `<clinit>` 里提交任务，避免虚拟线程回调类初始化锁死锁），Java 21+ 时并发只读工具池（`AgentLoop.PARALLEL_POOL`）与面板回合执行器（`RescueService.executor`）走虚拟线程（JDK 21 `Process.waitFor` 为 `ReentrantLock` Condition 纯 Java 等待，不 pin carrier），Java 17 或探针失败、或设 `-Dhdsl.rescue.forcePlatformThreads=true` 时回退到命名 daemon cached 平台线程池；native 阻塞（PTY poll/read 等）专用 `startPlatform` 始终留在平台线程；不设硬轮次上限，普通调用
   改为同一调用重复超过两次拒绝（**轮询类只读查询**如 `TaskOutput`/`TaskList`/`panel_logs`/`panel_status`
-  等判重预算放宽到 **20** 次，模型等后台任务时连续查进度不会在第三次被误拒）；**循环防护**在精确判重之外再加两层语义防护：`Read` 按
-  「文件 + 已读行区间」判重——文件指纹未变时同一区间重复覆盖读到第 4 次以 `duplicate_read`
-  拒绝（换 offset 翻页重读也逃不掉；文件被改过后重新计数，编辑后复查不受影响），`Bash`
+  等判重预算放宽到 **20** 次，模型等后台任务时连续查进度不会在第三次被误拒）；**子进程输出与任务日志回读**
+  使用宽容 UTF-8 解码（`new String(bytes, UTF_8)`，半截多字节字符替换为 `U+FFFD` 而不抛 `MalformedInputException`），
+  因此 `cut`/`head -c` 截在汉字中间不会让整个工具调用变成 `tool_failed`；文件编辑/配置读取路径仍保持严格 UTF-8 解码，
+  避免非 UTF-8 字节被静默改写；`tool_failed` 中 `ToolException` 文案逐字保留，非 `ToolException` 的意外异常自动附加
+  异常类名前缀（如 `MalformedInputException: …`）以便诊断；后台任务完成唤醒通知保留头 2K + 尾 8K（省略中间行区间与 `TaskOutput` 指引），不再只留前缀丢掉尾部报错；**循环防护**在精确判重之外再加两层语义防护：`Read` 按
+  「文件 + 实际返回行区间」判重——记录 `Read` 真正返回的行区间（含文件末尾/字符预算截断），
+  文件指纹未变时同一区间重复覆盖读到第 4 次以 `duplicate_read` 拒绝（文件被改过后重新计数，编辑后复查不受影响），`Bash`
   判重前剥掉 `echo`/`printf` 提示文案再比核心命令（只换 echo 措辞的同一查询照样算重复）；
-  连续 15 次调用没有任何成功修改（含被拒的重复调用）时，在下一步边界注入一条
-  `<system-reminder>` 提醒模型直接实施或说明卡点，每满 15 次提醒一次，成功修改即清零——
+  连续 15 次调用没有新读取区间也没有成功修改（含被拒的重复调用）时，在下一步边界注入一条
+  `<system-reminder>` 中性提醒（区分只读审查汇总结论与落地修改两种目标，不再一律催促改代码），每满 15 次提醒一次，成功修改即清零——
   只提醒不截断，长调研任务不会被硬切；**OpenAI 兼容端点容错**：不无条件发 `tool_choice: "auto"`，
   DeepSeek / StepFun 等需要思考回传的模型回传 `reasoning_content`；`stream_options` 被端点以 400 拒绝时
   自动去掉该参数重试一次；流式回复漏发 `tool_calls` 时自动补一次非流式请求取回工具调用（修部分网关
@@ -149,8 +154,12 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   说明假设，不再把沉默当同意。
 - **工作区边界**：`DefaultToolContext.resolve` 同时校验字面路径**与**解析后的真实路径（二者都必须落在工作区内）：指向工作区外的符号链接在 `Read`/`Write`/`Edit`/`Glob`/`Grep` 全部拒绝。
 - **子 Agent**：`explore`/`plan` 为只读工具集且强制只读模式，`coder` 使用完整本地工具集；
+  **子 Agent 模型选择与会话强制策略**：默认子 Agent 使用主会话当前模型（不传 `model` 时行为与此前完全一致）；
+  需要「旗舰起草/架构审查 + flash 廉价执行」搭配时，主 Agent 可在 `Agent` 工具里显式传 `model`（可选 `model_connection_id` 跨账户指定），
+  并用内置核心工具 `SubagentModels` 查询当前可调用的模型 id、所属连接/账户与计费类型（不传 `model` 且未设策略时跟主会话模型）；
+  用户还可在 `/rescue` 工作台与统一实例页对话面板顶栏点「子模型」打开「子 Agent 模型策略」设置会话级模型策略（接口 `POST /api/rescue/sessions/{id}/subagent-model` `{mode, models:[{connectionId, model}], model, connectionId}`，`models` 为空即恢复默认跟随；`mode` = `preferred` 常用多选候选池 / `enforced` 单模型强制锁定），选择器复用聊天页 `ModelPicker`（搜索 + 来源/品牌折叠 + 能力徽标），preferred 下支持点击 ModelPicker 多选加入候选池、标签上设首选/移除后一键保存（首选排第一），顶栏显示 `子模型·N选`；设置以带 `models` 数组的 `subagent_model_policy` 事件写入 JSONL 并在 `SessionStore.rewriteWithUsage` 中保留（会话压缩/撤回后仍生效，分叉会话同样继承；旧单模型事件自动兼容为单元素池）；`preferred` 模式下不传 model 时默认用首选模型、显式传池内或池外其它模型均允许；`enforced` 模式下（最多 1 个模型）所有新建子 Agent 忽略/拒绝其它模型参数、resume 不同模型的旧子 Agent 会被明确拒绝并提示新建，`SubagentModels` 只返回被允许的模型；跨模型/跨账户派生时子 Agent 使用目标模型自身的思考默认档（避免把旗舰 high/xhigh 强加给 flash 抬价或报 400），同模型仍继承会话思考挡位；
   所有子 Agent 不可递归派生 Agent，并继承父会话工作区、计划模式与权限模式。
-  `Agent` 新任务支持 `description` / `subagent_type` / `prompt`、可选 `model`（当前连接上的其它模型）与
+  `Agent` 新任务支持 `description` / `subagent_type` / `prompt`、可选 `model` 与 `model_connection_id`（跨账户模型）与
   `run_in_background`；每次结果都返回稳定的 `agent_id`。继续已有子 Agent 用
   `Agent(resume=agent_id, prompt=...)`，恢复时禁止同时传 `subagent_type` 或 `model`，会复用原模型、连接、
   思考挡位与完整消息历史；同一个 `agent_id` 每轮分配新的 `task_id`，且不能并发恢复同一实例。
@@ -194,10 +203,14 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 ## 工具集
 
-**通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell。**后台超时**：前台默认 120s/上限 600s；后台任务默认不设超时（长构建/测试套件可跑数小时），显式传 `timeoutSeconds` 上限 86400，完成时自动注入通知。**脚本模式**：`script` 参数与 `command` 互斥，整段脚本落系统临时目录 `/tmp/hdsl-script-*.sh`（不落工作区）后由探测到的 shell 以 `<shell> <file>` 原样执行——引号/$/括号/heredoc 不再过 `shell -c` 转义层，从根上消灭引号地狱；前台执行完 finally 删临时文件，后台模式任务命令自带 `; rm -f` 尾随自清理（无论成功失败都删）；busybox-only 环境走 `busybox sh <file>` 同样可用。**仅 POSIX 主机可用**：Windows 的 cmd 无法运行 .sh 文件、pwsh `-Command` 会把路径重新解析，故明确拒绝并提示改用 `command`（BashPreview 预检 script 时在 Windows 同样返回不可用说明，与执行侧对齐）。权限判定/审计与 command 模式同一套（`bashCommandOf` 统一取值））/ `BashPreview`（命令预检，只读：对 `command` 或 `script` 文本跑 `ShellDanger` 危险分析与权限门 `preview()`——硬阻断原因（密钥路径/运行中 jar/破坏性片段/信号面板进程）、需要的开发者 scope、当前模式下要不要弹审批，全部不执行命令、零副作用；不确定的命令先预检再发，拒绝成本从一回合降到一次只读调用）；
+**通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell。**后台超时**：前台默认 120s/上限 600s；后台任务默认不设超时（长构建/测试套件可跑数小时），显式传 `timeoutSeconds` 上限 86400，完成时自动注入通知。**脚本模式**：`script` 参数与 `command` 互斥，整段脚本落系统临时目录 `/tmp/hdsl-script-*.sh`（不落工作区）后由探测到的 shell 以 `<shell> <file>` 原样执行——引号/$/括号/heredoc 不再过 `shell -c` 转义层，从根上消灭引号地狱；前台执行完 finally 删临时文件，后台模式任务命令自带 `; rm -f` 尾随自清理（无论成功失败都删）；busybox-only 环境走 `busybox sh <file>` 同样可用。**仅 POSIX 主机可用**：Windows 的 cmd 无法运行 .sh 文件、pwsh `-Command` 会把路径重新解析，故明确拒绝并提示改用 `command`（BashPreview 预检 script 时在 Windows 同样返回不可用说明，与执行侧对齐）。权限判定/审计与 command 模式同一套（`ShellPolicy.bashCommand` 统一校验两字段互斥并取实际执行文本；script 模式按脚本哈希独立计算 scopeKey、不提供「本会话同意」，子 Agent 同样继承父会话持久 allow/ask/deny 规则））/ `BashPreview`（命令预检，只读：对 `command` 或 `script` 文本跑 `ShellDanger` 危险分析与权限门 `preview()`——硬阻断原因（密钥路径/运行中 jar/破坏性片段/信号面板进程）、需要的开发者 scope、当前模式下要不要弹审批，全部不执行命令、零副作用；不确定的命令先预检再发，拒绝成本从一回合降到一次只读调用）；
 **凭据标记与裸机 root 权限对齐**：文件工具与搜索工具共用的 `PermissionGate.secretMarker` 改为按**路径段与文件名**匹配（不再整串子串包含）：源码目录里恰好叫 `auth` 的 Java 包路径（如 `.../web/auth/Foo.java`）不再误伤，真实凭据库目录（浅层目录或磁盘上含凭据标记文件）与保护文件名继续硬阻断。文件工具的权限位模拟 `AgentAccess` 现在只在**容器内 root** 才按目标 `HDSL_AGENT_UID` 模拟；**裸机（非容器）root** 直接按真实 root 权限放行（与 Bash 子进程同样以 root 运行的身份一致，修裸机 root 下 Bash 能写而文件工具报「uid 1000 无权写」的问题），非 root 进程一律按真实 `euid` 与附加组判位。
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
 内置纯 Java 补充工具（不依赖 python/jq/tar/lsof 等外部命令；在 uid 降权生效时，`Patch`/`JsonEdit`/`Archive`/`CopyDir` 与 `Read`/`Write`/`Edit`/`Glob`/`Grep` 一样交给 `AgentToolRunner` helper JVM 以 agent uid 执行——`Archive`/`CopyDir` 超时上限 **600 秒**，其余文件工具 120 秒；无法降权时在面板进程内执行。优先顺序见各工具 description 的 PREFERENCE ORDER）：
+- `jvm_diag`（延迟加载，只读）：在面板 JVM 进程内通过 `ManagementFactory` 做自诊断（不需要 `jcmd`/`jstack`，不受 root 面板与 uid 1000 Bash 隔离限制）。`action=threads`（死锁检测、线程状态统计；传 `filter`/`threadId` 拉对应完整栈，`all=true` 拉非 RUNNABLE 优先的有界栈）、`action=memory`（堆/非堆/各池、`BufferPoolMXBean` 直接内存、GC 次数与耗时、uptime）、`action=fds`（读 `/proc/self/fd` 统计文件/socket/pipe 数与被删未关文件数）、`action=props`（JVM flags 与脱敏后的系统属性，含 key/token/password 的值自动掩码）。刻意不做 `heapdump`（防撑爆磁盘及密钥落盘）。
+- `net_probe`（延迟加载，只读）：纯 JDK 分层网络诊断，报告 `HTTP_PROXY`/`HTTPS_PROXY` 与 Java `http.proxyHost` 等系统属性的分歧（排查「curl 通而面板不通」）。`action=dns`（解析 IP、地址族、耗时）、`action=tcp`（区分连接超时 vs 拒绝连接 vs 网络不可达）、`action=tls`（纯 Java `SSLSocket` 握手、协议/套件与服务端证书 subject/issuer/剩余天数/SAN，不读本地私钥）、`action=http`（手动控跳转≤5 的 HTTP 探测，对 401/403/404/429 给出含义归类，可直接判断模型端点是 key 问题还是路径问题）。
+- `Download`（延迟加载，`mutates=true` 走权限审批与审计）：受控下载工具，写 `<target>.part` + `.part.meta.json`，完整下载并核对字节数与哈希后才原子替换正式目标（非覆盖模式用 `Files.createLink` 硬链接防并发覆盖），绝不给目标留下 0 字节或半截坏文件。中断（超时、断流、`TaskStop`）保留 `.part` 供下次同原始 URL 自动 HTTP `Range` 断点续传（服务端忽略 Range 返回 200 时自动从头重下，完成后重算**全文件**哈希）。哈希默认 SHA-256（支持 `sha256` 期望值校验），支持 `md5` 参数作兜底降级（单独用 MD5 校验时结果标注 `hashWarning` 提醒防篡改应用 SHA-256；哈希不匹配立即删除 `.part`）。重定向手动控制（`maxRedirects` 默认 5、上限 10，超限返回结构化 `too_many_redirects` JSON）。支持 `run_in_background=true` 走 `BackgroundTasks.startManagedWorker` 托管后台执行：`TaskOutput` 看每 5 秒更新的进度/速度，`TaskStop` 触发 `stopHook` 立即断开连接并在 3 秒内转为 `stopped`（超时转 `timeout`），完成自动唤醒主会话。目标强制限制在工作区内、拒绝 `auth`/`certs`/`.ssh`/密钥文件及运行中的面板 jar。
+- `SshSession`（出站 SSH 持久会话与 SFTP，**只做客户端连接、绝不开 SSH 服务端**，`mutates=true` 走权限与审计）：管理页面上常驻的「SSH 主机卡片」连接。动作：`list`（列出卡片与状态/cwd/当前命令，建议先 list 复用已连接卡片）、`exec`（在**同一个已登录 shell** 里执行命令，`cd`、环境变量与登录态跨调用保留；超时返回 `still_running` 而不断线，用 `read` 拉增量输出、`send` 送交互输入、`interrupt` 发 Ctrl-C，后两者都不关闭 SSH 连接）、`connect`（仅在用户于聊天里直接给出 IP/用户名/密码或私钥路径+口令时用；密码与口令短语只存内存、永不回显或写入历史，非密历史表只存主机/端口/用户等白名单字段）、`disconnect`（模型调用**永远需要人工一次性审批**，即便 `auto`/`yolo` 也不例外；模型不能自行关闭卡片，人工可随时点卡片停止键立即断开并禁止自动重连）、`sftp_ls`（`remotePath` 列目录）、`upload`（`localPath`/`remotePath`，默认 `overwrite=false` 不覆盖远端已有文件，冲突返回 `remote_file_exists`）、`download`（远端拉到本地）。SFTP 走 JSch 通道（卡片需为 `java`/`auto` 默认的 JSch 后端，system OpenSSH 后端的卡片不支持 SFTP）。**归属与并发**：用户手动连接的卡片所有会话共享可见；模型 `connect` 的卡片只归属发起它的会话；同一连接被另一会话占用时返回 `ssh_busy`，不强行并发写入。**敏感文件外发/落盘硬阻断**（引擎层 `outboundSecretCheck`，直接调 API 也拦）：本地侧禁止把 `.ssh`/`.gnupg`/`.aws`、私钥（`id_*`、非 `.pub` 的 `.pem`/`.ppk`/`.key`）、`.env*`（模板豁免）、`.netrc`/`.npmrc`/`.pgpass`、`/etc/passwd|shadow|gshadow|sudoers`、`/data/auth`、`.credentials`/`credentials`/`.git-credentials`、`server.yaml` 等凭据或系统文件作为上传源，也禁止下载覆盖到这些本地路径，并会解析符号链接真实路径后复查（拒绝码 `upload_blocked_sensitive` / `download_blocked_sensitive`）。连接入口：设置一级页签与左侧会话栏底部的「SSH 连接」管理页（合并展示在线/离线历史行），接口 `POST /api/rescue/ssh/connect`（仅浏览器人工会话，外部 agent Bearer 拒绝）、`GET /api/rescue/ssh/cards`、卡片停止 `/stop` 与 `/sftp/ls|upload|download`。
 - `JsonEdit`（`path`/`action=get|set|remove`/`key` 点号路径如 `server.port` 或 `items[0].name`/`value`/`valueRaw`）：改单个 JSON 字段不用写 python/jq 一行命令；同样要求先 Read 并自动备份、原子写。
 - `Archive`（`action=list|extract|create|compress|decompress`，参数 `archive`/`dest`/`source`/`sources`/`format`/`entries`/`stripTop`/`overwrite`/`offset`/`limit`）：统一走纯 Java 归档引擎 `ArchiveEngine`（Apache Commons Compress + tukaani xz），支持 **zip/jar、7z、tar 及 `.tar.gz`/`.tgz`/`.tar.xz`/`.tar.bz2` 变体、ar、deb（读 control 元数据 + data.tar）、rpm（解析头并解压 payload tar）**，以及单流 `.gz`/`.xz`/`.bz2` 的 `compress`/`decompress`。`list` 按只读动作判定（`ask` 模式免审批、Plan 模式可用、uid 隔离失效时也可读），支持 `entries` 前缀过滤与 `offset`/`limit` 分页；`extract` 支持 `stripTop` 剥离前 N 层目录与 `overwrite`（覆盖已存在文件前须 `AgentAccess.canWrite` 且通过 FileGuard 新鲜度检查，预检与实际解压共用同一个 `mapEntryName` 映射）。所有容器格式统一执行防 Zip Slip/绝对盘符路径、父目录软链接越界与大小预算校验：单条目 **1 GiB**、单次总解压量默认 **8 GiB**（`Options.maxTotalBytes` 可调）、**100,000** 个文件，流式边写边计数并核对声明大小（超出声明 +64 KiB 即判可疑炸弹），超限立即中止。软/硬链接默认 `SKIP_LINKS` 不落盘、计入 `skippedSymlinks` 报告（ZIP 通过 `ZipFile` 读中央目录 unix mode 识别软链接并保留可执行位；tar/deb 链接同样跳过）；自举与 ffmpeg 安装用 `ALLOW_SAFE_LINKS`（仅允许目标解析后仍在根目录内的相对软链，越界软链直接报错）。所有解压目标仍受 `ctx.resolve` 工作区与软链接真实路径约束。
 - `NetInfo`（`ports` 逗号分隔端口，`processFilter` 关键字，`maxProcesses`）：通过直接 socket bind/connect 判断端口 free/in_use，用 JDK `ProcessHandle` 列进程；Linux 下纯 Java 读 `/proc/net/tcp` 反查监听 PID，绝不 fork `lsof`/`ss`/`netstat`/`ps`。
@@ -262,7 +275,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   Shell 命令自动放行；工作区是 git 工作树时，工作区内的 `Write`/`Edit` 也自动放行——kimi 的
   `git-cwd-write-approve`，git 能回退；其余写/执行逐个审批）/ `auto_edit`（必要时询问，对应 kimi 的 Ask When
   Needed：普通工具调用与常规命令直接执行，只有内置护栏仍会询问——`shutdown`/`reboot`/`mkfs`/`wipefs`/
-  `dd of=/dev/…`（安全设备除外）/`systemctl poweroff|reboot|halt|kexec`/`init 0|6`，以及 `rm -rf` 运算符不全在
+  `systemctl poweroff|reboot|halt|kexec`/`init 0|6`，以及 `rm -rf` 运算符不全在
   `/tmp`、`/temp` 下时，经 `sudo`/`doas`/`env`/`command`/`exec`/`nohup`/`builtin`/`nice`/嵌套 shell `-c`/`eval`/
   `busybox`/`$(…)`/反引号解包后仍会被识别；分析不了的命令（`$CMD`、未闭合引号）在本模式放行；任何文件工具访问
   `.git` 控制路径仍会询问）/ `yolo`（完全自动，对应 kimi 的 Never Ask：所有工具审批自动处理且不再向 `AskUserQuestion`
@@ -273,29 +286,35 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   **解释器及高风险程序不参与「本会话同意」**（`bash`/`sh`/`python3`/`node`/`perl`/`ruby`/`php`/
   `ssh`/`sudo`/`env`/`xargs` 等）：审批卡不显示第 2 项、2 键不响应、后端也把 SESSION 回答降级为单次，
   下一次仍会询问。
+- **跨会话持久权限规则（allow / ask / deny，`PermissionRules`）**：除单会话的「本会话同类同意」外，用户可在界面（权限规则面板）配置跨会话、跨重启生效的规则，存 `<data>/rescue/permission-rules.json`（临时文件 + 原子 move 落盘）。规则写法对齐 Kimi Code 的 `Tool` 或 `Tool(arg:*)` glob（`*` 匹配任意字符含空格与 `/`、`?` 匹配单字符，其余字符一律按字面转义；不支持嵌套括号）。**判定优先级**：生命线硬阻断 / 开发者 scope 闸门 → **匹配的 DENY** → **匹配的 ASK** → **匹配的 ALLOW** → 会话模式默认（deny 永远压过 allow，硬阻断与 scope 门在所有规则之上）。**`allow` 规则安全限制**：工具名禁止含 `*` 通配（必须点名具体工具）；`Bash` 禁止裸 `Bash(*)` 或空前缀 allow，且前缀须过 `ShellPolicy.sessionApprovalAllowed` 校验，解释器（`python3`/`bash -c` 等）/网络/提权类高风险前缀一律拒绝持久放行。审批卡新增的「始终允许」仅对可安全持久化的工具开放：Bash 只在非高风险且长度 ≤220 时存**精确命令全文**（`Bash(完整命令)`），Git 按动作存 `Git(action)`，`panel_*` 与 `Read`/`Glob`/`Grep` 按工具名存；不满足持久化条件的调用自动退化为仅「本会话同意」。子 Agent 继承父会话同一套持久规则；Bash `script` 模式按脚本哈希算 scopeKey、不提供持久/会话同意。管理接口（仅浏览器会话）：`GET /api/rescue/permission-rules`、`POST /api/rescue/permission-rules`（`{decision, pattern, reason?}`）、`DELETE /api/rescue/permission-rules`（body `{decision, pattern}`）。
 - **开发者授权**：实例管理需输入开发者密码完成全权限授权（30 分钟有效），一次解锁授予
   `instances:manage`、`mc:admin`、`transcode` 与 `root:system`（用于 `pkg` / `root_file` 变更、`panel_runtime_manage` 变更与 `transcode_manage` 的 FFmpeg 运行时动作），
   并自动附带全功能面板 API token（仅对面板回环基址由 `http_request` 附带）。**权限闸每次判定都实时读取会话的
   scope**（不是回合开始时的快照）：撤销授权或 30 分钟到期后，正在跑的回合下一步调用就会被拒绝；
   `撤销本会话全部授权` 还会同时取消运行中的回合与待审批请求。
 - **生命线铁律（任何模式/授权不可绕过）**：
-  - 面板自身进程不可杀（PID / `pkill java` / `hdsl-web.jar` 硬阻断）；
+  - 面板自身进程不可杀（PID / `$PPID` 父进程 / `pkill java` / `hdsl-web.jar` 硬阻断）；
   - 正在运行的面板 jar 不可删除/覆盖（文件工具与 shell 写操作都拦截）；**读它**（`stat`、
     `unzip -l/-t/-v/-p`、`sha256sum` 等只读检查，即便带 `2>&1` / `2>/dev/null`）是允许的诊断；
   - `auth/`、`certs/`、`server.yaml`、`.env`（`.env.example`/`.env.sample`/`.env.template` 豁免）、
-    SSH 私钥、`.pem` 非公钥文件、`launcher-settings*.json`、**实例凭据**（`.credentials`、
+    SSH 私钥、`.pem` 非公钥文件（含 `.pem.bak` 等备份后缀）、`server.yaml` 等保护文件名的 `.bak`/`.old`/`.orig`/`~` 备份后缀、`launcher-settings*.json`、**实例凭据**（`.credentials`、
     `credentials*.yaml/yml`）、`users.json`/`developer.json`/`agent.json`、`/etc` 下的
     `shadow`/`gshadow`/`passwd`/`sudoers`/`opasswd` 等敏感文件硬阻断；顶层或含凭据标记文件
     （`users.json`/`developer.json`/`agent.json`/`.env`）的真实 `auth`/`certs`/`.ssh` 凭据目录内，
     **读与写**都拒绝（普通源码包里恰好叫 `auth` 且无凭据标记的目录不因此误伤）。文件工具检查
-    `path`（含 `Patch`/`JsonEdit`），`Archive`/`CopyDir` 检查 `path`/`archive`/`dest`/`source`/`sources`；
-    shell 侧同时核对重定向目标与真实文件操作数、并按 `toRealPath` 拦截指向凭据目录或敏感文件的软链接
+    `path`（含 `Patch`/`JsonEdit`），`Archive`/`CopyDir` 先查 `path`/`archive`/`dest`/`source`/`sources`，
+    再对源树做**写输出前的逐文件预检**（任一子文件命中 `secretMarker` 或 `AgentAccess.canRead` 不可读即整体拒绝，
+    不留半包/半目录）；`Git` 额外检查 `ref` 中 `REV:path` 冒号后的仓库路径（`git show ref=HEAD:auth/users.json` 同样硬阻断）；
+    shell 侧核对重定向目标、真实文件操作数，并展开字面值变量赋值与 `$PPID`、对含未加引号 `$`/反引号展开片段中的
+    路径 token 做兜底扫描（拦 `cat $(echo …/.credentials.yaml)` 与 `f=…; cat "$f"`，不误伤 `grep 'auth/' src/`），
+    同时按 `toRealPath` 拦截指向凭据目录或敏感文件的软链接
     （`read_logs` / `search` / `git diff` 旁路同样受各自硬阻断保护）；
   - 递归 `rm` 只在整个树级目标上硬阻断（`/`、`/*`、`~`、`/data`、`/data/*`、`/app` 等顶层目录）；
     `/data/kimi-code` 这类子目录按普通修改走审批；
   - 破坏性程序按**解析后的实际主程序**判定而非文本子串：`mkfs`/`mkfs.*`、`shutdown`/`poweroff`/
-    `reboot`/`halt`、fork 炸弹字面量、`dd` 读写原始块设备（硬阻断 `if=/dev/sd`/`if=/dev/nvme`；`of=/dev/sda`
-    等写设备在 `ShellDanger` 中按危险命令处理，`auto_edit` 弹审批）、`usermod`/`useradd`/`userdel`/
+    `reboot`/`halt`、fork 炸弹字面量、`dd` 原始块设备读写（硬阻断 `if=/dev/sd*`/`if=/dev/nvme*`/`if=/dev/vd*` 等读设备，
+    以及所有非无害字符设备的 `of=/dev/...` 写设备（`/dev/null`/`/dev/zero`/伪终端等豁免）与带未解析展开参数的 `dd`）、
+    `usermod`/`useradd`/`userdel`/
     `groupadd`/`groupdel`/`chpasswd`/`passwd` 仅在真正作为被调用程序（含 `sudo`/`env`/`command`/`nohup`/
     `busybox` 包装、`sh -c`/`bash -c`/`eval`/`$()` 子命令解包）时硬阻断——`grep shutdown f`、
     `grep mkfs README.md`、搜索 `passwd` 字样都不再误伤；`grep` 族解析会排除搜索词（兼容 `-e`/
@@ -360,6 +379,8 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 自动截断修复；压缩/撤销后的整文件重写先写临时文件、fsync、再原子 rename（崩溃不会留下半截会话）；
 压缩时若归档写入失败则**中止压缩**（不丢弃任何消息）。回合结束时先落盘本轮消息再释放 `running` 标志，
 避免下一条消息与落盘并发写入。文件编辑前自动备份到 `<workspace>/.rescue/checkpoints/`。
+
+按需加载的工具清单持久化在 `<data>/rescue/sessions/<id>.loaded-tools`（跨轮与重启恢复，删会话一并清理）；会话级子 Agent 模型策略以 `subagent_model_policy` 事件写进 JSONL（压缩/撤回重写保留，分叉继承）。压缩归档除模型可用 `RecallContext` 检索外，用户在界面也有「查看归档上下文」只读入口（`GET /api/rescue/sessions/{id}/context-archive`，只读查看被压缩归档的原文，不改写当前上下文）。
 
 - **思考挡位（`reasoningLevel`）**：与聊天页同一套模型能力声明（`modelCapabilities[id].reasoningMode`：
   `effort` 挡位 / `budget` 预算 / `toggle` 开关 / `forced` / `none`），输入区模型旁的 `ThinkingPicker`

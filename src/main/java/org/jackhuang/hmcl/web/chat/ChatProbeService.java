@@ -245,25 +245,9 @@ public final class ChatProbeService {
                     efforts = probeOutputConfigEfforts(profile, protocol, model, batch, trials);
                 }
             } else {
-                // 1) 百炼 / DashScope：enable_thinking + thinking_budget
-                JsonObject dsBudget = new JsonObject();
-                dsBudget.addProperty("enable_thinking", true);
-                dsBudget.addProperty("thinking_budget", 1_024);
-                Trial dsTrial = probeCall(profile, protocol, model, batch, "enable_thinking + thinking_budget", dsBudget);
-                trials.add(dsTrial);
-                if (dsTrial.reasoned()) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
-                    kind = "effort";
-                    efforts = List.of("low", "medium", "high", "xhigh");
-                    JsonObject off = new JsonObject();
-                    off.addProperty("enable_thinking", false);
-                    Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
-                    trials.add(offTrial);
-                    canDisable = offTrial.accepted() && offTrial.silent();
-                }
-
-                // 2) 通用 reasoning_effort
-                if (dialect.isEmpty()) {
+                // 1) 优先原生 reasoning_effort（用户拍板：能用 reasoning_effort 就不用 thinking_budget；
+                //    百炼官方规定两者互斥不可同发）。探测顺序也严格先 effort 后 budget。
+                {
                     List<String> accepted = new ArrayList<>();
                     for (String effort : EFFORT_LEVELS) {
                         JsonObject body = new JsonObject();
@@ -273,7 +257,7 @@ public final class ChatProbeService {
                         if (t.reasoned()) {
                             accepted.add(effort);
                         } else if (effort.equals("low") && !t.accepted()) {
-                            break; // 这个字段直接被拒，不必再试其它档位
+                            break; // reasoning_effort 字段被拒（400），退回 thinking_budget 预算探测
                         }
                     }
                     if (!accepted.isEmpty()) {
@@ -283,6 +267,25 @@ public final class ChatProbeService {
                         JsonObject off = new JsonObject();
                         off.addProperty("reasoning_effort", "none");
                         Trial offTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", off);
+                        trials.add(offTrial);
+                        canDisable = offTrial.accepted() && offTrial.silent();
+                    }
+                }
+
+                // 2) 仅在 reasoning_effort 不可用时才退回百炼 thinking_budget 预算方言
+                if (dialect.isEmpty()) {
+                    JsonObject dsBudget = new JsonObject();
+                    dsBudget.addProperty("enable_thinking", true);
+                    dsBudget.addProperty("thinking_budget", 4_096);
+                    Trial dsTrial = probeCall(profile, protocol, model, batch, "enable_thinking + thinking_budget", dsBudget);
+                    trials.add(dsTrial);
+                    if (dsTrial.reasoned()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+                        kind = "effort";
+                        efforts = List.of("low", "medium", "xhigh");
+                        JsonObject off = new JsonObject();
+                        off.addProperty("enable_thinking", false);
+                        Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                         trials.add(offTrial);
                         canDisable = offTrial.accepted() && offTrial.silent();
                     }
@@ -354,7 +357,11 @@ public final class ChatProbeService {
                         "thinking.type=disabled", thinkingBody("disabled"));
                 trials.add(thinkOff);
                 if (thinkOff.accepted() && thinkOff.silent()) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING;
+                    // MiniMax 的 adaptive/disabled 才是 adaptive-thinking；Kimi 老 K3 等标准
+                    // enabled/disabled 开关标记为 thinking 方言（adaptive 标签会让「开」发 adaptive 而非 enabled）。
+                    dialect = org.hdsl.rescue.model.ReasoningParams.isMinimaxModel(model)
+                            ? ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING
+                            : ChatCapabilities.ReasoningMode.DIALECT_THINKING;
                     kind = "toggle";
                     canDisable = true;
                 }
@@ -403,10 +410,20 @@ public final class ChatProbeService {
                     enableOff = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                     trials.add(enableOff);
                     if (enableOff.accepted() && enableOff.silent()) {
-                        dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
-                        kind = "effort";
                         canDisable = true;
-                        efforts = List.of("low", "medium", "high", "xhigh");
+                        // 先确认 reasoning_effort 是否被端点原生接受，能用则优先 effort 方言
+                        Trial effLow = probeCall(profile, protocol, model, batch,
+                                "reasoning_effort=low", effortBody("low"));
+                        trials.add(effLow);
+                        if (effLow.accepted()) {
+                            dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+                            kind = "effort";
+                            efforts = probeEfforts(profile, protocol, model, batch, trials);
+                        } else {
+                            dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+                            kind = "effort";
+                            efforts = List.of("low", "medium", "xhigh");
+                        }
                     }
                 }
 
@@ -474,6 +491,7 @@ public final class ChatProbeService {
                         } else {
                             dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
                             kind = "effort";
+                            efforts = List.of("low", "medium", "xhigh");
                         }
                     }
                     canDisable = false;
@@ -505,10 +523,10 @@ public final class ChatProbeService {
         }
 
         json.addProperty("defaultThinking", defaultThinking);
-        // 官方始终思考的模型（MiniMax M4/M4-Highspeed/M3.1-Flash、Kimi K3.2 Flash）：
-        // 不采用网关非标准 effort=none 的静默关闭结果，统一 canDisable=false 写库。
-        if (canDisable && (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)
-                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model))) {
+        // 强制思考特例只保留 MiniMax（M4/M3.1-Flash 发 effort=none 会 400）；
+        // Kimi K3.2 Flash 等模型一律以探针实测为准：此前 92e7db7b 把 K3.2 一并强制改回 false，
+        // 导致探针明明测出 output_config.effort=none 能 0 思考关闭、写库却又覆盖成不可关。
+        if (canDisable && org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
             canDisable = false;
             kind = "effort";
             if (efforts.isEmpty()) {
@@ -516,6 +534,11 @@ public final class ChatProbeService {
             }
         }
 
+        if ("effort".equals(kind) && !efforts.isEmpty()) {
+            ChatCapabilities.ReasoningMode normalized = ChatCapabilities.normalizeVendorEffortLadder(
+                    model, new ChatCapabilities.ReasoningMode(kind, canDisable, efforts, 0, 0, "probe", dialect));
+            efforts = normalized.efforts();
+        }
         addReasoningDetails(json, dialect, kind, canDisable, efforts, trials);
 
         if (!dialect.isEmpty()) {

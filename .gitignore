@@ -1,4 +1,5 @@
 .gradle/
+.rescue/tool-output/
 **/.gradle/
 **/build/
 build/

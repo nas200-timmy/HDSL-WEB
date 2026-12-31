@@ -25,10 +25,20 @@ public interface SubagentRunner {
                    @Nullable String parentToolCallId,
                    @Nullable String resume,
                    boolean runInBackground,
-                   @Nullable String model) {
+                   @Nullable String model,
+                   @Nullable String modelConnectionId) {
+
+        /// Convenience constructor keeping the single-connection (same account)
+        /// call shape used by existing callers.
+        public Request(String description, @Nullable String subagentType, String prompt,
+                       @Nullable String parentToolCallId, @Nullable String resume,
+                       boolean runInBackground, @Nullable String model) {
+            this(description, subagentType, prompt, parentToolCallId, resume,
+                    runInBackground, model, null);
+        }
     }
 
-    /// Executes or schedules a sub-agent task and returns its model-facing
+    /// Executes or schedules a sub-agent task and returns the model-facing
     /// status. Foreground requests return the final report; background requests
     /// return immediately with task_id and agent_id.
     String run(Request request);

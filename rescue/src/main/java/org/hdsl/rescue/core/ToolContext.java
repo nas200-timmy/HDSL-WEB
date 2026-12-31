@@ -77,6 +77,16 @@ public interface ToolContext {
         }
     }
 
+    /// Records the 1-based inclusive line range a Read call actually returned
+    /// (null when no lines were returned, e.g. offset past EOF). Unlike the
+    /// requested `limit`, this accounts for EOF and the character budget.
+    default void recordReadRange(Path path, @Nullable Integer fromLine, @Nullable Integer toLineInclusive) {
+    }
+
+    default @Nullable int[] lastReadRange(Path path) {
+        return null;
+    }
+
     /// The last fingerprint recorded for a file in this session, or null.
     default @Nullable FileStamp fileState(Path path) {
         SessionRuntime runtime = runtime();

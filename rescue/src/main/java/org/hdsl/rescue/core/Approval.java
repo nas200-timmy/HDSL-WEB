@@ -45,6 +45,8 @@ public record Approval(String approvalId,
         /// Refuse.
         REJECT,
         /// Refuse and tell the model why.
-        REJECT_WITH_REASON
+        REJECT_WITH_REASON,
+        /// Approve once and persist an allow rule (when safe) for future sessions.
+        ALWAYS
     }
 }

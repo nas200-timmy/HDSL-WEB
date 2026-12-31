@@ -608,9 +608,16 @@ public final class Privileges {
     /// @return whether both calls succeeded
     static boolean handTo(Path path, Set<PosixFilePermission> permissions, int uid, int gid) {
         try {
-            Files.setAttribute(path, "unix:uid", uid);
-            Files.setAttribute(path, "unix:gid", gid);
-            Files.setPosixFilePermissions(path, permissions);
+            if (Files.isSymbolicLink(path)) {
+                org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                        "Refusing to hand ownership of symlink to uid " + uid + ": " + path);
+                return false;
+            }
+            // 必须全部带 NOFOLLOW_LINKS：handTo 由 root 面板调用，目录可能被 agent
+            // 预置成软链；跟随软链会把目标（如 /data/auth）chown/chmod 给 uid 1000。
+            Files.setAttribute(path, "unix:uid", uid, LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(path, "unix:gid", gid, LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(path, "posix:permissions", permissions, LinkOption.NOFOLLOW_LINKS);
             return true;
         } catch (UnsupportedOperationException | IOException | IllegalArgumentException e) {
             org.jackhuang.hmcl.util.logging.Logger.LOG.warning(

@@ -5,7 +5,10 @@
  * 复用 AssistantTimeline / ShellStep / ToolApprovalDock / ModelPicker / AccountsManager，
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { SshCardInfo } from "./SshHostCards";
+const SshHostCards = lazy(() => import("./SshHostCards").then((m) => ({ default: m.SshHostCards })));
+const SubagentModelPolicyDialog = lazy(() => import("./SubagentModelPolicyDialog").then((m) => ({ default: m.SubagentModelPolicyDialog })));
+import {lazy, Suspense,  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -22,11 +25,14 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
-import { BubbleCopyActions, FullAnswerCopyActions } from "./AssistantCopyActions";
+import { FullAnswerCopyActions } from "./AssistantCopyActions";
 import { tryCopyClipboardText } from "./clipboard";
 import { toast } from "../store";
 import { QuestionWizard } from "./QuestionWizard";
-import { RescueComposer, COMPOSER_SLASH_COMMANDS, type ComposerHandle } from "./RescueComposer";
+import { RescueComposer, type ComposerHandle } from "./RescueComposer";
+import { runSlashCommand } from "./slashCommands";
+import { runningTranscodeCount } from "./transcodeQueue";
+import { TranscodeQueuePanel, useTranscodeQueue } from "./TranscodeQueuePanel";
 import { AccountsManager } from "../components/AccountsManager";
 import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
@@ -40,26 +46,25 @@ import { AttachmentPreview } from "../pages/chat/AttachmentPreview";
 import { isImageFile, prepareImage } from "../pages/chat/attachmentFiles";
 import { MAX_ATTACHMENTS } from "../pages/chat/attachmentLimits";
 import type { ChatAttachment, ChatModelCapabilities, ChatReasoningMode, ChatSearchHit } from "../types";
-import {
-  AssistantTimeline,
-  prepareTimelineTool,
-  pushTimelineText,
-  type TimelineEntry,
-} from "../studio/AssistantTimeline";
-import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPrompts } from "./toolPairing";
+import { AssistantTimeline, type TimelineEntry } from "../studio/AssistantTimeline";
+import { countRealUserPrompts } from "./toolPairing";
 import { clearDraft } from "./draftStore";
 import { collectUndoWorkspaceImpact, type UndoToolCallView } from "./undoImpact";
-import {
-  appendOptimisticPrompt,
-  appendServerUserPrompt,
-  rollbackOptimisticPrompt,
-} from "./optimisticPrompt";
+import { appendOptimisticPrompt, rollbackOptimisticPrompt } from "./optimisticPrompt";
 import {
   ArtifactPreviewModal,
   PresentedArtifactCards,
   presentedFromToolResult,
 } from "./ArtifactDelivery";
-import { RescueAppearancePanel } from "./RescueAppearancePanel";
+const RescueAppearancePanel = lazy(() => import("./RescueAppearancePanel").then((m) => ({ default: m.RescueAppearancePanel })));
+import { PermissionRulesPanel } from "./PermissionRulesPanel";
+import { ContextArchiveDialog } from "./ContextArchiveDialog";
+import {
+  initialTimelineFoldState,
+  reduceSseEvent,
+  stateFromSnapshot,
+  type TimelineFoldState,
+} from "./timelineReducer";
 import {
   decorateResolvedVars,
   presetById,
@@ -74,6 +79,7 @@ import {
   type ToolApprovalRequest,
 } from "../studio/ToolApprovalDock";
 import { DiffView } from "../studio/DiffView";
+import { WriteFileCard } from "../studio/WriteFileCard";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -255,13 +261,6 @@ const UNKNOWN_CAPS: ChatModelCapabilities = {
   source: "unknown",
 };
 
-function lastIndexWhere<T>(items: T[], match: (item: T) => boolean): number {
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (match(items[i])) return i;
-  }
-  return -1;
-}
-
 function safeParseObject(text?: string | null): Record<string, unknown> {
   if (!text || !text.trim()) return {};
   try {
@@ -292,66 +291,6 @@ function parseToolResult(raw: string | undefined, isError: boolean): Record<stri
     return { output: text.slice(0, diffAt).trim(), diff: text.slice(diffAt) };
   }
   return { output: text };
-}
-
-function appendToLiveAssistant(
-  items: ChatItem[],
-  update: (entries: TimelineEntry[]) => TimelineEntry[],
-): ChatItem[] {
-  const next = [...items];
-  let idx = lastIndexWhere(next, (item) => item.role === "assistant" && !!item.live);
-  if (idx < 0) {
-    const fresh: AssistantItem = { key: nk(), role: "assistant", entries: [], live: true };
-    next.push(fresh);
-    idx = next.length - 1;
-  }
-  const current = next[idx] as AssistantItem;
-  let ord = current.userTurnOrdinal;
-  if (ord === undefined) {
-    for (let i = idx - 1; i >= 0; i--) {
-      const it = next[i];
-      if (it.role === "user" && it.turnOrdinal !== undefined) { ord = it.turnOrdinal; break; }
-    }
-  }
-  next[idx] = { ...current, entries: update(current.entries), userTurnOrdinal: ord };
-  return next;
-}
-
-function settleInAssistant(
-  items: ChatItem[],
-  name: string,
-  callId: string | undefined,
-  result: Record<string, unknown>,
-  ms?: number,
-): ChatItem[] {
-  const next = [...items];
-  let idx = lastIndexWhere(next, (item) => item.role === "assistant" && !!item.live);
-  if (idx < 0) idx = lastIndexWhere(next, (item) => item.role === "assistant");
-  if (idx < 0) return next;
-  const current = next[idx] as AssistantItem;
-  next[idx] = { ...current, entries: settleToolForCall(current.entries, name, callId, result, ms) };
-  return next;
-}
-
-/// 更新一个子 Agent 记录的时间线；记录不存在时忽略。
-function updateAgentEntry(
-  prev: Record<string, AgentRow>,
-  id: string,
-  update: (entries: TimelineEntry[]) => TimelineEntry[],
-): Record<string, AgentRow> {
-  const existing = prev[id];
-  if (!existing) return prev;
-  return { ...prev, [id]: { ...existing, entries: update(existing.entries ?? []) } };
-}
-
-/// 子 Agent 的工具结果同样走统一 callId 优先配对。
-function settleTimelineToolForCall(
-  entries: TimelineEntry[],
-  name: string,
-  callId: string | undefined,
-  result: Record<string, unknown>,
-): TimelineEntry[] {
-  return settleToolForCall(entries, name, callId, result);
 }
 
 /// 把后端记录里的子代理转录（thinking/text/tool）转成时间线条目。
@@ -432,139 +371,6 @@ function agentCardsOf(agents: Record<string, AgentRow>): Record<string, {
   return out;
 }
 
-function historyToChatItems(session: RescueSession): ChatItem[] {
-  const items: ChatItem[] = [];
-  let assistant: AssistantItem | null = null;
-  // 队列而非单下标：重复/空 call.id 时不再覆盖已有索引，结果按顺序消费各自对应的行。
-  const toolQueues = new Map<string, Array<{ item: AssistantItem; index: number }>>();
-  let realUserOrdinal = 0;
-
-  for (let h = 0; h < session.history.length; h++) {
-    const m = session.history[h];
-    if (m.runtimeContext || m.injectedContext
-        || (m.content ?? "").startsWith("<system-reminder>\n")) {
-      continue;
-    }
-    if (m.role === "user"
-        && (m.content || (m.images && m.images.length > 0) || (m.attachments && m.attachments.length > 0))) {
-      const isInternalUser = (m.content ?? "").startsWith("[历史上下文压缩摘要]")
-        || (m.content ?? "").startsWith("[压缩前模型自己写的交接]");
-      if (!isInternalUser) realUserOrdinal += 1;
-      assistant = null;
-      toolQueues.clear();
-      items.push({
-        key: nk(),
-        role: "user",
-        text: m.content ?? "",
-        images: m.images,
-        attachments: m.attachments,
-        turnOrdinal: isInternalUser ? undefined : realUserOrdinal,
-      });
-      continue;
-    }
-    if (m.role === "assistant") {
-      // A model switch mid-conversation starts a new bubble with its own model
-      // badge instead of merging two different models' outputs under one label.
-      if (!assistant || (m.model && assistant.model && m.model !== assistant.model)) {
-        assistant = { key: nk(), role: "assistant", entries: [], model: m.model, userTurnOrdinal: realUserOrdinal || undefined };
-        items.push(assistant);
-      } else if (!assistant.model && m.model) {
-        assistant.model = m.model;
-      }
-      // 落盘的思考过程放在这一步的最前面（与实时时间线的顺序一致：先想再答再调工具）。
-      if (m.thinking) assistant.entries.push({ kind: "thinking", text: m.thinking });
-      if (m.content) assistant.entries.push({ kind: "text", text: m.content });
-      for (const call of m.toolCalls ?? []) {
-        assistant.entries.push({
-          kind: "tool",
-          name: call.name,
-          callId: call.id || undefined,
-          args: safeParseObject(call.arguments),
-          result: {},
-          pending: true,
-        });
-        const index = assistant.entries.length - 1;
-        const q = toolQueues.get(call.id) ?? [];
-        q.push({ item: assistant, index });
-        toolQueues.set(call.id, q);
-      }
-      continue;
-    }
-    if (m.role === "tool") {
-      const result = parseToolResult(m.content, !!m.isError);
-      const q = m.toolCallId ? toolQueues.get(m.toolCallId) : undefined;
-      let slot = q && q.length > 0 ? q.shift() : undefined;
-      if (!slot) {
-        // 同名 pending 兜底：在最后一个 assistant 分组里找最近一条同名未配对行。
-        const historyItems: ChatItem[] = items;
-        let target: AssistantItem | null = assistant;
-        if (!target) {
-          for (let k = historyItems.length - 1; k >= 0; k--) {
-            const candidate = historyItems[k];
-            if (candidate.role === "assistant") { target = candidate; break; }
-          }
-        }
-        if (target) {
-          const entriesOfTarget: TimelineEntry[] = target.entries;
-          for (let idx = entriesOfTarget.length - 1; idx >= 0; idx--) {
-            const e = entriesOfTarget[idx];
-            if (e.kind === "tool" && e.pending && (!m.name || e.name === m.name)) {
-              slot = { item: target, index: idx };
-              break;
-            }
-          }
-        }
-      }
-      if (!assistant && slot) assistant = slot.item;
-      if (slot) {
-        const entry = slot.item.entries[slot.index];
-        if (entry && entry.kind === "tool") {
-          slot.item.entries[slot.index] = { ...entry, result, pending: false };
-        }
-      } else {
-        if (!assistant) {
-          assistant = { key: nk(), role: "assistant", entries: [], userTurnOrdinal: realUserOrdinal || undefined };
-          items.push(assistant);
-        }
-        // 找不到对应 tool_call 的结果作为已完成项追加（pending:false），绝不留下转圈孤儿。
-        assistant.entries.push({
-          kind: "tool",
-          name: m.name ?? "tool",
-          result,
-          pending: false,
-        });
-      }
-    }
-  }
-  // 非 running 会话里落盘残留的 pending（例如上次强杀/崩溃）标记为中断，杜绝重开历史还转圈。
-  if (!session.running) {
-    for (const it of items) {
-      if (it.role === "assistant") it.entries = finishTurnEntries(it.entries);
-    }
-  }
-  if (session.running) {
-    const last = items[items.length - 1];
-    let live: AssistantItem;
-    if (last && last.role === "assistant") {
-      last.live = true;
-      if (!last.model) last.model = session.model;
-      live = last;
-    } else {
-      live = { key: nk(), role: "assistant", entries: [], live: true, model: session.model };
-      items.push(live);
-    }
-    // 当前这一步正在流式输出、尚未写进 history 的思考/正文（断线重连快照会带上，
-    // 否则重连后只能看到上一步结束的位置）。
-    if (session.liveThinking) {
-      live.entries = pushTimelineText(live.entries, "thinking", session.liveThinking);
-    }
-    if (session.liveText) {
-      live.entries = pushTimelineText(live.entries, "text", session.liveText);
-    }
-  }
-  return items;
-}
-
 function parseApprovalRequest(approval: RescueEvent | null, fallbackWorkspace?: string): ToolApprovalRequest | null {
   if (!approval || !approval.approvalId) return null;
   const args = safeParseObject(approval.arguments);
@@ -580,9 +386,17 @@ function parseApprovalRequest(approval: RescueEvent | null, fallbackWorkspace?: 
       scopeKey: ctx.scopeKey,
       outsideWorkspace: ctx.outsideWorkspace === true,
       sessionApprovable: ctx.sessionApprovable !== false,
+      alwaysAllowRule: ctx.alwaysAllowRule ?? undefined,
       workspace: ctx.workspace ?? fallbackWorkspace,
     },
   };
+}
+
+function pinScrollToBottom(el: HTMLDivElement): void {
+  const prev = el.style.scrollBehavior;
+  el.style.scrollBehavior = "auto";
+  el.scrollTop = el.scrollHeight;
+  el.style.scrollBehavior = prev;
 }
 
 export function RescueWorkbench() {
@@ -590,7 +404,15 @@ export function RescueWorkbench() {
   const [bootstrap, setBootstrap] = useState<RescueBootstrap | null>(null);
   const [sessions, setSessions] = useState<RescueSessionItem[]>([]);
   const [current, setCurrent] = useState<RescueSession | null>(null);
+  const [subModelDialogOpen, setSubModelDialogOpen] = useState(false);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
+  const timelineFoldRef = useRef<TimelineFoldState>(initialTimelineFoldState());
+  const commitChatItems = useCallback((action: React.SetStateAction<ChatItem[]>) => {
+    const prev = timelineFoldRef.current.items as unknown as ChatItem[];
+    const next = typeof action === "function" ? (action as (p: ChatItem[]) => ChatItem[])(prev) : action;
+    timelineFoldRef.current = { ...timelineFoldRef.current, items: next as unknown as TimelineFoldState["items"] };
+    setChatItems(next);
+  }, []);
   const composerRef = useRef<ComposerHandle>(null);
   // chatItems 的 ref 镜像，供 runCommand 等 useCallback 读取最新可撤回轮次。
   const chatItemsRef = useRef(chatItems);
@@ -612,14 +434,56 @@ export function RescueWorkbench() {
   const [planMode, setPlanMode] = useState(false);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [agents, setAgents] = useState<Record<string, AgentRow>>({});
+  const commitAgents = useCallback((action: React.SetStateAction<Record<string, AgentRow>>) => {
+    const prev = timelineFoldRef.current.agents as unknown as Record<string, AgentRow>;
+    const next = typeof action === "function" ? (action as (p: Record<string, AgentRow>) => Record<string, AgentRow>)(prev) : action;
+    timelineFoldRef.current = { ...timelineFoldRef.current, agents: next as unknown as TimelineFoldState["agents"] };
+    setAgents(next);
+  }, []);
+  const applyFoldEvent = useCallback((ev: Record<string, unknown> & { type?: string }) => {
+    const next = reduceSseEvent(timelineFoldRef.current, ev, nk);
+    timelineFoldRef.current = next;
+    setChatItems(next.items as unknown as ChatItem[]);
+    setAgents(next.agents as unknown as Record<string, AgentRow>);
+  }, []);
   /// 右侧统一面板里打开的子 Agent 标签页（按打开顺序）；agentViewId 是当前激活的一个。
   /// 关闭标签只移出标签列表，子 Agent 记录仍在「子 Agent」列表里，可再次打开。
+  const refreshSshCards = useCallback(async (): Promise<import("./SshHostCards").SshSnapshot | void> => {
+    try {
+      const snap = await rescueApi.sshCards();
+      setSshCards(snap.cards);
+      setSshHistory(snap.history);
+      return snap;
+    } catch { /* ignore when rescue not ready */ }
+  }, []);
+
+  // Poll SSH cards gently as a fallback so a card connected by the Agent from another
+  // session or after a reconnect shows up immediately on this page too.
+  useEffect(() => {
+    void refreshSshCards();
+    const timer = window.setInterval(() => { void refreshSshCards(); }, 6000);
+    return () => window.clearInterval(timer);
+  }, [refreshSshCards]);
+
   const [agentTabs, setAgentTabs] = useState<string[]>([]);
   const [agentViewId, setAgentViewId] = useState<string | null>(null);
   const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
   const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode">("files");
+  const [sshCards, setSshCards] = useState<SshCardInfo[]>([]);
+  const [sshHistory, setSshHistory] = useState<import("./SshHostCards").SshHistoryItem[]>([]);
+  const [stagedQueue, setStagedQueue] = useState<import("./rescueApi").StagedQueueItem[]>([]);
+  const [sshNotice, setSshNotice] = useState<{ kind: "connecting" | "connected" | "failed"; text: string; at: number } | null>(null);
+  const sshNoticeTimerRef = useRef<number | null>(null);
+  const pushSshNotice = useCallback((kind: "connecting" | "connected" | "failed", text: string) => {
+    setSshNotice({ kind, text, at: Date.now() });
+    if (sshNoticeTimerRef.current !== null) window.clearTimeout(sshNoticeTimerRef.current);
+    const duration = kind === "failed" ? 12000 : kind === "connected" ? 4000 : 60000;
+    sshNoticeTimerRef.current = window.setTimeout(() => {
+      setSshNotice((cur) => (cur && cur.text === text ? null : cur));
+    }, duration);
+  }, []);
   const [deliverables, setDeliverables] = useState<PresentedArtifact[]>([]);
   const [artifactPreviewFile, setArtifactPreviewFile] = useState<PresentedArtifact | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -669,7 +533,9 @@ export function RescueWorkbench() {
   const [fileError, setFileError] = useState<string | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance">("models");
+  const [archiveCount, setArchiveCount] = useState(0);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance" | "ssh">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
@@ -680,7 +546,7 @@ export function RescueWorkbench() {
   const applySessionRef = useRef<(session: RescueSession, opts?: { keepPanels?: boolean }) => void>(() => {});
   const openStreamRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
   const toolStartsRef = useRef<Record<string, number>>({});
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   /// 是否还在跟随最新内容：用户往上翻时立刻放开，滚回底部（或点“查看完成结果”）才重新接管。
   /// 跑工具/流式输出期间绝不把正在看历史结果的用户拽回底部。
@@ -702,7 +568,7 @@ export function RescueWorkbench() {
       const el = scrollRef.current;
       // 用户正在往上翻（followRef=false）时不跟滚，绝不把视口拽回底部。
       if (!el || !followRef.current) return;
-      el.scrollTop = el.scrollHeight;
+      pinScrollToBottom(el);
       expectedTopRef.current = el.scrollTop;
     });
   }, []);
@@ -714,9 +580,33 @@ export function RescueWorkbench() {
     requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (!el) return;
-      el.scrollTop = el.scrollHeight;
+      pinScrollToBottom(el);
       expectedTopRef.current = el.scrollTop;
     });
+  }, []);
+
+  // 流式结束后 Markdown 代码块/公式/图片仍可能晚一帧完成排版长高；只要用户还在底部跟随，
+  // 内容盒子尺寸变化就补一次即时贴底，避免最后一行停在视口边缘只露出半截。
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (!inner || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
+    const observer = new ResizeObserver(() => {
+      if (!followRef.current) return;
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const el = scrollRef.current;
+        if (!el || !followRef.current) return;
+        pinScrollToBottom(el);
+        expectedTopRef.current = el.scrollTop;
+      });
+    });
+    observer.observe(inner);
+    return () => {
+      observer.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, []);
 
   const beginTool = useCallback((name: string, callId?: string) => {
@@ -758,6 +648,7 @@ export function RescueWorkbench() {
       stopTimerRef.current = window.setTimeout(() => {
         stopTimerRef.current = null;
         rescueApi.openSession(id).then((session) => {
+          setStagedQueue(session.stagedQueue ?? []);
           stoppingRef.current = false;
           setStopping(false);
           if (currentRef.current?.id !== id) return;
@@ -791,12 +682,12 @@ export function RescueWorkbench() {
     const { thinking, text } = deltaBufRef.current;
     if (!thinking && !text) return;
     deltaBufRef.current = { thinking: "", text: "" };
-    setChatItems((prev) => {
-      let next = prev;
-      if (thinking) next = appendToLiveAssistant(next, (entries) => pushTimelineText(entries, "thinking", thinking));
-      if (text) next = appendToLiveAssistant(next, (entries) => pushTimelineText(entries, "text", text));
-      return next;
-    });
+    const evs: { type: string; text?: string }[] = [];
+    if (thinking) evs.push({ type: "thinking_delta", text: thinking });
+    if (text) evs.push({ type: "assistant_delta", text });
+    const folded = evs.reduce((acc, ev) => reduceSseEvent(acc, ev, nk), timelineFoldRef.current);
+    timelineFoldRef.current = folded;
+    setChatItems(folded.items as unknown as ChatItem[]);
     scrollBottom();
   }, [scrollBottom]);
   useEffect(() => () => {
@@ -805,6 +696,27 @@ export function RescueWorkbench() {
 
   const handleEvent = useCallback(
     (event: RescueEvent) => {
+      if (event.type === "ssh_card_changed") {
+        void refreshSshCards();
+        return;
+      }
+      if (event.type === "ssh_connect_status") {
+        const ev = event as unknown as { state?: string; target?: string; message?: string; source?: string };
+        const target = ev.target || "未知主机";
+        if (ev.state === "connecting") {
+          pushSshNotice("connecting", `正在连接 SSH：${target} …`);
+        } else if (ev.state === "connected") {
+          pushSshNotice("connected", `SSH 连接成功：${target}`);
+          void refreshSshCards();
+          if (ev.source === "manual") toast("success", `SSH 连接成功：${target}`);
+        } else if (ev.state === "failed") {
+          const msg = ev.message || "未知原因";
+          pushSshNotice("failed", `SSH 连接失败：${target} — ${msg}`);
+          toast("error", `SSH 连接失败（${target}）：${msg}`);
+          void refreshSshCards();
+        }
+        return;
+      }
       if (event.type === "thinking_delta" || event.type === "assistant_delta") {
         if (event.type === "thinking_delta") deltaBufRef.current.thinking += event.text ?? "";
         else deltaBufRef.current.text += event.text ?? "";
@@ -845,70 +757,79 @@ export function RescueWorkbench() {
       }
       switch (event.type) {
         case "snapshot": {
-          // 每次建立 SSE 连接时服务端先发一份完整会话快照（history + 待处理审批/
-          // 提问/计划 + 正在流式输出的部分文本）。断线重连后靠它无缝补上断线期间
-          // 完成的步骤，并避免重放旧事件造成重复。
           const snap = event as unknown as RescueSession;
           if (snap.id && currentRef.current && snap.id !== currentRef.current.id) break;
-          applySessionRef.current?.(snap, { keepPanels: true });
+          // Reconnect snapshot is authoritative for liveness. Previously `running`
+          // was omitted here, so missing one turn_end on mobile/weak networks left
+          // "正在处理…" and the stop button stuck forever after the model finished.
+          if (typeof snap.running === "boolean") {
+            setCurrent((c) => (c ? { ...c, running: snap.running! } : c));
+            if (!snap.running) {
+              clearStopTimer();
+              stoppingRef.current = false;
+              setStopping(false);
+            }
+          }
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          setApprovalQueue(snap.pendingApprovals && snap.pendingApprovals.length > 0
+            ? snap.pendingApprovals : snap.pendingApproval ? [snap.pendingApproval] : []);
+          setQuestion(snap.pendingQuestion ?? null);
+          setPlanRequest(snap.pendingPlan ?? null);
+          if (snap.todos) setTodos(snap.todos);
+          if (snap.tasks) setTasks(snap.tasks);
           scrollBottom();
           break;
         }
         case "user": {
-          // 本标签页发送时会先画一条乐观气泡；SSE 事件到达时通过共享纯函数去重合并。
-          const text = event.text ?? "";
-          const atts = event.attachments ?? [];
-          setChatItems((prev) => {
-            const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
-            return appendServerUserPrompt(prev, {
-              key: nk(),
-              role: "user",
-              text,
-              attachments: atts.length > 0 ? atts : undefined,
-              turnOrdinal: ord,
-            });
-          });
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
         }
-        // handled above via batched delta buffer
+        case "staged_changed": {
+          if (Array.isArray(event.stagedQueue)) setStagedQueue(event.stagedQueue as import("./rescueApi").StagedQueueItem[]);
+          break;
+        }
+        case "staged_consumed":
+          // 服务端广播 staged_changed 也会更新；这里兜底按 text 清理本地残留乐观项
+          setStagedQueue((prev) => {
+            const idx = prev.findIndex((it) => it.text === event.text);
+            return idx >= 0 ? prev.filter((_, i) => i !== idx) : prev;
+          });
+          break;
+        case "inject_accepted":
+          
+          break;
+        case "queued":
+          
+          break;
+        case "user_injected":
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          
+          scrollBottom();
+          break;
         case "thinking_delta":
         case "assistant_delta":
+          // 已在 handleEvent 入口进入 RAF delta 缓冲，由 flushDeltas 折叠
           break;
         case "tool_prepare":
-          if (event.name) {
-            setChatItems((prev) => appendToLiveAssistant(prev,
-              (entries) => prepareTimelineTool(entries, event.name!)));
-            // 上一步（思考/正文）在这一帧自动折起，内容变矮；贴回底部别让视口停在半空。
-            scrollBottom();
-          }
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          if (event.name) scrollBottom();
           break;
-        case "tool_call": {
-          const name = event.name ?? "tool";
-          beginTool(name, event.id);
-          const args = safeParseObject(event.arguments);
-          setChatItems((prev) => appendToLiveAssistant(prev,
-            (entries) => startToolForCall(entries, name, args, event.id)));
+        case "tool_call":
+          beginTool(event.name ?? "tool", event.id);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
-        }
-        case "tool_result": {
-          const name = event.name ?? "tool";
-          const result = parseToolResult(event.result, !!event.isError);
-          const ms = endTool(name, event.id);
-          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
+        case "tool_result":
+          endTool(event.name ?? "tool", event.id);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
-        }
-        case "tool_rejected": {
-          const name = event.name ?? "tool";
-          const ms = endTool(name, event.id);
-          const result = { error: "denied_by_user", message: event.reason ?? "已拒绝" };
-          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
+        case "tool_rejected":
+          endTool(event.name ?? "tool", event.id);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
-        }
         case "approval_request":
-          // 同一 approvalId 重放（断线重连、快照重放）不重复入队；新卡排到队尾。
           setApprovalQueue((prev) => (
             event.approvalId && prev.some((a) => a.approvalId === event.approvalId)
               ? prev : [...prev, event]
@@ -932,6 +853,7 @@ export function RescueWorkbench() {
         case "state":
           if (typeof event.running === "boolean") {
             setCurrent((c) => (c ? { ...c, running: event.running! } : c));
+            timelineFoldRef.current = { ...timelineFoldRef.current, running: event.running };
           }
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
@@ -953,33 +875,16 @@ export function RescueWorkbench() {
           }
           break;
         case "background_task":
-          setChatItems((prev) => [...prev, {
-            key: nk(),
-            role: "notice",
-            kind: "info",
-            text: `后台任务 ${event.id ?? ""} ${event.status ?? "结束"}${event.command ? `：${event.command}` : ""}`,
-          }]);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           if (currentRef.current) {
             void rescueApi.openSession(currentRef.current.id)
               .then((sess) => setTasks(sess.tasks ?? []))
               .catch(() => {});
           }
           break;
-        case "model_step_started": {
-          const model = event.model;
-          if (model) {
-            setChatItems((prev) => {
-              let pos = -1;
-              for (let i = prev.length - 1; i >= 0; i--) {
-                const it = prev[i];
-                if (it.role === "assistant" && it.live) { pos = i; break; }
-              }
-              if (pos < 0) return [...prev, { key: nk(), role: "assistant", entries: [], live: true, model }];
-              return prev.map((it, i) => (i === pos && it.role === "assistant" && it.live ? { ...it, model } : it));
-            });
-          }
+        case "model_step_started":
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
-        }
         case "model_changed":
           if (event.model) setCurrent((c) => (c ? { ...c, model: event.model! } : c));
           if (event.connectionId) setCurrent((c) => (c ? { ...c, connectionId: event.connectionId } : c));
@@ -990,111 +895,29 @@ export function RescueWorkbench() {
             setDraftReasoningLevel(event.level);
           }
           break;
+        case "subagent_model_policy": {
+          if (currentRef.current) {
+            void rescueApi.openSession(currentRef.current.id)
+              .then((s) => setCurrent(s))
+              .catch(() => {});
+          }
+          break;
+        }
         case "mode_changed":
         case "permission_mode":
           if (event.mode) setCurrent((c) => (c ? { ...c, permissionMode: event.mode! } : c));
           break;
         case "subagent_start":
-          if (event.id) {
-            setAgents((prev) => {
-              const existing = prev[event.id!];
-              const callIds = [...(existing?.callIds ?? [])];
-              if (event.callId && !callIds.includes(event.callId)) callIds.push(event.callId);
-              const runs = [...(existing?.runs ?? [])];
-              if (event.taskId && !runs.some((run) => run.taskId === event.taskId)) {
-                runs.push({
-                  taskId: event.taskId,
-                  callId: event.callId,
-                  prompt: event.prompt ?? "",
-                  status: "running",
-                  startedAt: event.startedAt ?? Date.now(),
-                });
-              }
-              return {
-                ...prev,
-                [event.id!]: {
-                  ...existing,
-                  id: event.id!,
-                  description: event.description ?? existing?.description ?? "subagent",
-                  type: event.subagentType ?? existing?.type ?? "coder",
-                  status: "running",
-                  callId: event.callId ?? existing?.callId,
-                  callIds,
-                  prompt: event.prompt ?? existing?.prompt,
-                  taskId: event.taskId,
-                  runInBackground: event.runInBackground,
-                  resumed: event.resumed,
-                  runCount: event.runCount,
-                  stopReason: undefined,
-                  error: undefined,
-                  result: undefined,
-                  startedAt: event.startedAt,
-                  endedAt: undefined,
-                  model: event.model ?? existing?.model,
-                  reasoningLevel: event.reasoningLevel ?? existing?.reasoningLevel,
-                  entries: existing?.entries ?? [],
-                  runs,
-                },
-              };
-            });
-          }
-          break;
         case "subagent_thinking":
-          if (event.id) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              pushTimelineText(entries, "thinking", event.text ?? "")));
-          }
-          break;
         case "subagent_delta":
-          if (event.id) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              pushTimelineText(entries, "text", event.text ?? "")));
-          }
-          break;
         case "subagent_tool_request":
-          if (event.id && event.name) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              startToolForCall(entries, event.name!, safeParseObject(event.arguments),
-                event.callId)));
-          }
-          break;
         case "subagent_tool_result":
-          if (event.id && event.name) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              settleTimelineToolForCall(entries, event.name!, event.callId,
-                parseToolResult(event.result, !!event.isError))));
-          }
-          break;
         case "subagent_end":
-          if (event.id) {
-            setAgents((prev) => {
-              const existing = prev[event.id!] ?? {
-                id: event.id!, description: "subagent", type: "coder", status: "running", entries: [],
-              };
-              const status = event.status ?? "done";
-              return {
-                ...prev,
-                [event.id!]: {
-                  ...existing,
-                  status,
-                  result: event.result,
-                  taskId: event.taskId ?? existing.taskId,
-                  stopReason: event.stopReason,
-                  error: event.error,
-                  endedAt: event.endedAt,
-                  runs: existing.runs?.map((run) => (
-                    run.taskId === (event.taskId ?? existing.taskId)
-                      ? { ...run, status, result: event.result, endedAt: event.endedAt }
-                      : run
-                  )),
-                },
-              };
-            });
-            if (currentRef.current) {
-              void rescueApi.openSession(currentRef.current.id)
-                .then((sess) => setTasks(sess.tasks ?? []))
-                .catch(() => {});
-            }
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          if (event.type === "subagent_end" && currentRef.current) {
+            void rescueApi.openSession(currentRef.current.id)
+              .then((sess) => setTasks(sess.tasks ?? []))
+              .catch(() => {});
           }
           break;
         case "presented": {
@@ -1108,12 +931,8 @@ export function RescueWorkbench() {
           break;
         }
         case "compaction":
-          setChatItems((prev) => [...prev, {
-            key: nk(),
-            role: "notice",
-            kind: "compaction",
-            text: event.summary ?? "上下文已压缩",
-          }]);
+          if (typeof event.archiveCount === "number") setArchiveCount(event.archiveCount);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
         case "cancel_requested":
           stoppingRef.current = true;
@@ -1130,45 +949,26 @@ export function RescueWorkbench() {
           toolStartsRef.current = {};
           setApprovalQueue([]);
           setPlanRequest(null);
-          // 回合结束（含取消/出错）后不可能再有待回答的问题：卡片若还在就是
-          // 取消留下的僵尸卡，清掉。正常提交路径早已自行清除。
           setQuestion(null);
           setCurrent((c) => (c ? { ...c, running: false } : c));
-          setChatItems((prev) => prev
-            .map((item) => (item.role === "assistant"
-              ? { ...item, entries: item.live ? finishTurnEntries(item.entries) : item.entries, live: false }
-              : item))
-            .filter((item) => !(item.role === "assistant" && item.entries.length === 0)));
-          // 本轮结束，最后一块思考/工具组折起；仍停在底部。
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
         case "notice":
-          if (event.message) {
-            setChatItems((prev) => [...prev, {
-              key: nk(),
-              role: "notice",
-              kind: "info",
-              text: event.message!,
-            }]);
-          }
+          if (event.message) applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
         case "error":
           clearStopTimer();
           stoppingRef.current = false;
           setStopping(false);
-          setChatItems((prev) => [...prev, {
-            key: nk(),
-            role: "notice",
-            kind: "error",
-            text: event.message ?? "发生错误",
-          }]);
           setCurrent((c) => (c ? { ...c, running: false } : c));
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
         default:
           break;
       }
     },
-    [beginTool, clearStopTimer, endTool, flushDeltas, scrollBottom],
+    [applyFoldEvent, clearStopTimer, endTool, flushDeltas, scrollBottom],
   );
 
   const clearReconnectTimer = useCallback(() => {
@@ -1176,7 +976,7 @@ export function RescueWorkbench() {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
-  }, []);
+  }, [refreshSshCards, pushSshNotice]);
 
   const stopStream = useCallback(() => {
     clearReconnectTimer();
@@ -1265,12 +1065,17 @@ export function RescueWorkbench() {
 
   const applySession = useCallback((session: RescueSession, opts?: { keepPanels?: boolean }) => {
     setCurrent(session);
+    setArchiveCount(session.archiveCount ?? 0);
+    setArchiveOpen(false);
     toolStartsRef.current = {};
-    setChatItems(historyToChatItems(session));
+    const folded = stateFromSnapshot(session, nk);
+    setStagedQueue(session.stagedQueue ?? []);
+    timelineFoldRef.current = folded;
+    setChatItems(folded.items as unknown as ChatItem[]);
     setTodos(session.todos ?? []);
     setPlanMode(!!session.planMode);
     setTasks(session.tasks ?? []);
-    setAgents(agentsFromSession(session));
+    commitAgents(agentsFromSession(session));
     setDeliverables(session.deliverables ?? []);
     if (!opts?.keepPanels) {
       setAgentTabs([]);
@@ -1288,6 +1093,22 @@ export function RescueWorkbench() {
     setPlanRequest(session.pendingPlan ?? null);
   }, []);
   applySessionRef.current = applySession;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const cur = currentRef.current;
+      if (!cur || !cur.running || !runningRef.current) return;
+      const h = streamRef.current;
+      if (h && Date.now() - h.lastActivity() < 20_000) return;
+      // Lightweight liveness convergence when SSE is half-open or suspended.
+      void rescueApi.openSession(cur.id).then((session) => {
+        if (currentRef.current?.id !== cur.id || !session.running) {
+          setCurrent((c) => (c && session.id === c.id ? { ...c, running: !!session.running } : c));
+        }
+      }).catch(() => {});
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const openSession = useCallback(
     async (id: string) => {
@@ -1386,128 +1207,62 @@ export function RescueWorkbench() {
   }, [status?.running, stopStream]);
 
   const runCommand = useCallback(
-    async (raw: string) => {
-      const [cmd, ...rest] = raw.trim().split(/\s+/);
-      const arg = rest.join(" ");
-      const cur = currentRef.current;
-      if (cmd === "/new" || cmd === "/clear") {
-        await createNewSession();
-        return true;
-      }
-      if (cmd === "/sessions" || cmd === "/resume") {
-        void refreshSessionList();
-        setSidebarOpen(true);
-        return true;
-      }
-      if (cmd === "/title" || cmd === "/rename") {
-        if (!cur) {
-          toast("info", "当前还没有打开的会话");
-          return true;
-        }
-        if (!arg.trim()) {
-          toast("info", `当前会话标题：${cur.title}`);
-          return true;
-        }
-        try {
-          await rescueApi.renameSession(cur.id, arg.trim());
-          setSessions((prev) => prev.map((it) => it.id === cur.id ? { ...it, title: arg.trim() } : it));
-          setCurrent((c) => (c && c.id === cur.id ? { ...c, title: arg.trim() } : c));
-          toast("success", `已修改标题为「${arg.trim()}」`);
-        } catch (e) {
-          toast("error", e instanceof Error ? e.message : "修改标题失败");
-        }
-        return true;
-      }
-      if (cmd === "/status") {
-        setChatItems((prev) => [...prev, {
-          key: nk(),
-          role: "notice",
-          kind: "info",
-          text: `模型：${cur?.model ?? "—"} · 权限模式：${cur?.permissionMode ?? "—"}`
-            + ` · Plan：${planMode ? "开" : "关"} · 工作区：${cur?.workspace ?? status?.workspace ?? "—"}`,
-        }]);
-        return true;
-      }
-      if (cmd === "/help") {
-        setChatItems((prev) => [...prev, {
-          key: nk(),
-          role: "notice",
-          kind: "info",
-          text: COMPOSER_SLASH_COMMANDS.map((s) => `${s.cmd} ${s.desc}`).join(" · "),
-        }]);
-        return true;
-      }
-      if (cmd === "/plan") {
-        if (!cur) return true;
-        const next = arg === "on" ? true : arg === "off" ? false : !planMode;
-        await rescueApi.setPlanMode(cur.id, next);
-        setPlanMode(next);
-        return true;
-      }
-      if (cmd === "/compact") {
-        if (!cur) return true;
-        const updated = await rescueApi.compact(cur.id, arg || undefined);
-        applySession(updated);
-        return true;
-      }
-      if (cmd === "/undo") {
-        if (!cur) return true;
-        if (!arg.trim()) {
-          // 无参数：弹出历史用户轮次选择器（对齐 Kimi Code `/undo` 选择器）。
-          const hasUndoable = chatItemsRef.current.some((it) => it.role === "user" && it.turnOrdinal);
-          if (!hasUndoable) toast("info", "没有可撤回的用户提问");
-          else setUndoPickerOpen(true);
-          return true;
-        }
-        const count = Number(arg.trim());
-        if (!/^[1-9]\d*$/.test(arg.trim()) || !Number.isSafeInteger(count)) {
-          toast("error", "用法：/undo [正整数]，例如 /undo 2 撤回最近 2 轮");
-          return true;
-        }
-        try {
-          const updated = await rescueApi.undo(cur.id, { count });
-          applySession(updated, { keepPanels: true });
-          setAttachments(updated.undoAttachments ?? []);
-          composerRef.current?.setValue(updated.undoPrompt ?? "");
-          toast("success", "已撤销，原文已放回输入框");
-          return "keep"; // 已回填输入框，保留原文供修改
-        } catch (e) {
-          toast("error", e instanceof Error ? e.message : "撤销失败");
-          return true;
-        }
-      }
-      if (cmd === "/fork") {
-        if (!cur) return true;
-        const fork = await rescueApi.forkSession(cur.id);
+    (raw: string): Promise<boolean | "keep"> => runSlashCommand(raw, {
+      current: () => {
+        const c = currentRef.current;
+        return c
+          ? { id: c.id, title: c.title, model: c.model, permissionMode: c.permissionMode, workspace: c.workspace }
+          : null;
+      },
+      planMode: () => planMode,
+      workspaceFallback: () => status?.workspace ?? "—",
+      running: () => runningRef.current,
+      hasUndoablePrompt: () => chatItemsRef.current.some((it) => it.role === "user" && it.turnOrdinal),
+      notify: (kind, text) => toast(kind, text),
+      pushNotice: (text) => {
+        commitChatItems((prev) => [...prev, { key: nk(), role: "notice", kind: "info", text }]);
+      },
+      createNewSession: async () => { await createNewSession(); },
+      refreshSessionList: () => { void refreshSessionList(); },
+      openSidebar: () => setSidebarOpen(true),
+      onSessionRenamed: (id, title) => {
+        setSessions((prev) => prev.map((it) => it.id === id ? { ...it, title } : it));
+        setCurrent((c) => (c && c.id === id ? { ...c, title } : c));
+      },
+      applySession: (session, opts) => applySession(session, opts),
+      setPlanMode: async (id, on) => { await rescueApi.setPlanMode(id, on); },
+      onPlanModeChanged: (on) => setPlanMode(on),
+      setAttachments: (files) => setAttachments(files),
+      setComposerValue: (value) => composerRef.current?.setValue(value),
+      openUndoPicker: () => setUndoPickerOpen(true),
+      openSettings: (tab) => openSettings(tab),
+      onSessionForked: (fork) => {
         setSessions((prev) => [
           { id: fork.id, title: fork.title, model: fork.model, createdAt: Date.now(), running: false },
           ...prev,
         ]);
-        applySession(fork);
-        if (runningRef.current) await ensureStream(fork.id);
-        return true;
-      }
-      if (cmd === "/export") {
-        if (!cur) return true;
-        const { markdown } = await rescueApi.exportMd(cur.id);
+      },
+      ensureStream: async (id) => { await ensureStream(id); },
+      downloadMarkdown: (filename, markdown) => {
         const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = `${cur.title || "rescue"}.md`;
+        a.download = filename;
         a.click();
         URL.revokeObjectURL(a.href);
-        return true;
-      }
-      if (cmd === "/model") {
-        openSettings("models");
-        return true;
-      }
-      return false;
-    },
+      },
+      api: {
+        renameSession: (id, title) => rescueApi.renameSession(id, title),
+        compact: (id, instruction) => rescueApi.compact(id, instruction),
+        undo: (id, opts) => rescueApi.undo(id, opts),
+        fork: (id) => rescueApi.forkSession(id),
+        exportMd: (id) => rescueApi.exportMd(id),
+      },
+    }),
     [applySession, createNewSession, ensureStream, planMode, status?.workspace],
   );
 
-  const openSettings = useCallback((tab: "models" | "settings" | "appearance") => {
+  const openSettings = useCallback((tab: "models" | "settings" | "appearance" | "ssh") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
     if (tab === "settings") {
@@ -1657,25 +1412,22 @@ export function RescueWorkbench() {
     const pendingAttachments = attachments;
     const attachmentIds = pendingAttachments.map((a) => a.id);
     if (current?.running) {
-      const qKey = `opt-q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const submittedText = text;
       try {
-        setChatItems((prev) => appendOptimisticPrompt(prev,
-          { key: qKey, role: "user", text,
-            attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
-            turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 },
-          { key: `${qKey}-a`, role: "assistant", entries: [], live: true,
-            userTurnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 }));
-        await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
-        // 服务端确认接收后才清输入框与草稿（sending 期间 Composer 已拦截重复提交）。
+        // 不往正式对话流塞临时假气泡，只交给后端写入预备队列；服务端广播 staged_changed 后渲染队列卡片。
+        // 在返回前做一个本地乐观队列行，服务端回包/广播会立即以真实 ID 覆盖。
+        const optimisticId = "stg-local-" + Date.now();
+        setStagedQueue((prev) => [...prev, { id: optimisticId, kind: delivery === "steer" ? "steer" : "queue", text: submittedText, addedAt: Date.now() }]);
         composerRef.current?.clear();
         setAttachments([]);
-        followRef.current = true;
-        setDoneNotice(false);
-        scrollBottom();
+        await rescueApi.sendMessage(current.id, submittedText, { attachments: attachmentIds, delivery });
+        // 拉一次 openSession 确保本地乐观 ID 被服务端真实 stagedQueue 替换（避免服务端事件先到导致乐观行残留）
+        const sess = await rescueApi.openSession(current.id);
+        if (sess?.stagedQueue) setStagedQueue(sess.stagedQueue);
       } catch (e) {
-        setChatItems((prev) => rollbackOptimisticPrompt(prev, qKey, `${qKey}-a`));
+        setStagedQueue((prev) => prev.filter((it) => it.text !== submittedText));
         composerRef.current?.setValue(text);
-        toast("error", `排队/注入失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
+        toast("error", `加入预备队列失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
       }
       return;
     }
@@ -1695,7 +1447,7 @@ export function RescueWorkbench() {
           { id: created.id, title: created.title, model: created.model, createdAt: Date.now(), running: true },
           ...prev,
         ]);
-        setChatItems([]);
+        commitChatItems([]);
         applySession(created);
         target = created;
         await ensureStream(created.id);
@@ -1707,7 +1459,7 @@ export function RescueWorkbench() {
       optimisticKey = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const oUserKey = optimisticKey;
       const oAsstKey = `${optimisticKey}-asst`;
-      setChatItems((prev) => {
+      commitChatItems((prev) => {
         const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
         return appendOptimisticPrompt(prev,
           { key: oUserKey, role: "user", text,
@@ -1722,7 +1474,7 @@ export function RescueWorkbench() {
 
       const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
       if (!res.started) {
-        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, oAsstKey));
+        commitChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, oAsstKey));
         setCurrent((c) => (c ? { ...c, running: false } : c));
         toast("error", "当前会话仍有上一回合在执行（提示词已保留在输入框）");
         return;
@@ -1734,12 +1486,12 @@ export function RescueWorkbench() {
     } catch (e) {
       if (optimisticKey) {
         const oUserKey = optimisticKey;
-        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, `${oUserKey}-asst`));
+        commitChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, `${oUserKey}-asst`));
       }
       // 失败时回填原文并持久化为草稿，绝不丢字。
       composerRef.current?.setValue(text);
       clearDraft(null);
-      setChatItems((prev) => [...prev, {
+      commitChatItems((prev) => [...prev, {
         key: nk(),
         role: "notice",
         kind: "error",
@@ -1758,7 +1510,8 @@ export function RescueWorkbench() {
       if (!cur || !approvalId) return;
       const mapped = choice === 1 ? "once"
         : choice === 2 ? "session"
-          : choice === 3 ? "reject" : "reject_with_reason";
+          : choice === 3 ? "reject"
+            : choice === 5 ? "always" : "reject_with_reason";
       rescueApi
         .approve(cur.id, approvalId, mapped, choice === 4 ? reason : undefined)
         .then(() => setApprovalQueue((prev) => prev.filter((a) => a.approvalId !== approvalId)))
@@ -1832,7 +1585,7 @@ export function RescueWorkbench() {
   };
 
   const changedFiles = useMemo(() => {
-    const map = new Map<string, { kind: string; diff: string }>();
+    const map = new Map<string, { kind: string; diff: string; content?: string }>();
     for (const item of chatItems) {
       if (item.role !== "assistant") continue;
       for (const entry of item.entries) {
@@ -1843,7 +1596,9 @@ export function RescueWorkbench() {
         const diff = typeof result.diff === "string" ? result.diff
           : typeof result.output === "string" && result.output.includes("--- a/")
             ? result.output.slice(result.output.indexOf("--- a/")) : "";
-        map.set(path, { kind: entry.name === "Write" ? "写入" : "编辑", diff });
+        const content = entry.name === "Write" && typeof entry.args?.content === "string"
+          ? entry.args.content : undefined;
+        map.set(path, { kind: entry.name === "Write" ? "写入" : "编辑", diff, content });
       }
     }
     return Array.from(map.entries());
@@ -1881,125 +1636,8 @@ export function RescueWorkbench() {
     }
   }, [rightOpen, rightTab, current?.id, loadFiles]);
 
-  // 转码队列侧边栏：与面板转码队列共享同一个后端状态（2s 轮询）
-  interface TranscodeQueueJob {
-    id: string;
-    input: string;
-    output: string;
-    presetName?: string;
-    tool?: string;
-    state: string;
-    fraction?: number;
-    speed?: number;
-    fps?: number;
-    message?: string;
-    error?: string | null;
-    caps?: { start?: boolean; pause?: boolean; resume?: boolean; stop?: boolean; remove?: boolean };
-  }
-  const [transcodeQueue, setTranscodeQueue] = useState<{
-    runState?: string;
-    jobs: TranscodeQueueJob[];
-    runtime?: { version?: string; available?: boolean; kind?: string };
-  } | null>(null);
-  const [transcodeDisabled, setTranscodeDisabled] = useState(false);
-  const [transcodeBusy, setTranscodeBusy] = useState<string | null>(null);
-  const [transcodeError, setTranscodeError] = useState<string | null>(null);
-
-  const loadTranscodeQueue = useCallback(async () => {
-    try {
-      const res = await fetch(withBase("api/transcode/queue"), {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (res.status === 404) {
-        setTranscodeDisabled(true);
-        setTranscodeQueue(null);
-        return;
-      }
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      const data = (await res.json()) as NonNullable<typeof transcodeQueue>;
-      setTranscodeQueue(data);
-      setTranscodeDisabled(false);
-      setTranscodeError(null);
-    } catch (e) {
-      setTranscodeError(e instanceof Error ? e.message : "读取转码队列失败");
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!rightOpen || rightTab !== "transcode") return;
-    void loadTranscodeQueue();
-    const timer = window.setInterval(() => void loadTranscodeQueue(), 2000);
-    return () => window.clearInterval(timer);
-  }, [rightOpen, rightTab, loadTranscodeQueue]);
-
-  const postTranscode = useCallback(async (key: string, path: string, body?: unknown) => {
-    setTranscodeBusy(key);
-    setTranscodeError(null);
-    try {
-      const res = await fetch(withBase("api/transcode" + path), {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body ?? {}),
-      });
-      if (!res.ok) {
-        const txt = await res.text();
-        let msg = "HTTP " + res.status;
-        try { const j = JSON.parse(txt); if (j.error) msg = j.message || j.error; } catch { /* keep */ }
-        setTranscodeError(typeof msg === "string" ? msg : txt.slice(0, 200));
-      }
-      await loadTranscodeQueue();
-    } catch (e) {
-      setTranscodeError(e instanceof Error ? e.message : "操作失败");
-    } finally {
-      setTranscodeBusy(null);
-    }
-  }, [loadTranscodeQueue]);
-
-
-  const postTranscodeBatchRemove = useCallback(async (id: string) => {
-    setTranscodeBusy(id);
-    try {
-      await fetch(withBase("api/transcode/queue/action"), {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "remove", ids: [id] }),
-      });
-      await loadTranscodeQueue();
-    } finally {
-      setTranscodeBusy(null);
-    }
-  }, [loadTranscodeQueue]);
-
-  const enableTranscodeFeature = useCallback(async () => {
-    setTranscodeBusy("enable");
-    try {
-      // 先取条款哈希再确认开启
-      const featureRes = await fetch(withBase("api/transcode/feature"), { credentials: "same-origin" });
-      const feature = await featureRes.json() as { terms?: { version: number; text: string; hash?: string } };
-      // 直接调工具同源 enable 需要 scope；浏览器端走标准启用接口（拉取 terms 哈希）
-      const termsRes = await fetch(withBase("api/transcode/terms"), { credentials: "same-origin" });
-      const terms = await termsRes.json() as { version: number; sha256?: string; hash?: string; text: string };
-      let hash = terms.sha256 || terms.hash || feature.terms?.hash || "";
-      if (!hash) {
-        const bytes = new TextEncoder().encode(terms.text || "");
-        const digest = await crypto.subtle.digest("SHA-256", bytes);
-        hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
-      }
-      await postTranscode("enable", "/feature/enable", {
-        termsAcknowledged: true,
-        sawDeclineOption: true,
-        termsVersion: terms.version || feature.terms?.version || 1,
-        termsTextHash: hash,
-        uiVersion: "rescue-sidebar",
-      });
-    } catch (e) {
-      setTranscodeError(e instanceof Error ? e.message : "开启转码失败");
-      setTranscodeBusy(null);
-    }
-  }, [postTranscode]);
+  // 转码队列侧边栏已拆到 TranscodeQueuePanel（仅页签激活时 2s 轮询）
+  const transcodeQueueController = useTranscodeQueue(rightOpen && rightTab === "transcode");
 
   /// 上传一个附件到救援附件存储（服务端做类型/大小校验与 PDF/Office 文本抽取），
   /// 成功后进入待发送列表。与聊天页同一套限制：图片 20 MB，其它 50 MB，最多 8 个。
@@ -2336,7 +1974,7 @@ export function RescueWorkbench() {
       if (currentRef.current?.id === target.id) {
         stopStream();
         setCurrent(null);
-        setChatItems([]);
+        commitChatItems([]);
       }
     }).catch((err) => setError(err instanceof Error ? err.message : "删除失败"));
     setDeleteTarget(null);
@@ -2540,7 +2178,7 @@ export function RescueWorkbench() {
                       <div className="chat-msg-avatar studio-avatar-wrap">
                         <span className="studio-avatar"><BoltIcon size={17} /></span>
                       </div>
-                      <div className="chat-msg-body">
+                      <div className="chat-msg-body rw-assistant-body">
                         <div className="chat-msg-name">
                           应急 Agent
                           {(item.model || (item.live ? current?.model : undefined)) && (
@@ -2559,7 +2197,7 @@ export function RescueWorkbench() {
                               live={live}
                               agents={agentCards}
                               onOpenAgent={onOpenAgentByCall}
-                              textActions={(text) => <BubbleCopyActions text={text} />}
+                              variant="prose"
                               toolExtra={(items) => {
                                 const files = items.flatMap((it) => it.name === "present" && !it.pending ? presentedFromToolResult(it.result) : []);
                                 if (files.length === 0) return null;
@@ -2620,7 +2258,7 @@ export function RescueWorkbench() {
     const isDark = appearance.mode === "panel"
       ? resolvedDark
       : appearance.mode === "dark";
-    const meta = presetById(appearance.palette);
+    const meta = presetById(appearance.palette, appearance.customSeed);
     const seed = appearance.palette === "panel"
       ? (getSeed() || panelThemeSeed)
       : meta.seed;
@@ -2631,11 +2269,15 @@ export function RescueWorkbench() {
 
   const rwRootStyle = {
     ...rwResolved.vars,
+    ...(appearance.wallpaper && panelWallpaperUrl ? { backgroundImage: `url(${panelWallpaperUrl})` } : {}),
     "--rw-bubble-bg": rwResolved.bubbleBg ?? "",
     "--rw-user-bubble-bg": rwResolved.userBubbleBg ?? "",
     "--rw-wallpaper-scrim": rwResolved.scrimBg ?? "",
     "--rw-think-bg": rwResolved.thinkBg ?? "",
     "--rw-tool-bg": rwResolved.toolBg ?? "",
+    // 100 对应当前 90% 填充；最低 40 对应 36% 填充（即 0.9 * ratio）。
+    "--rw-card-fill-alpha": String(((appearance.chatBgOpacity ?? 100) / 100) * 0.9),
+    "--rw-card-blur": `${appearance.wallpaperBlur ?? 0}px`,
   } as CSSProperties;
 
   const rwRootClass = [
@@ -2836,6 +2478,11 @@ export function RescueWorkbench() {
                     </span>
                     <span className="rw-auth-card-arrow">›</span>
                   </button>
+                  <button className={`chat-foot-btn ripple-host ssh-foot-btn${sshNotice?.kind === "failed" ? " has-error" : sshCards.some((c) => c.connected) ? " has-online" : ""}`} onClick={() => openSettings("ssh")} title={sshNotice ? sshNotice.text : "管理 SSH 连接、私钥与主机卡片"}>
+                    <span className={`ssh-foot-dot ${sshNotice?.kind === "failed" ? "err" : sshCards.some((c) => c.connected && c.state === "ready") ? "on" : ""}`} />
+                    SSH{sshCards.some((c) => c.connected && c.state === "ready") ? ` · ${sshCards.filter((c) => c.connected && c.state === "ready").length}` : ""}
+                    {sshNotice?.kind === "connecting" ? " 连接中…" : sshNotice?.kind === "failed" ? " 有连接失败" : ""}
+                  </button>
                   <button className="chat-foot-btn ripple-host" onClick={() => openSettings("appearance")}>
                     外观
                   </button>
@@ -2886,6 +2533,19 @@ export function RescueWorkbench() {
             }}
           >
             {planMode ? "Plan 模式" : "Plan"}
+          </button>
+          <button
+            className={`rw-tag${current?.subagentModel ? " plan" : ""}`}
+            title="子 Agent 模型策略"
+            disabled={!current}
+            onClick={() => setSubModelDialogOpen(true)}
+          >
+            {(() => {
+              const n = current?.subagentModelPool?.length ?? 0;
+              return current?.subagentModelMode === "preferred" && n > 1
+                ? `子模型·${n}选`
+                : `子模型${current?.subagentModel ? `·${current.subagentModel}` : ""}`;
+            })()}
           </button>
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />
@@ -2952,6 +2612,16 @@ export function RescueWorkbench() {
             </div>
           )}
         </header>
+        {sshNotice && (
+          <div className={`ssh-notice-banner-row ${sshNotice.kind}`} role="status">
+            <span className="ssh-notice-dot" />
+            <span className="ssh-notice-text">{sshNotice.text}</span>
+            {sshNotice.kind === "failed" && (
+              <button type="button" className="btn btn-text" style={{ height: 24, fontSize: 12, marginLeft: "auto" }} onClick={() => openSettings("ssh")}>去检查</button>
+            )}
+            <button type="button" className="btn btn-text" style={{ height: 24, fontSize: 12 }} onClick={() => setSshNotice(null)}>×</button>
+          </div>
+        )}
 
         <main className="studio-body rescue-body">
           <div className="studio-create">
@@ -2995,18 +2665,30 @@ export function RescueWorkbench() {
                   <div className="rescue-empty-sub">还没有消息 —— 在下方输入开始对话</div>
                 </div>
               )}
-              {renderedItems.map((item) => (
-                <div key={item.key} className="rw-virtual-item">
-                  {renderChatItem(item)}
-                </div>
-              ))}
-              {running && (
-                <div className="studio-timeline-live rescue-working">
-                  <span className="studio-timeline-spinner" aria-hidden="true" />
-                  <span>{stopping ? "正在停止…" : "正在处理…"}</span>
-                </div>
-              )}
-              <div ref={bottomRef} />
+              <div className="rescue-chat-inner" ref={innerRef}>
+                {archiveCount > 0 && current && (
+                  <button
+                    type="button"
+                    className="btn btn-text rw-view-archive-banner"
+                    style={{ alignSelf: "center", fontSize: 12, border: "1px dashed var(--monet-outline-variant)", borderRadius: 999, padding: "4px 14px", marginBottom: 4 }}
+                    title="查看历次上下文压缩时被归档的早期消息原文"
+                    onClick={() => setArchiveOpen(true)}
+                  >
+                    查看归档上下文（{archiveCount} 条早期消息）
+                  </button>
+                )}
+                {renderedItems.map((item) => (
+                  <div key={item.key} className="rw-virtual-item">
+                    {renderChatItem(item)}
+                  </div>
+                ))}
+                {running && (
+                  <div className="studio-timeline-live rescue-working">
+                    <span className="studio-timeline-spinner" aria-hidden="true" />
+                    <span>{stopping ? "正在停止…" : "正在处理…"}</span>
+                  </div>
+                )}
+              </div>
             </div>
             {doneNotice && (
               <button
@@ -3019,6 +2701,35 @@ export function RescueWorkbench() {
               </button>
             )}
             </div>
+
+            {stagedQueue.length > 0 && (
+              <div className="rw-staged-box" aria-label="待发送预备队列">
+                <div className="rw-staged-head">
+                  <span>预备队列（{stagedQueue.length} 条等待处理）</span>
+                  <span className="rw-staged-hint">被模型读取后自动转入正式对话，未读前可撤回</span>
+                </div>
+                {stagedQueue.map((it) => (
+                  <div key={it.id} className="rw-staged-item">
+                    <span className="rw-staged-badge">{it.kind === "steer" ? "回合注入" : "排队下轮"}</span>
+                    <span className="rw-staged-text" title={it.text}>{it.text}</span>
+                    <span className="rw-staged-status">待读取</span>
+                    <button
+                      type="button"
+                      className="btn btn-text rw-staged-cancel"
+                      onClick={() => {
+                        if (it.id.startsWith("stg-local-") || !current) {
+                          setStagedQueue((prev) => prev.filter((x) => x.id !== it.id));
+                        } else {
+                          void rescueApi.cancelStaged(current.id, it.id).then((res) => {
+                            if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+                          }).catch(() => {});
+                        }
+                      }}
+                    >撤回</button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="rescue-dock">
               {tasks.some((t) => t.status === "running") && (
@@ -3099,8 +2810,9 @@ export function RescueWorkbench() {
               </div>
             )}
 
+            <div className="chat-composer-wrap chat-composer-wrap--conversation rescue-chat-composer-wrap">
             <div
-              className={`studio-composer rescue-composer${dragOver ? " is-dragging" : ""}`}
+              className={`chat-composer rescue-chat-composer${dragOver ? " is-dragging" : ""}`}
               onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => {
@@ -3243,6 +2955,24 @@ export function RescueWorkbench() {
                 </div>
               )}
             </div>
+            {sshNotice && sshNotice.kind === "connecting" && (
+              <div className="ssh-status-bar connecting" onClick={() => { openSettings("ssh"); }}>
+                <span className="ssh-plain-dot" /> {sshNotice.text}
+              </div>
+            )}
+            {sshCards.some((c) => c.connected && c.state === "ready") && (
+              <div className="ssh-status-bar" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理连接">
+                {sshCards.filter((c) => c.connected && c.state === "ready").map((c, i) => (
+                  <span key={c.id} className="ssh-status-bar-item">
+                    {i > 0 ? " · " : ""}
+                    <span className="ssh-plain-dot on" /> {c.username}@{c.host}
+                    {c.currentCommand ? `（执行中）` : ""}
+                  </span>
+                ))}
+                <span className="ssh-status-bar-link">SSH 管理 →</span>
+              </div>
+            )}
+            </div>
           </div>
         </main>
         </div>
@@ -3264,8 +2994,8 @@ export function RescueWorkbench() {
                 子 Agent {Object.keys(agents).length > 0 && <span className="rw-badge">{Object.keys(agents).length}</span>}
               </button>
               <button className={rightTab === "transcode" ? "active" : ""} onClick={() => setRightTab("transcode")} title="转码队列">
-                转码 {transcodeQueue && transcodeQueue.jobs.filter((j) => String(j.state).toLowerCase() === "running").length > 0 && (
-                  <span className="rw-badge">{transcodeQueue.jobs.filter((j) => String(j.state).toLowerCase() === "running").length}</span>
+                转码 {runningTranscodeCount(transcodeQueueController.queue) > 0 && (
+                  <span className="rw-badge">{runningTranscodeCount(transcodeQueueController.queue)}</span>
                 )}
               </button>
               {previewAttachment && (
@@ -3383,7 +3113,7 @@ export function RescueWorkbench() {
                     sources={EMPTY_SOURCES}
                     labelOf={labelOf}
                     live={agentView.status === "running"}
-                    textActions={(text) => <BubbleCopyActions text={text} />}
+                    variant="prose"
                   />
                   <FullAnswerCopyActions entries={agentView.entries} labelOf={labelOf} />
                 </>
@@ -3547,78 +3277,14 @@ export function RescueWorkbench() {
                     {diffPath === path && (
                       info.diff
                         ? <DiffPre text={info.diff} />
-                        : <div className="rw-empty-small">该工具没有附带 diff（可能是新建文件或旧会话）</div>
+                        : info.content !== undefined
+                          ? <WriteFileCard path={path} content={info.content} />
+                          : <div className="rw-empty-small">该工具没有附带 diff（旧会话未保留正文）</div>
                     )}
                   </div>
                 ))
               )}
-              {rightTab === "transcode" && (
-                <div className="rw-transcode-panel">
-                  {transcodeDisabled ? (
-                    <div className="rw-task-card">
-                      <div className="rw-task-head"><b>转码功能未开启</b></div>
-                      <div className="rw-empty-small" style={{ margin: "6px 0" }}>
-                        开启后可在此查看队列进度，也可让应急 Agent 帮你配置预设、排障和入队。
-                      </div>
-                      <button className="btn btn-raised" disabled={transcodeBusy === "enable"} onClick={() => void enableTranscodeFeature()}>
-                        {transcodeBusy === "enable" ? "开启中…" : "开启转码功能"}
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="rw-task-card" style={{ padding: "8px 10px" }}>
-                        <div className="rw-task-head">
-                          <b>队列：{transcodeQueue?.runState ?? "加载中"}</b>
-                          <span className="rw-mono" style={{ fontSize: 11 }}>
-                            {transcodeQueue?.runtime?.version || ""}
-                          </span>
-                        </div>
-                        <div className="rw-agent-card-foot" style={{ marginTop: 6 }}>
-                          <button className="btn btn-outline rw-agent-open" onClick={() => void postTranscode("start_q", "/queue/start")}>启动队列</button>
-                          <button className="btn btn-outline rw-agent-open" onClick={() => void postTranscode("pause_q", "/queue/pause")}>暂停调度</button>
-                          <button className="btn btn-outline rw-agent-open" onClick={() => void postTranscode("clear_q", "/queue/clear")}>清理已完成</button>
-                        </div>
-                      </div>
-                      {transcodeError && <div className="rw-form-warn" style={{ color: "var(--monet-error)", fontSize: 12 }}>{transcodeError}</div>}
-                      {!transcodeQueue || transcodeQueue.jobs.length === 0 ? (
-                        <div className="rw-empty-small" style={{ marginTop: 12 }}>
-                          队列暂无任务。可以让 Agent「帮我把媒体库里的某文件夹转成 H.265」，或点击左侧「文件」查看素材。
-                        </div>
-                      ) : transcodeQueue.jobs.map((job) => {
-                        const st = String(job.state).toLowerCase();
-                        const pct = job.fraction != null && job.fraction >= 0 ? Math.min(100, Math.round(job.fraction * 100)) : null;
-                        const busy = transcodeBusy === job.id;
-                        return (
-                          <div key={job.id} className="rw-task-card">
-                            <div className="rw-task-head">
-                              <b title={job.input}>{(job.input || job.tool || job.id).split("/").pop()}</b>
-                              <span className={`rw-tag ${st === "running" ? "on" : ""}`}>{st}</span>
-                            </div>
-                            <div className="rw-mono rw-task-cmd" title={job.output}>预设：{job.presetName || job.tool || job.presetName || "—"} → {job.output.split("/").pop()}</div>
-                            {pct !== null && (
-                              <div style={{ height: 5, borderRadius: 4, background: "var(--monet-surface-container-high)", margin: "6px 0", overflow: "hidden" }}>
-                                <div style={{ width: `${pct}%`, height: "100%", background: "var(--monet-primary)", transition: "width .4s" }} />
-                              </div>
-                            )}
-                            <div className="rw-mono" style={{ fontSize: 11, color: "var(--monet-on-surface-variant)" }}>
-                              {pct !== null ? `${pct}% ` : ""}{job.speed && job.speed > 0 ? `${job.speed.toFixed(2)}x ` : ""}{job.message || job.error || ""}
-                            </div>
-                            {(job.caps?.pause || job.caps?.resume || job.caps?.stop || job.caps?.remove || st === "failed" || st === "cancelled") && (
-                              <div className="rw-agent-card-foot" style={{ marginTop: 6 }}>
-                                {job.caps?.pause && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/pause`)}>暂停</button>}
-                                {job.caps?.resume && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/resume`)}>继续</button>}
-                                {job.caps?.stop && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/cancel`)}>停止</button>}
-                                {(st === "failed" || st === "cancelled" || st === "done") && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/retry`)}>重试</button>}
-                                                                {job.caps?.remove && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscodeBatchRemove(job.id)}>移除</button>}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </>
-                  )}
-                </div>
-              )}
+              {rightTab === "transcode" && <TranscodeQueuePanel controller={transcodeQueueController} />}
               {rightTab === "tasks" && (
                 tasks.length === 0 ? <div className="rw-empty-small">暂无任务</div> :
                 tasks.map((t) => (
@@ -3707,6 +3373,18 @@ export function RescueWorkbench() {
       </div>
 
 
+      {subModelDialogOpen && (
+        <Suspense fallback={null}>
+          <SubagentModelPolicyDialog
+            open={subModelDialogOpen}
+            session={current}
+            connections={bootstrap?.connections ?? []}
+            onClose={() => setSubModelDialogOpen(false)}
+            onUpdated={(updated) => setCurrent(updated)}
+            onError={(msg) => setError(msg)}
+          />
+        </Suspense>
+      )}
       <RwModal open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>
         <div className="rw-diag">
           <div className="rw-diag-section">
@@ -3741,10 +3419,10 @@ export function RescueWorkbench() {
 
       <RwModal
         open={settingsOpen}
-        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : "设置 · 授权与权限"}
+        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : settingsTab === "ssh" ? "设置 · SSH 连接" : "设置 · 授权与权限"}
         onClose={closeSettings}
         wide
-        className={settingsTab === "settings" ? "rw-modal-auth" : undefined}
+        className={settingsTab === "settings" ? "rw-modal-settings rw-modal-auth" : "rw-modal-settings"}
       >
         <div className="rescue-settings">
           <div className="rescue-settings-tabs">
@@ -3752,6 +3430,10 @@ export function RescueWorkbench() {
               className={`btn ${settingsTab === "models" ? "btn-raised" : "btn-text"}`}
               onClick={() => setSettingsTab("models")}
             >模型管理</button>
+            <button
+              className={`btn ${settingsTab === "ssh" ? "btn-raised" : "btn-text"}`}
+              onClick={() => { setSettingsTab("ssh"); void refreshSshCards(); }}
+            >SSH 连接{sshCards.some((c) => c.connected) ? ` (${sshCards.filter((c) => c.connected).length})` : ""}</button>
             <button
               className={`btn ${settingsTab === "appearance" ? "btn-raised" : "btn-text"}`}
               onClick={() => setSettingsTab("appearance")}
@@ -3775,8 +3457,17 @@ export function RescueWorkbench() {
               </p>
               <AccountsManager onClose={closeSettings} />
             </div>
+          ) : settingsTab === "ssh" ? (
+            <Suspense fallback={<div className="rw-loading">加载中…</div>}>
+              <SshHostCards
+                cards={sshCards}
+                history={sshHistory}
+                onChanged={refreshSshCards}
+                showFormInitially={true}
+              />
+            </Suspense>
           ) : settingsTab === "appearance" ? (
-            <RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} />
+            <Suspense fallback={<div className="rw-loading">加载中…</div>}><RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} /></Suspense>
           ) : (
             <div className="rw-settings">
             <div className="rw-auth-dialog">
@@ -3944,6 +3635,7 @@ export function RescueWorkbench() {
                 </details>
               </section>
 
+              <PermissionRulesPanel />
               <div className="rw-auth-footer">
                 <button
                   className="btn btn-text rw-auth-revoke"
@@ -3980,6 +3672,13 @@ export function RescueWorkbench() {
           )}
         </div>
       </RwModal>
+
+      <ContextArchiveDialog
+        sessionId={current?.id ?? null}
+        open={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        onCountUpdate={setArchiveCount}
+      />
 
       <RwModal open={workspaceModal} title="添加工作区" onClose={() => setWorkspaceModal(false)}>
         <div className="rw-form">

@@ -231,7 +231,124 @@ public final class ChatCapabilities {
     /// 只有模型确实声明了 `reasoning` 才返回可用挡位，否则 UI 不该出现选择器。
     public static ReasoningMode reasoningMode(Capabilities caps, String protocol,
                                               @Nullable String base, String model) {
-        return enforceAlwaysThinking(model, reasoningModeInternal(caps, protocol, base, model));
+        return enforceAlwaysThinking(model, normalizeVendorEffortLadder(model, reasoningModeInternal(caps, protocol, base, model)));
+    }
+
+    /**
+     * Vendor canonical effort ladders: several gateways (DeepSeek official, some
+     * DashScope proxies) silently MAP non-native levels (medium/xhigh -> high,
+     * minimal -> low) and return HTTP 200, which fooled the probe into recording
+     * alias levels as real, distinct choices. Collapse known alias levels down
+     * to each vendor's real ladder. Old probe rows in the DB become clean at read
+     * time too (no manual DB wipe required); probe write also calls this.
+     */
+    public static @Nullable ReasoningMode normalizeVendorEffortLadder(String model, @Nullable ReasoningMode mode) {
+        if (mode == null) return mode;
+        String id = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
+        String family = OpenAiProtocol.vendorFamily(model);
+        String dialect = mode.dialect();
+        boolean dashscopeDialect = ReasoningMode.DIALECT_DASHSCOPE.equals(dialect)
+                || ReasoningMode.DIALECT_DASHSCOPE_TOGGLE.equals(dialect);
+        // 百炼 thinking_budget 方言的档位是预算映射标签，不走顶层 reasoning_effort 表。
+        if (dashscopeDialect) return mode;
+
+        if ("dashscope".equals(family) && !dashscopeDialect) {
+            if (org.hdsl.rescue.model.ReasoningParams.supportsQwenEffort(model)
+                    && (dialect.isEmpty() || ReasoningMode.DIALECT_EFFORT.equals(dialect))) {
+                List<String> qEff = org.hdsl.rescue.model.ReasoningParams.qwenEfforts(model);
+                List<String> full = new java.util.ArrayList<>();
+                if (mode.canDisable()) full.add("none");
+                full.addAll(qEff);
+                // 若原本 mode.efforts 含 "none" 前缀或不含 "none"（probe 风格），保持一致，交由 canDisable 驱动「关」
+                List<String> clean = mode.efforts().contains("none") ? full : qEff;
+                return new ReasoningMode("effort", mode.canDisable(), List.copyOf(clean),
+                        0, 0, mode.source(), ReasoningMode.DIALECT_EFFORT);
+            } else if (!org.hdsl.rescue.model.ReasoningParams.supportsQwenEffort(model)
+                    && dialect.isEmpty() && mode.efforts().contains("high")) {
+                // 老款只支持预算档：将旧的 4 档标签归一化为官方 3 档预算区间 low/medium/xhigh
+                return new ReasoningMode("effort", mode.canDisable(), List.of("low", "medium", "xhigh"),
+                        mode.minBudget(), mode.maxBudget(), mode.source(), ReasoningMode.DIALECT_DASHSCOPE);
+            }
+        }
+
+        List<String> officialEfforts = null;
+        Boolean officialCanDisable = null; // null = 尊重探针/手动对「能否关闭」的实测结果
+        String officialDialect = null;
+
+        if ("deepseek".equals(family) && id.contains("deepseek") && !id.contains("reasoner")
+                && (dialect.isEmpty() || ReasoningMode.DIALECT_EFFORT.equals(dialect))) {
+            // DeepSeek 官方思考模式：medium->high、xhigh->high 静默映射，真实只有 low/high/max。
+            officialEfforts = List.of("low", "high", "max");
+            officialDialect = ReasoningMode.DIALECT_EFFORT;
+        } else if ("minimax".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
+                officialEfforts = minimaxEfforts(); // low/medium/high/xhigh/max 真实五档
+                officialCanDisable = false;         // 官方文档：M4/M3.1-Flash 强制思考不可关
+                officialDialect = dialect.isEmpty() ? ReasoningMode.DIALECT_EFFORT : dialect;
+            } else if (org.hdsl.rescue.model.ReasoningParams.isMinimaxToggle(model)) {
+                // MiniMax M3：官方不支持深度调节（reasoning_effort 被忽略），只给开关。
+                if (!mode.efforts().isEmpty()) {
+                    return new ReasoningMode("toggle", true, List.of(), mode.minBudget(), mode.maxBudget(),
+                            mode.source(), ReasoningMode.DIALECT_THINKING);
+                }
+            }
+        } else if ("kimi".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
+                // K3.2 Flash 官方五档；能否关因网关而异（Kimi Code 口 none 实测可关），尊重探针 canDisable。
+                officialEfforts = List.of("low", "medium", "high", "xhigh", "max");
+                officialDialect = dialect.isEmpty() ? ReasoningMode.DIALECT_EFFORT : dialect;
+            } else if (org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
+                // k3 / k3.1-pro / k3.1-pro-highspeed：OpenAI 口官方 low/high/max 三档；
+                // Anthropic 口若是纯开关 toggle（efforts 为空）则保持开关，不硬塞档位。
+                if (mode.efforts().isEmpty() && "toggle".equals(mode.kind())) {
+                    return mode;
+                }
+                if (ReasoningMode.DIALECT_EFFORT.equals(dialect) || dialect.isEmpty()) {
+                    officialEfforts = List.of("low", "high", "max");
+                    officialDialect = ReasoningMode.DIALECT_EFFORT;
+                } else if (mode.efforts().isEmpty() && ReasoningMode.DIALECT_THINKING.equals(dialect)) {
+                    // Anthropic 口 K3 纯开关（enabled/disabled），没有 effort 档位，保持 toggle 不塞档位。
+                    return mode;
+                }
+            } else if (id.contains("k2.6") || id.contains("k2.7")) {
+                // K2.6/K2.7 官方不支持 reasoning_effort：只有开关。
+                if (!mode.efforts().isEmpty()) {
+                    return new ReasoningMode("toggle", true, List.of(), 0, 0, mode.source(), mode.dialect());
+                }
+            }
+        } else if ("zhipu".equals(family) && org.hdsl.rescue.model.ReasoningParams.supportsZhipuEffort(model)) {
+            // 智谱官方核心参数文档：
+            //   GLM-5.2 接受 low/medium/high/xhigh/max，但 low 与 medium 都映射为 high、xhigh 映射为 max，
+            //   真实不重复强度档只有 high / max（外加 off 关闭思考）。
+            //   GLM-5.3 / 5.4 只支持 low/high/max 且强制思考不可禁用（disabled 会报错）。
+            boolean glm52 = id.matches(".*glm-5\\.2(?:-.*)?$");
+            if (glm52 && (dialect.isEmpty() || ReasoningMode.DIALECT_EFFORT.equals(dialect) || ReasoningMode.DIALECT_THINKING.equals(dialect))) {
+                officialEfforts = List.of("high", "max");
+                officialDialect = ReasoningMode.DIALECT_EFFORT;
+            } else if (dialect.isEmpty() || ReasoningMode.DIALECT_EFFORT.equals(dialect) || ReasoningMode.DIALECT_THINKING.equals(dialect)) {
+                officialEfforts = List.of("low", "high", "max");
+                officialCanDisable = false;
+                officialDialect = ReasoningMode.DIALECT_EFFORT;
+            }
+        }
+
+        if (officialEfforts != null) {
+            // 仅当原本 mode 就是 effort 类（或 dialect 为空需要补齐）时才替换档位；保留原 kind/dialect（如 output-config-effort 或 DeepSeek Anthropic 的 toggle）
+            if ("toggle".equals(mode.kind()) && !mode.efforts().isEmpty()) {
+                // 探针把开关模型误塞了档位（如 MiniMax M3），交给上面的 toggle 特例；其余非误判 toggle 保持 kind
+            }
+            boolean kindWasToggle = "toggle".equals(mode.kind()) && officialCanDisable == null
+                    && !("deepseek".equals(family) && ReasoningMode.DIALECT_EFFORT.equals(dialect));
+            if (kindWasToggle) return mode;
+            String kind = "effort";
+            boolean canDisable = officialCanDisable != null ? officialCanDisable : mode.canDisable();
+            java.util.List<String> effList = new java.util.ArrayList<>();
+            if (canDisable && mode.efforts().contains("none")) effList.add("none");
+            effList.addAll(officialEfforts);
+            return new ReasoningMode(kind, canDisable, List.copyOf(effList),
+                    mode.minBudget(), mode.maxBudget(), mode.source(), officialDialect);
+        }
+        return mode;
     }
 
     /// 官方明确「始终思考、不支持关闭」的模型（MiniMax M4/M4-Highspeed/M3.1-Flash、
@@ -242,8 +359,7 @@ public final class ChatCapabilities {
         if (mode == null || !mode.canDisable()) {
             return mode;
         }
-        boolean always = org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)
-                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model);
+        boolean always = org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model);
         if (!always) {
             return mode;
         }
@@ -287,16 +403,16 @@ public final class ChatCapabilities {
                         ReasoningMode.DIALECT_ADAPTIVE_THINKING);
             }
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
-                // K3.2 Flash 官方：始终开启思考（不支持关闭），五档 effort。
-                // 不发 thinking.disabled（400），也不依赖 Kimi Code 网关的 effort=none 静默映射。
-                return new ReasoningMode("effort", false,
+                // 2026-12-22 实测 Kimi Code Anthropic 口 output_config.effort=none 可 0 思考关闭（默认给可关，
+                // 若某端点不支持，运行后探针实测会覆盖 canDisable）。
+                return new ReasoningMode("effort", true,
                         org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
                         0, 0, "vendor", ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
             }
             if ("kimi".equals(family) && org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
-                // 老 K3 在 Anthropic 兼容口：thinking.type=disabled 实测可关（发 disabled 而非 budget）。
+                // 老 K3 在 Anthropic 兼容口是 enabled/disabled 纯开关（不是 adaptive）。
                 return new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor",
-                        ReasoningMode.DIALECT_ADAPTIVE_THINKING);
+                        ReasoningMode.DIALECT_THINKING);
             }
             return new ReasoningMode("budget", true, List.of(),
                     Math.max(1_024, min), max > 0 ? Math.min(max, 32_768) : 32_768,
@@ -313,7 +429,7 @@ public final class ChatCapabilities {
         if ("zhipu".equals(family)) {
             if (org.hdsl.rescue.model.ReasoningParams.supportsZhipuEffort(model)) {
                 List<String> values = declared.isEmpty()
-                        ? List.of("low", "medium", "high", "max") : declared;
+                        ? List.of("low", "high", "max") : declared;
                 return new ReasoningMode("effort", true, values, 0, 0,
                         entry == null ? "vendor" : "catalog");
             }
@@ -324,8 +440,8 @@ public final class ChatCapabilities {
         // K3.2 Flash 五档 low/medium/high/xhigh/max 且可关（none）；K2.6/K2.7 是开关。
         if ("kimi".equals(family)) {
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
-                // 官方 reasoning_effort 五档，默认 max，不支持关闭（off 不发字段）
-                return new ReasoningMode("effort", false,
+                // K3.2 Flash 五档；默认可关（Kimi Code 口 effort=none 实测 0 思考），不支持的公开 API 网关由探针实测写回 false
+                return new ReasoningMode("effort", true,
                         org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
                         0, 0, "vendor", ReasoningMode.DIALECT_EFFORT);
             }
@@ -364,11 +480,17 @@ public final class ChatCapabilities {
             return new ReasoningMode("effort", true, List.copyOf(values),
                     0, 0, entry == null ? "vendor" : "catalog");
         }
-        // 百炼/通义用 enable_thinking + thinking_budget；对用户仍然呈现强度档
+        // 千问优先原生 reasoning_effort（qwen4-max/35b 为 low/high/xhigh；qwen3.8 与 qwen3.6-flash 为 low/medium/xhigh）；
+        // 其余老款 Qwen 才退回 thinking_budget（三档预算标签 low=4096 / medium=16384 / xhigh=262144）。
         if ("dashscope".equals(family)) {
-            List<String> values = declared.isEmpty() ? List.of("low", "medium", "high", "xhigh") : declared;
+            if (org.hdsl.rescue.model.ReasoningParams.supportsQwenEffort(model)) {
+                return new ReasoningMode("effort", true,
+                        org.hdsl.rescue.model.ReasoningParams.qwenEfforts(model), 0, 0, "vendor",
+                        ReasoningMode.DIALECT_EFFORT);
+            }
+            List<String> values = List.of("low", "medium", "xhigh");
             return new ReasoningMode("effort", true, values, 0, 0,
-                    entry == null ? "vendor" : "catalog");
+                    entry == null ? "vendor" : "catalog", ReasoningMode.DIALECT_DASHSCOPE);
         }
         // 其余 OpenAI 兼容端点：reasoning_effort。预算类声明也按强度呈现，
         // 因为我们的编码器只对 Anthropic 发 budget_tokens。

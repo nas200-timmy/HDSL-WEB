@@ -127,7 +127,18 @@ public final class ReasoningParams {
             }
         }
 
-        // DashScope / Qwen (compatible-mode extension fields)
+        // 千问优先原生 reasoning_effort（官方支持档位的型号）：仅当端点不支持 effort（方言为 dashscope）才退回预算
+        if ("dashscope".equals(family) && !ReasoningMode.DIALECT_DASHSCOPE.equals(dialect)
+                && !ReasoningMode.DIALECT_DASHSCOPE_TOGGLE.equals(dialect)
+                && supportsQwenEffort(model)) {
+            if (off) {
+                if (canDisable) body.addProperty("reasoning_effort", "none");
+                return;
+            }
+            body.addProperty("reasoning_effort", on ? qwenDefaultEffort(model) : mapEffort(mode, normalized));
+            return;
+        }
+        // DashScope / Qwen thinking_budget（仅不支持 reasoning_effort 的老款 Qwen 或探针确认退回预算时）
         if ("dashscope".equals(family) || ReasoningMode.DIALECT_DASHSCOPE.equals(dialect)) {
             if (off) {
                 if (!canDisable) {
@@ -138,7 +149,7 @@ public final class ReasoningParams {
             }
             body.addProperty("enable_thinking", true);
             if (!on) {
-                body.addProperty("thinking_budget", budgetFor(normalized, mode));
+                body.addProperty("thinking_budget", qwenBudgetFor(normalized, mode));
             }
             // 只发 DashScope 方言，不再同时补 reasoning_effort：百炼端点明确拒绝
             // `'reasoning_effort' and 'thinking_budget' cannot be set simultaneously`
@@ -168,7 +179,6 @@ public final class ReasoningParams {
         if ("kimi".equals(family)) {
             if (isKimiK32Flash(model)) {
                 if (off) {
-                    // K3.2 Flash 官方始终思考：off 不发字段（不依赖网关 none 映射）
                     return;
                 }
                 body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
@@ -275,6 +285,34 @@ public final class ReasoningParams {
                 || value.contains("-qwen") || value.contains("qwen3") || value.contains("qwen4");
     }
 
+    /// 阿里云百炼官方《OpenAI 兼容-Chat》文档：支持原生 reasoning_effort 档位（而非仅 thinking_budget）
+    /// 的千问型号。qwen4-max / qwen4-35b-a3b 为 low/high/xhigh；qwen3.8 系列（max/flash/27b/2.4t-a95b/
+    /// omni-flash）与 qwen3.6-flash 为 low/medium/xhigh。其余老款 Qwen3 / Qwen3.5 只支持 thinking_budget。
+    public static boolean supportsQwenEffort(@Nullable String model) {
+        if (!isQwenModel(model)) return false;
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        int slash = id.lastIndexOf('/');
+        if (slash >= 0) id = id.substring(slash + 1);
+        return id.startsWith("qwen4-max") || id.startsWith("qwen4-35b-a3b")
+                || id.startsWith("qwen3.8-max") || id.startsWith("qwen3.8-flash")
+                || id.startsWith("qwen3.8-27b") || id.startsWith("qwen3.8-2.4t-a95b")
+                || id.startsWith("qwen3.8-omni-flash") || id.startsWith("qwen3.6-flash");
+    }
+
+    /// 官方 reasoning_effort 真实档位：qwen4 系为 low/high/xhigh；qwen3.8 / qwen3.6-flash 为 low/medium/xhigh。
+    private static String qwenDefaultEffort(String model) {
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        return id.contains("qwen4-") ? "high" : "xhigh";
+    }
+
+    public static java.util.List<String> qwenEfforts(@Nullable String model) {
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        int slash = id.lastIndexOf('/');
+        if (slash >= 0) id = id.substring(slash + 1);
+        if (id.startsWith("qwen4-")) return java.util.List.of("low", "high", "xhigh");
+        return java.util.List.of("low", "medium", "xhigh");
+    }
+
     /// Applies the thinking level to an Anthropic Messages request body and
     /// returns the `max_tokens` to use (raised to fit the budget when thinking
     /// is on). Mirrors `AnthropicProtocol.prepare`.
@@ -288,9 +326,12 @@ public final class ReasoningParams {
         // MiniMax Anthropic 兼容接口：输出深度用 output_config.effort，
         // M3 开关用 thinking.type=adaptive/disabled（不是 Claude 的 enabled+budget_tokens）。
         boolean minimax = isMinimaxModel(model);
-        if (ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+        boolean explicitDialect = !dialect.isEmpty()
+                && !ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+                && !ReasoningMode.DIALECT_NONE.equals(dialect);
+        if (!explicitDialect && (ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
                 || isKimiK32Flash(model)
-                || (minimax && isMinimaxForcedEffort(model) && dialect.isEmpty())) {
+                || (minimax && isMinimaxForcedEffort(model) && dialect.isEmpty()))) {
             // output_config.effort：MiniMax 强制思考（off 不发字段）；Kimi 若探测 canDisable 则 off 发 none。
             if (off) {
                 if (canDisable) {
@@ -309,7 +350,23 @@ public final class ReasoningParams {
             return maxTokens;
         }
         if (ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)
-                || (minimax && dialect.isEmpty() && (isMinimaxToggle(model) || !isMinimaxForcedEffort(model)))) {
+                || ReasoningMode.DIALECT_THINKING.equals(dialect)) {
+            boolean adaptive = minimax;
+            if (off) {
+                if (!canDisable) {
+                    return maxTokens;
+                }
+                JsonObject thinkingBody = new JsonObject();
+                thinkingBody.addProperty("type", "disabled");
+                body.add("thinking", thinkingBody);
+                return maxTokens;
+            }
+            JsonObject thinkingBody = new JsonObject();
+            thinkingBody.addProperty("type", adaptive ? "adaptive" : "enabled");
+            body.add("thinking", thinkingBody);
+            return maxTokens;
+        }
+        if (minimax && dialect.isEmpty() && (isMinimaxToggle(model) || !isMinimaxForcedEffort(model))) {
             if (off) {
                 if (!canDisable) {
                     return maxTokens;
@@ -511,7 +568,7 @@ public final class ReasoningParams {
 
     /// Budget in tokens for a level (used by DashScope and Anthropic).
     static int budgetFor(@Nullable String level, @Nullable ReasoningMode mode) {
-        String value = level == null ? "" : level.trim().toLowerCase(Locale.ROOT);
+        String value = level == null ? "" : level.trim().toLowerCase(java.util.Locale.ROOT);
         int budget = switch (value) {
             case "low" -> 1_024;
             case "high" -> 16_384;
@@ -519,12 +576,23 @@ public final class ReasoningParams {
             default -> 4_096;
         };
         if (mode != null) {
-            if (mode.minBudget() > 0) {
-                budget = Math.max(budget, mode.minBudget());
-            }
-            if (mode.maxBudget() > 0) {
-                budget = Math.min(budget, mode.maxBudget());
-            }
+            if (mode.minBudget() > 0) budget = Math.max(budget, mode.minBudget());
+            if (mode.maxBudget() > 0) budget = Math.min(budget, mode.maxBudget());
+        }
+        return budget;
+    }
+
+    /// 千问 thinking_budget 官方档位预算区间（用于不支持 reasoning_effort 的老款 Qwen）：
+    /// low=4096（官方 0~4096 区间）、medium=16384（官方 4097~16384 区间）、xhigh=262144（官方最高档）。
+    private static int qwenBudgetFor(String normalized, @Nullable ReasoningMode mode) {
+        int budget = switch (normalized) {
+            case "low", "minimal" -> 4_096;
+            case "medium" -> 16_384;
+            default -> 262_144;
+        };
+        if (mode != null) {
+            if (mode.minBudget() > 0) budget = Math.max(budget, mode.minBudget());
+            if (mode.maxBudget() > 0) budget = Math.min(budget, mode.maxBudget());
         }
         return budget;
     }

@@ -26,11 +26,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/// Sets the model the harness starts with, by editing two keys of its settings file.
+/// Sets the model the harness starts with: in `settings.yaml` before dsh 0.4, and directly in the
+/// profile's `cordis.patch.yml` `agent-default-model` entry from 0.4 on, where `settings.yaml` is a
+/// removed legacy document that is renamed to `.imported` on first boot. For an `acp` profile, which
+/// reads its own `acp` entry's `config.provider`/`config.model` rather than `agent-default-model`,
+/// [#applyAcpDefault] writes that row too.
 ///
 /// A route in the profile's patch layer says what the harness is offered; it does not make the
 /// harness *use* it. Which supplier and model to start on is recorded in one place, the
@@ -114,6 +121,123 @@ public final class DshDefaultModel {
         } catch (IOException e) {
             throw new DshException("Failed to set the default model in " + file, e);
         }
+    }
+
+    private static final String ENTRY_NAME = "@deepseek-ai/dsh-agent-default-model";
+    private static final String ACP_ENTRY = "acp";
+    private static final String ACP_ENTRY_NAME = "@deepseek-ai/dsh-acp";
+
+    /// Whether this harness release keeps settings in the profile patch instead of `settings.yaml`.
+    ///
+    /// dsh 0.4 removed `settings.yaml`: on boot its `settings` service renames the file to
+    /// `settings.yaml.imported` and imports each section into profile entry config. Writing to
+    /// `settings.yaml` on 0.4 both fights that one-shot import and is scoped to the home rather than
+    /// to one profile.
+    ///
+    /// @param dshVersion the harness version, or `null` when unknown
+    /// @return true from 0.4.0-0 (every 0.4 alpha, rc and stable) upwards
+    public static boolean usesProfilePatch(@Nullable String dshVersion) {
+        return dshVersion != null && !dshVersion.isBlank()
+                && DshPluginRequirements.satisfies(">=0.4.0-0", dshVersion.trim());
+    }
+
+    /// Points a launch's profile at a route's model, in whichever store this harness version reads.
+    ///
+    /// @param home       the `DSH_HOME`
+    /// @param profile    the profile being booted
+    /// @param dshVersion the harness version, or `null` when unknown (falls back to `settings.yaml`)
+    /// @param provider   the route name
+    /// @param model      the model id, or `null`/blank to leave the store alone
+    /// @return whether the store names (or now names) this provider and model
+    /// @throws DshException when the store cannot be read or written
+    public static boolean applyForProfile(Path home, String profile, @Nullable String dshVersion,
+                                          String provider, @Nullable String model) throws DshException {
+        if (!usesProfilePatch(dshVersion)) {
+            return apply(home, provider, model);
+        }
+        if (model == null || model.isBlank()) {
+            return false;
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("provider", provider);
+        values.put("model", model.trim());
+        return DshProfilePatch.putScalars(DshPluginPatch.patchFile(home, profile), SECTION,
+                ENTRY_NAME, values).changed();
+    }
+
+    /// Sets the model an ACP profile starts a new session with.
+    ///
+    /// `dsh-acp` builds `agentOptions` from its own `acp` entry's `config.provider`/`config.model`,
+    /// whose bundle default is `deepseek-official` / `deepseek-v4-flash` — it never consults
+    /// `agent-default-model`. A route handed to `acp` must therefore be written here or `session/new`
+    /// starts on official DeepSeek with no official key.
+    ///
+    /// @param home     the `DSH_HOME`
+    /// @param profile  the ACP profile's name
+    /// @param provider the route name
+    /// @param model    the model id, or `null`/blank to leave it alone
+    /// @return whether the patch changed
+    /// @throws DshException when the patch cannot be read or written
+    public static boolean applyAcpDefault(Path home, String profile, String provider,
+                                          @Nullable String model) throws DshException {
+        if (model == null || model.isBlank()) {
+            return false;
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("provider", provider);
+        values.put("model", model.trim());
+        return DshProfilePatch.putScalars(DshPluginPatch.patchFile(home, profile), ACP_ENTRY,
+                ACP_ENTRY_NAME, values).changed();
+    }
+
+    /// Removes this launcher's default model from a profile's patch while it still names one of
+    /// `routes` (and is not `keepRoute`), so a route taken back cannot leave a dangling default.
+    ///
+    /// Also cleans the `acp` entry when `profile` is an ACP profile. A default naming a route the
+    /// person chose by hand is left untouched because it is not in `routes` or equals `keepRoute`.
+    ///
+    /// @param home      the `DSH_HOME`
+    /// @param profile   the profile whose patch layer to clean
+    /// @param routes    provider names that belong to the launcher
+    /// @param keepRoute a route the next step is about to write again, or `null`
+    /// @return whether the patch changed
+    /// @throws DshException when the patch cannot be read or written
+    public static boolean cleanProfileDefault(Path home, String profile, Collection<String> routes,
+                                              @Nullable String keepRoute) throws DshException {
+        Path patch = DshPluginPatch.patchFile(home, profile);
+        boolean changed = false;
+        String current = DshProfilePatch.scalar(patch, SECTION, "provider");
+        if (current != null && routes.contains(current) && !current.equals(keepRoute)) {
+            changed |= DshProfilePatch.removeScalars(patch, SECTION,
+                    List.of("provider", "model")).changed();
+        }
+        if (ACP_ENTRY.equals(profile)) {
+            String acpProvider = DshProfilePatch.scalar(patch, ACP_ENTRY, "provider");
+            if (acpProvider != null && routes.contains(acpProvider) && !acpProvider.equals(keepRoute)) {
+                changed |= DshProfilePatch.removeScalars(patch, ACP_ENTRY,
+                        List.of("provider", "model")).changed();
+            }
+        }
+        return changed;
+    }
+
+    /// Removes the ACP entry default only when it still names `route`.
+    ///
+    /// Used when a bridge hands its account route back: a person who has since switched the entry
+    /// to another supplier is never overwritten.
+    ///
+    /// @param home    the `DSH_HOME`
+    /// @param profile the ACP profile's name
+    /// @param route   the route being released
+    /// @return whether the patch changed
+    /// @throws DshException when the patch cannot be read or written
+    public static boolean removeAcpDefaultForRoute(Path home, String profile, String route)
+            throws DshException {
+        Path patch = DshPluginPatch.patchFile(home, profile);
+        if (!route.equals(DshProfilePatch.scalar(patch, ACP_ENTRY, "provider"))) {
+            return false;
+        }
+        return DshProfilePatch.removeScalars(patch, ACP_ENTRY, List.of("provider", "model")).changed();
     }
 
     /// Returns the provider a home's settings name, or `null`.

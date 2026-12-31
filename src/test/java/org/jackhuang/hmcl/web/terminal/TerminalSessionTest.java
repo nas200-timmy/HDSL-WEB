@@ -234,6 +234,64 @@ class TerminalSessionTest {
         assertEquals(0, doubleRuns.get(), "a listener must not be run twice");
     }
 
+    @Test
+    void failingViewerSelfDetachDuringBroadcastDoesNotKillSessionPump() throws Exception {
+        Pty pty = Pty.spawn(List.of("/bin/sh", "-c", "printf first; sleep 0.4; printf second; sleep 0.2; exit 0"),
+                Path.of("/tmp"), ENV, new PtySize(80, 24));
+        TerminalSession session = new TerminalSession("issue3", pty, 4096);
+        try {
+            TerminalSink failing = new TerminalSink() {
+                @Override public void data(byte[] bytes, int offset, int length) {
+                    session.detach(this); // simulates TerminalWebSocket.data() failure -> detach()
+                }
+                @Override public void exited(int code) { session.detach(this); }
+            };
+            Collector healthy = new Collector();
+            session.attach(failing);
+            session.attach(healthy);
+
+            healthy.await("second", Duration.ofSeconds(5));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (session.state() != TerminalSession.State.EXITED && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertEquals(TerminalSession.State.EXITED, session.state(), "session must settle to EXITED");
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void failingExitNotificationDoesNotSkipOtherViewersOrExitListeners() throws Exception {
+        Pty pty = Pty.spawn(List.of("/bin/sh", "-c", "read line; exit 4"), Path.of("/tmp"), ENV, new PtySize(80, 24));
+        TerminalSession session = new TerminalSession("issue3-exit", pty, 4096);
+        try {
+            TerminalSink failing = new TerminalSink() {
+                @Override public void data(byte[] bytes, int offset, int length) { }
+                @Override public void exited(int code) {
+                    session.detach(this);
+                    throw new RuntimeException("send exit frame failed");
+                }
+            };
+            Collector healthy = new Collector();
+            session.attach(failing);
+            session.attach(healthy);
+            java.util.concurrent.atomic.AtomicBoolean listenerRan = new java.util.concurrent.atomic.AtomicBoolean();
+            session.onExit(() -> listenerRan.set(true));
+
+            session.input().write("go\n".getBytes(StandardCharsets.UTF_8));
+            session.input().flush();
+            assertEquals(4, session.waitFor());
+            assertTrue(healthy.awaitExit(Duration.ofSeconds(3)), "healthy viewer still gets exit");
+            assertEquals(4, healthy.exitCode());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!listenerRan.get() && System.nanoTime() < deadline) Thread.sleep(10);
+            assertTrue(listenerRan.get(), "exit listener still runs");
+        } finally {
+            session.close();
+        }
+    }
+
     /// Package-private so the manager's multi-terminal test can reuse it: a sink that keeps
     /// what it was sent and can be waited on.
     static final class Collector implements TerminalSink {

@@ -32,6 +32,8 @@ acme4j = "3.5.1"
 # In-process git for patch application and ls-remote on hosts without a git binary.
 # Core only (no ssh.apache / MINA); Java 17 compatible 7.x line.
 jgit = "7.8.1.202611041320-r"
+# Pure-Java SSH client (outbound only, never an SSH server) for SshSession.
+jsch = "0.2.24"
 
 [libraries]
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
@@ -69,6 +71,7 @@ poi-ooxml = { module = "org.apache.poi:poi-ooxml", version.ref = "poi" }
 poi-scratchpad = { module = "org.apache.poi:poi-scratchpad", version.ref = "poi" }
 acme4j-client = { module = "org.shredzone.acme4j:acme4j-client", version.ref = "acme4j" }
 jgit-core = { module = "org.eclipse.jgit:org.eclipse.jgit", version.ref = "jgit" }
+jsch = { module = "com.github.mwiede:jsch", version.ref = "jsch" }
 
 [plugins]
 shadow = { id = "com.gradleup.shadow", version = "9.6.1" }

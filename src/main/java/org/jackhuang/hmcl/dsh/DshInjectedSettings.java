@@ -179,6 +179,15 @@ public final class DshInjectedSettings {
             ours.add(injecting);
         }
         ours.removeIf(route -> route == null || route.isBlank());
+        if (DshDefaultModel.usesProfilePatch(instance.version())) {
+            // dsh 0.4 keeps these settings in the profile patch and never leaves `settings.yaml`
+            // behind (it renames the file to `.imported` on boot). Clean the patch rows here.
+            if (ours.isEmpty()) {
+                return changed;
+            }
+            return DshDefaultModel.cleanProfileDefault(instance.homeDirectory(), patchProfile,
+                    ours, injecting) || changed;
+        }
         Path settings = settingsOf(instance);
         String text = read(settings);
         if (ours.isEmpty() || text.isEmpty()) {
@@ -255,6 +264,11 @@ public final class DshInjectedSettings {
     /// @throws DshException when the settings cannot be read or written
     public static boolean publish(DshInstance instance, String route, String apiKeyEnv)
             throws DshException {
+        if (DshDefaultModel.usesProfilePatch(instance.version())) {
+            // The full provider profile (apiKeyEnv included) is already in the profile's own
+            // `cordis.patch.yml` via DshAccountRoute, which is what the 0.4 editor reads.
+            return false;
+        }
         Path settings = settingsOf(instance);
         String text = read(settings);
         String block = YamlScalar.of(route) + ":\n  apiKeyEnv: " + YamlScalar.of(apiKeyEnv) + "\n";
@@ -298,6 +312,15 @@ public final class DshInjectedSettings {
         // ends there is usually no settings file left to read.
         boolean changed = stash.patchProfile() != null
                 && takeRouteBack(instance, stash.patchProfile(), stash.route());
+
+        if (DshDefaultModel.usesProfilePatch(instance.version())) {
+            if (stash.patchProfile() != null) {
+                changed |= DshDefaultModel.cleanProfileDefault(instance.homeDirectory(),
+                        stash.patchProfile(), List.of(stash.route()), null);
+            }
+            delete(note);
+            return changed;
+        }
 
         Path settings = settingsOf(instance);
         String text = read(settings);

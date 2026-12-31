@@ -4,7 +4,7 @@
  * 外壳（标题栏、返回、侧栏导航）交给面板 Decorator 与 RescueManagePage，
  * 这里只负责会话列表、流式时间线、工具卡片与输入框上方固定的四态审批卡。
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AddIcon, CloseIcon, LightbulbIcon, MenuIcon, SettingsIcon, WarningIcon } from "../components/icons";
 import { Dialog } from "../components/Dialog";
 import { withBase } from "../base";
@@ -23,6 +23,8 @@ import {
   type RescueStreamHandle,
 } from "./rescueApi";
 import "./rescue.css";
+
+const SubagentModelPolicyDialog = lazy(() => import("./SubagentModelPolicyDialog").then((m) => ({ default: m.SubagentModelPolicyDialog })));
 
 type ToolStatus = "running" | "done" | "error" | "rejected";
 
@@ -50,6 +52,7 @@ export function RescueChatPanel({
   const [input, setInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [subModelOpen, setSubModelOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [approval, setApproval] = useState<RescueEvent | null>(null);
@@ -487,6 +490,18 @@ export function RescueChatPanel({
             />
           )}
           {current && status.running && (
+            <button
+              className="btn btn-text ripple-host"
+              style={{ fontSize: 12, whiteSpace: "nowrap" }}
+              title={current.subagentModel
+                ? (current.subagentModelMode === "enforced" ? "子 Agent 强制限定：" : "子 Agent 常用模型：") + current.subagentModel
+                : "子 Agent 模型策略（跟随 / 常用 / 强制）"}
+              onClick={() => setSubModelOpen(true)}
+            >
+              子模型{current.subagentModel ? `·${current.subagentModel}` : ""}
+            </button>
+          )}
+          {current && status.running && (
             <select
               className="input rescue-mode-select"
               value={current.permissionMode}
@@ -645,6 +660,18 @@ export function RescueChatPanel({
         )}
       </section>
 
+      {subModelOpen && (
+        <Suspense fallback={null}>
+          <SubagentModelPolicyDialog
+            open={subModelOpen}
+            session={current}
+            connections={bootstrap?.connections ?? []}
+            onClose={() => setSubModelOpen(false)}
+            onUpdated={(updated) => setCurrent(updated)}
+            onError={(msg) => setError(msg)}
+          />
+        </Suspense>
+      )}
       <Dialog open={showNew} title="新建会话" onClose={() => setShowNew(false)}>
         {bootstrap ? (
           <NewSessionForm

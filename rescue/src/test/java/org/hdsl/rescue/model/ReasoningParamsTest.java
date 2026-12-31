@@ -108,29 +108,35 @@ class ReasoningParamsTest {
 
     @Test
     void qwenBehindGenericRelayAlsoGetsDashscopeThinkingFields() {
-        // Qwen 一律走 DashScope 方言（enable_thinking + thinking_budget），
-        // 无论端点域名是什么；不再同时发 reasoning_effort——百炼端点明确
-        // 拒绝两者并存（HTTP 400: reasoning_effort and thinking_budget
-        // cannot be set simultaneously）。
+        // 支持 reasoning_effort 的新千问（qwen4-max）优先走 reasoning_effort；老款（qwen3-max）才走预算方言
         JsonObject on = body();
         ReasoningParams.applyOpenAi(on, "https://relay.example.com/v1", "qwen4-max", "high", null);
-        assertTrue(on.get("enable_thinking").getAsBoolean());
-        assertEquals(16384, on.get("thinking_budget").getAsInt());
-        assertFalse(on.has("reasoning_effort"), "no mixed dialect: DashScope fields only");
+        assertEquals("high", on.get("reasoning_effort").getAsString());
+        assertFalse(on.has("enable_thinking"));
+        assertFalse(on.has("thinking_budget"));
+
+        JsonObject legacyOn = body();
+        ReasoningParams.applyOpenAi(legacyOn, "https://relay.example.com/v1", "qwen3-max", "high", null);
+        assertTrue(legacyOn.get("enable_thinking").getAsBoolean());
+        assertFalse(legacyOn.has("reasoning_effort"), "legacy qwen budget fallback: no mixed dialect");
 
         // 带厂商前缀与小写变体也认得出来
         JsonObject prefixed = body();
         ReasoningParams.applyOpenAi(prefixed, "https://relay.example.com/v1", "alibaba/Qwen3-Max", "low", null);
         assertTrue(prefixed.get("enable_thinking").getAsBoolean());
-        assertEquals(1024, prefixed.get("thinking_budget").getAsInt());
+        assertEquals(4096, prefixed.get("thinking_budget").getAsInt());
         assertFalse(prefixed.has("reasoning_effort"));
 
         // off：只发 enable_thinking=false，不带 reasoning_effort（同款 400 风险）
         JsonObject off = body();
-        ReasoningParams.applyOpenAi(off, "https://relay.example.com/v1", "qwen4-max", "off",
-                new ReasoningMode("effort", true, List.of("none", "low", "high"), 0, 0, "catalog"));
+        ReasoningParams.applyOpenAi(off, "https://relay.example.com/v1", "qwen3-max", "off",
+                new ReasoningMode("effort", true, List.of("low", "medium", "xhigh"), 0, 0, "catalog"));
         assertFalse(off.get("enable_thinking").getAsBoolean());
         assertFalse(off.has("reasoning_effort"));
+        JsonObject effOff = body();
+        ReasoningParams.applyOpenAi(effOff, "https://relay.example.com/v1", "qwen4-max", "off",
+                new ReasoningMode("effort", true, List.of("low", "high", "xhigh"), 0, 0, "probe"));
+        assertEquals("none", effOff.get("reasoning_effort").getAsString());
         assertFalse(off.has("thinking_budget"));
 
         // 非 qwen 模型不受影响：只有标准 reasoning_effort
@@ -174,7 +180,7 @@ class ReasoningParamsTest {
         ReasoningParams.applyOpenAi(on, "https://dashscope.aliyuncs.com/compatible-mode/v1",
                 "qwen3-max", "high", null);
         assertTrue(on.get("enable_thinking").getAsBoolean());
-        assertEquals(16384, on.get("thinking_budget").getAsInt());
+        assertEquals(262_144, on.get("thinking_budget").getAsInt(), "high 对应官方高档区间（16385~262144）");
 
         JsonObject off = body();
         ReasoningParams.applyOpenAi(off, "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -317,9 +323,8 @@ class ReasoningParamsTest {
         JsonObject qwen = body();
         ReasoningParams.applyOpenAi(qwen, "https://dashscope.aliyuncs.com/compatible-mode/v1",
                 "qwen4-max", "on", null);
-        assertTrue(qwen.get("enable_thinking").getAsBoolean());
-        assertFalse(qwen.has("thinking_budget"), "on leaves the budget to the endpoint default");
-        assertFalse(qwen.has("reasoning_effort"));
+        assertEquals("high", qwen.get("reasoning_effort").getAsString(), "qwen4-max on uses official default effort high");
+        assertFalse(qwen.has("thinking_budget"));
 
         JsonObject deepseek = body();
         ReasoningParams.applyOpenAi(deepseek, "https://api.deepseek.com", "deepseek-flash", "on", null);

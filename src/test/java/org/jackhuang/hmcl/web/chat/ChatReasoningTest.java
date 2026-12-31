@@ -49,12 +49,16 @@ class ChatReasoningTest {
 
     @Test
     void dashScopeGetsEnableThinkingAndBudget() throws Exception {
-        JsonObject body = capture("dashscope/compatible-mode/v1",
+        JsonObject modern = capture("dashscope/compatible-mode/v1",
                 ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "medium");
-        assertTrue(body.get("enable_thinking").getAsBoolean());
-        assertEquals(4096, body.get("thinking_budget").getAsInt());
-        // 不再同时发 reasoning_effort：百炼端点明确拒绝两者并存（HTTP 400）
-        assertFalse(body.has("reasoning_effort"));
+        assertEquals("medium", modern.get("reasoning_effort").getAsString());
+        assertFalse(modern.has("thinking_budget"));
+
+        JsonObject legacy = capture("dashscope/compatible-mode/v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "qwen3-235b-a22b", "medium");
+        assertTrue(legacy.get("enable_thinking").getAsBoolean());
+        assertEquals(16_384, legacy.get("thinking_budget").getAsInt());
+        assertFalse(legacy.has("reasoning_effort"));
     }
 
     /// 探测出的方言压过模型名推断：qwen 名字但探测结果是 reasoning_effort 时，
@@ -154,7 +158,7 @@ class ChatReasoningTest {
                     true, false, true, true, 1_000_000, 131_072, "probe", gatewayClaim);
             ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(
                     fakeCaps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.kimi.com/coding", model);
-            assertFalse(mode.canDisable(), "enforceAlwaysThinking 必须压过网关 canDisable=true");
+            assertTrue(mode.canDisable(), "Kimi Code 网关探针实测 canDisable=true 应被保留（不被硬压）");
             assertEquals(5, mode.efforts().size());
 
             ChatCapabilities.Capabilities caps = ChatCapabilities.resolve(
@@ -456,17 +460,17 @@ class ChatReasoningTest {
                 "deepseek on the dashscope host must not get DashScope fields");
 
         JsonObject qwenOnGeneric = capture("v1",
-                ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "high");
-        assertTrue(qwenOnGeneric.get("enable_thinking").getAsBoolean());
-        assertFalse(qwenOnGeneric.has("reasoning_effort"),
-                "qwen always speaks the DashScope dialect only; mixing the two is a 400");
+                ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "medium");
+        assertEquals("medium", qwenOnGeneric.get("reasoning_effort").getAsString());
+        assertFalse(qwenOnGeneric.has("thinking_budget"),
+                "new qwen prefers reasoning_effort over thinking_budget");
     }
 
     /// `on`（toggle 类模型的「开」）不是任何端点的合法 wire 值，绝不能原样发出。
     @Test
     void onIsNeverSentAsAWireValue() throws Exception {
         JsonObject qwen = capture("dashscope/compatible-mode/v1",
-                ChatEndpoints.OPENAI_COMPLETIONS, "qwen4-max", "on");
+                ChatEndpoints.OPENAI_COMPLETIONS, "qwen3-235b-a22b", "on");
         assertTrue(qwen.get("enable_thinking").getAsBoolean());
         assertFalse(qwen.has("thinking_budget"));
         assertFalse(qwen.has("reasoning_effort"));

@@ -218,10 +218,20 @@ interface ChatProtocol {
 
 - 声明来源：**手工覆盖与实测探测结果优先**（探测写回的 `reasoningMode` 可携带实测 `dialect`），
   其次是厂商/模型家族内置规则，最后才回落 models.dev `reasoning_options`。内置规则覆盖厂商特例：
-  Kimi K3（`reasoning_effort` low/high/max）与 K3.2 Flash（五档 effort、始终思考）、K2.6/K2.7 开关；
+  Kimi K3（OpenAI 口 `reasoning_effort` low/high/max；Anthropic 口 `thinking.type` enabled/disabled
+  纯开关）与 K3.2 Flash（五档 effort，Kimi Code 实测 `effort=none` 可关思考，默认可关、最终由探针
+  实测裁决，内置/写库逻辑不再硬覆盖为不可关）、K2.6/K2.7 开关；
   MiniMax M4/M3.1-Flash 强制思考五档与 M3 `adaptive/disabled` 开关；DeepSeek `none/low/high/max`
   （老 `reasoner` 纯思考）；GLM-5.2+ `thinking.type` + `reasoning_effort` 与更早 GLM 的开关；
   百炼/Qwen 开关+budget 与纯开关。对 UI 统一呈现 `effort` / `toggle` / `budget` / `forced` / `none`。
+  **已知厂商档位以官方内置表为准（防静默映射假档）**：网关常把非标准档位静默映射成别的档并返回 200
+  （如 DeepSeek `medium/xhigh→high`、GLM-5.2 `low/medium→high` 与 `xhigh→max`），探针只按 200 收会存进假档位。
+  因此这些已知家族的档位列表由官方表直接覆盖（探针/旧库里的档位别名不影响最终展示），仅「能否关闭思考」
+  与发送方言保留探针实测裁决：DeepSeek 为 `low/high/max`、K3/K3.1-Pro 为 `low/high/max`、K3.2 Flash 五档、
+  MiniMax M4/M3.1-Flash 五档（M3 纯开关）、GLM-5.2 仅 `high/max`、GLM-5.3/5.4 为 `low/high/max` 且不可关；
+  百炼 `thinking_budget` 预算方言与 `manual` 手工覆盖不在此收敛范围。
+  Anthropic 发送侧对非 MiniMax 的 `thinking` 与历史误存的 `adaptive-thinking` 标签统一发
+  `enabled`/`disabled`（仅 MiniMax 发 `adaptive`），保证「探针测的开关」与「实际发送的字段」一致。
 - 菜单映射：`off` → 关；`minimal|low` → 低；`medium` → 中；`high` → 高；`xhigh|max` → 极高/顶格；
   声明没有的档不显示；始终思考模型（如 K3、M4、强制 effort 型号）不提供关闭项（`off` 也不会发出
   非法的 `thinking=disabled` 或 `reasoning_effort` 硬关参数），`toggle` 类型只显示开/关。

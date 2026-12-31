@@ -13,6 +13,7 @@ import {
   AddCircleIcon, CheckIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, LightbulbIcon, PublicIcon, SearchIcon, TerminalIcon,
 } from "../components/icons";
 import { DiffView, diffStats } from "./DiffView";
+import { WriteFileCard } from "./WriteFileCard";
 import { ShellStep, shellCommandSummary, shellStepState } from "./ShellStep";
 
 export type TimelineEntry =
@@ -151,7 +152,7 @@ function formatMs(ms: number): string {
 }
 
 export const AssistantTimeline = memo(function AssistantTimeline({
-  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions, toolExtra,
+  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions, toolExtra, variant = "bubble",
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -167,16 +168,32 @@ export const AssistantTimeline = memo(function AssistantTimeline({
   textActions?: (text: string) => ReactNode;
   /** 可选：每组工具行正下方渲染的附加卡片（如 Rescue 的 present 交付卡片；不传则不渲染）。 */
   toolExtra?: (items: { name: string; result?: Record<string, unknown>; pending?: boolean }[]) => ReactNode;
+  /**
+   * bubble（默认）：正文包一层独立气泡卡，思考走 Markdown 渲染（Studio 保持原样）；
+   * prose：正文直接平铺成无框段落、思考用纯文本渲染，避免多步回复散成一堆卡片。
+   */
+  variant?: "bubble" | "prose";
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
   const doneCount = entries.filter((entry) => entry.kind === "tool" && !entry.pending).length;
+  const prose = variant === "prose";
 
   return (
     <div className="studio-timeline">
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1;
         if (block.kind === "text") {
+          if (prose) {
+            return (
+              <div className="studio-timeline-text-item is-prose" key={`t${index}`}>
+                <div className="studio-timeline-prose">
+                  <StreamingMarkdown content={block.text} streaming={live && isLast} citations={citations} sources={sources} breaks />
+                </div>
+                {textActions ? <div className="studio-timeline-text-actions">{textActions(block.text)}</div> : null}
+              </div>
+            );
+          }
           return (
             <div className="studio-timeline-text-item" key={`t${index}`}>
               <div className="chat-bubble studio-timeline-text">
@@ -190,7 +207,7 @@ export const AssistantTimeline = memo(function AssistantTimeline({
           // 只有最后一块思考才算「正在想」；前面的早已结束。
           return (
             <ThinkingBlock key={`k${index}`} text={block.text}
-              live={live && index === blocks.length - 1} />
+              live={live && index === blocks.length - 1} plain={prose} />
           );
         }
         if (block.kind === "agents") {
@@ -258,7 +275,7 @@ function useLiveOpen(autoOpen: boolean, live: boolean): [boolean, () => void] {
 
 /// 思考过程：是当前这一步时自动展开并滚到底；下一步开始（或本轮结束）自动折起。
 /// 手动点过就以手动为准。
-function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
+function ThinkingBlock({ text, live, plain = false }: { text: string; live: boolean; plain?: boolean }) {
   const [open, toggle] = useLiveOpen(live, live);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -283,7 +300,10 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
           ? <span className="studio-think-chars"><span className="studio-timeline-spinner" aria-hidden="true" />思考中…</span>
           : <span className="studio-think-chars">{text.length} 字</span>}
       </button>
-      {open && <div className="studio-think-body md-think-body" ref={bodyRef}><StreamingMarkdown content={text} streaming={live} className="studio-think-md" /></div>}
+      {open && (plain
+        ? <div className="studio-think-body studio-think-plain" ref={bodyRef}>{text}</div>
+        : <div className="studio-think-body md-think-body" ref={bodyRef}><StreamingMarkdown content={text} streaming={live} className="studio-think-md" /></div>
+      )}
     </div>
   );
 }
@@ -301,7 +321,12 @@ function ToolGroup({
   autoOpen: boolean;
   onOpenAgent?: (callId: string) => void;
 }) {
-  const [open, toggle] = useLiveOpen(autoOpen, live);
+  // 新建文件完成的那一下（该组是回合最后一块且整轮仍在跑）保持组展开，下一步开始就折回。
+  const hasCreatedWrite = items.some((item) =>
+    item.name === "Write" && !item.pending && !isFailure(item)
+    && (typeof item.args?.content === "string"
+        || (typeof item.result?.output === "string" && item.result.output.startsWith("created "))));
+  const [open, toggle] = useLiveOpen(autoOpen || (hasCreatedWrite && live), live);
   // 只有整轮仍在进行且项仍 pending 才算活跃运行；历史里残留的 pending 是中断孤儿。
   const activePending = turnLive ? items.filter((item) => item.pending).length : 0;
   const pendingCount = items.filter((item) => item.pending).length;
@@ -493,8 +518,13 @@ function ToolRow({
   const orphaned = item.pending && !turnLive;
   const interrupted = !!result.interrupted;
   const failed = isFailure(item);
-  // 失败行默认展开给人看原因（可手动折叠）；diff 仅在当前步骤自动展开。
-  const [open, toggle] = useLiveOpen(failed || diff !== "", live && !failed);
+  const createdWrite = item.name === "Write" && !diff && !failed
+    && (typeof item.args?.content === "string"
+        || (typeof result.output === "string" && result.output.startsWith("created ")));
+  const writePath = typeof item.args?.path === "string" ? item.args.path : "";
+  const writeContent = typeof item.args?.content === "string" ? item.args.content : null;
+  // 新建文件在运行期间及刚完成那一下保持展开并展示正文；diff 仅在该步骤 live 时自动展开（方案 2）。
+  const [open, toggle] = useLiveOpen(failed || diff !== "" || createdWrite, live && !failed);
   const plainOutput = Object.keys(result).every((key) => key === "output" || key === "truncated");
   const stats = diff ? diffStats(diff) : null;
   const created = item.name === "Write" && !diff && output.startsWith("created ");
@@ -564,7 +594,9 @@ function ToolRow({
           {(item.prepared && turnLive) ? (
             <div className="studio-muted studio-toolrow-waiting">等模型把参数写完…</div>
           ) : running ? (
-            Object.keys(item.args ?? {}).length > 0 ? (
+            createdWrite && writeContent !== null ? (
+              <WriteFileCard path={writePath} content={writeContent} />
+            ) : Object.keys(item.args ?? {}).length > 0 ? (
               <pre className="studio-step-result">{JSON.stringify(item.args, null, 2)}</pre>
             ) : (
               <div className="studio-muted studio-toolrow-waiting">没有参数。</div>
@@ -587,6 +619,8 @@ function ToolRow({
             <ShellStep result={{ ...result, output: formatToolOutputForDisplay(output) }} />
           ) : diff ? (
             <DiffView diff={diff} />
+          ) : createdWrite && writeContent !== null ? (
+            <WriteFileCard path={writePath} content={writeContent} />
           ) : plainOutput && output !== "" ? (
             <pre className="studio-step-result">{formatToolOutputForDisplay(output)}</pre>
           ) : (

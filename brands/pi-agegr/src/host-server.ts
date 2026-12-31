@@ -111,11 +111,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const outHeaders: Record<string, string> = {};
   response.headers.forEach((value, key) => {
     const lower = key.toLowerCase();
-    // Strip upstream hop-by-hop, cookie and clickjacking headers; Jetty adds its own security headers.
-    if (["set-cookie", "content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "x-frame-options", "content-security-policy", "strict-transport-security"].includes(lower)) return;
+    // Strip upstream hop-by-hop, cookie and X-Frame-Options headers. CSP must pass
+    // through: HTML preview relies on `Content-Security-Policy: sandbox ...` to keep
+    // escaped popups out of the panel's origin (frame-ancestors is CSP's job too).
+    if (["set-cookie", "content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "x-frame-options", "strict-transport-security"].includes(lower)) return;
     outHeaders[key] = value;
   });
-  // Never let agegr set frame/CSP headers that break embedding; same-origin panel already gated access.
+  // Same-origin panel session already gated access; framing is governed by upstream CSP.
   res.writeHead(response.status, outHeaders);
   if (!response.body || method === "HEAD") {
     res.end();

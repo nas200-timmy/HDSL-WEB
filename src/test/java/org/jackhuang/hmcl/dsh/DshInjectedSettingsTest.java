@@ -441,4 +441,24 @@ class DshInjectedSettingsTest {
         // the environment variable exists to avoid.
         assertFalse(json.contains("sk-"));
     }
+
+    @Test
+    void dsh04CleanRemovesProfilePatchDefaultWithoutCreatingSettingsYaml() throws Exception {
+        DshInstance dsh04 = new DshInstance("test", "0.4.0-rc.2", "web", home.toString(), "system",
+                DshHomeMode.CUSTOM, home.toString(), List.of(), Map.of(), null, null, null, 0, 0L);
+
+        assertFalse(DshInjectedSettings.publish(dsh04, "MCXCC", "ENV_NAME"));
+        assertFalse(Files.exists(settings()), "publish must not write legacy settings.yaml on 0.4");
+
+        DshDefaultModel.applyForProfile(home, "web", dsh04.version(), "MCXCC", "m1");
+        assertTrue(DshInjectedSettings.clean(dsh04, "web", List.of("MCXCC"), null));
+        assertNull(DshProfilePatch.scalar(DshPluginPatch.patchFile(home, "web"),
+                "agent-default-model", "provider"));
+
+        DshDefaultModel.applyForProfile(home, "web", dsh04.version(), "person", "p1");
+        assertFalse(DshInjectedSettings.clean(dsh04, "web", List.of("MCXCC"), null));
+        assertEquals("person", DshProfilePatch.scalar(DshPluginPatch.patchFile(home, "web"),
+                "agent-default-model", "provider"));
+        assertFalse(Files.exists(settings()));
+    }
 }

@@ -13,18 +13,8 @@ import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS } from "../pages/chat/at
 import { rescueApi } from "./rescueApi";
 import { clearDraft, loadDraft, saveDraft } from "./draftStore";
 
-export const COMPOSER_SLASH_COMMANDS = [
-  { cmd: "/new", desc: "创建新会话", alias: "/clear" },
-  { cmd: "/sessions", desc: "打开会话列表切换会话", alias: "/resume" },
-  { cmd: "/title", desc: "查看或设置会话标题（/title 新标题）", alias: "/rename" },
-  { cmd: "/plan", desc: "切换计划模式 开/关" },
-  { cmd: "/compact", desc: "压缩会话历史" },
-  { cmd: "/undo", desc: "选择要撤回的轮次，或 /undo N 撤最近 N 条" },
-  { cmd: "/fork", desc: "分叉会话" },
-  { cmd: "/export", desc: "导出会话为 Markdown" },
-  { cmd: "/status", desc: "显示当前会话状态" },
-  { cmd: "/help", desc: "查看全部命令" },
-];
+import { COMPOSER_SLASH_COMMANDS } from "./slashCommands";
+export { COMPOSER_SLASH_COMMANDS };
 
 export interface ComposerHandle {
   getValue: () => string;
@@ -234,7 +224,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
       <div className="rescue-composer-box">
         <textarea
           ref={textareaRef}
-          className="studio-composer-input rescue-composer-input"
+          className="chat-input rescue-composer-input"
           rows={2}
           placeholder={placeholder}
           disabled={disabled}
@@ -313,7 +303,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
             }
           }}
         />
-        <div className="studio-composer-row">
+        <div className="chat-composer-bar">
           <div className="rescue-bar-primary">
             <input
               id="rescue-composer-file-input"
@@ -331,6 +321,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
           </div>
           <div className="rescue-bar-secondary">
             {modelTools}
+            <span className="studio-composer-spacer rw-model-spacer" />
             {running && (
               <button
                 type="button"
@@ -363,7 +354,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
                 title="发送 (Enter)"
                 onClick={() => submit("queue")}
               >
-                <ArrowForwardIcon size={16} />
+                <ArrowForwardIcon size={18} />
               </button>
             )}
           </div>

@@ -100,4 +100,67 @@ class PathAndArchiveSafetyTest {
         assertEquals(Decision.DENY, gate.decide(tool, extract));
         assertTrue(tool.execute(list, ctx).contains("pwn.txt"));
     }
+
+    @Test
+    void archiveAndCopyRefuseTreesContainingProtectedEntries() throws Exception {
+        Path workspace = root.resolve("ws");
+        Files.createDirectories(workspace.resolve("plain/sub"));
+        Files.writeString(workspace.resolve("plain/a.txt"), "a");
+        Files.writeString(workspace.resolve("plain/sub/b.txt"), "b");
+
+        DefaultToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        ArchiveTool archive = new ArchiveTool();
+        JsonObject okZip = new JsonObject();
+        okZip.addProperty("action", "create");
+        okZip.addProperty("sources", "plain");
+        okZip.addProperty("archive", "ok.zip");
+        archive.execute(okZip, ctx);
+        assertTrue(Files.isRegularFile(workspace.resolve("ok.zip")));
+
+        JsonObject okCopy = new JsonObject();
+        okCopy.addProperty("source", "plain");
+        okCopy.addProperty("dest", "plain-copy");
+        new CopyDirTool().execute(okCopy, ctx);
+        assertTrue(Files.isRegularFile(workspace.resolve("plain-copy/sub/b.txt")));
+
+        Path mixed = workspace.resolve("mixed");
+        Files.createDirectories(mixed.resolve("nested"));
+        Files.writeString(mixed.resolve("normal.txt"), "ok");
+        Files.writeString(mixed.resolve("nested/server.yaml.old"), "token: secret");
+
+        JsonObject badZip = new JsonObject();
+        badZip.addProperty("action", "create");
+        badZip.addProperty("sources", "mixed");
+        badZip.addProperty("archive", "bad.zip");
+        assertThrows(ToolException.class, () -> archive.execute(badZip, ctx));
+        assertFalse(Files.exists(workspace.resolve("bad.zip")), "预检在写归档前失败，不留半包");
+
+        JsonObject badCopy = new JsonObject();
+        badCopy.addProperty("source", "mixed");
+        badCopy.addProperty("dest", "mixed-copy");
+        assertThrows(ToolException.class, () -> new CopyDirTool().execute(badCopy, ctx));
+        assertFalse(Files.exists(workspace.resolve("mixed-copy")), "预检在复制前失败，不留半目录");
+    }
+
+    @Test
+    void archiveAndCopyRefuseUnreadableSourceEntries() throws Exception {
+        Path workspace = root.resolve("ws-unreadable");
+        Path locked = workspace.resolve("locked");
+        Files.createDirectories(locked);
+        Path secretModeFile = locked.resolve("locked.txt");
+        Files.writeString(secretModeFile, "unreadable");
+        Files.setPosixFilePermissions(secretModeFile, java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(
+                    org.hdsl.rescue.core.AgentAccess.canRead(secretModeFile), "root 身份忽略 POSIX 权限位时跳过");
+            DefaultToolContext ctx = new DefaultToolContext(workspace, () -> false);
+            JsonObject copy = new JsonObject();
+            copy.addProperty("source", "locked");
+            copy.addProperty("dest", "locked-copy");
+            assertThrows(ToolException.class, () -> new CopyDirTool().execute(copy, ctx));
+            assertFalse(Files.exists(workspace.resolve("locked-copy")));
+        } finally {
+            Files.setPosixFilePermissions(secretModeFile, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+        }
+    }
 }

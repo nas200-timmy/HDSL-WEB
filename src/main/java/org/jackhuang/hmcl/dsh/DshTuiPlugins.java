@@ -128,31 +128,27 @@ public final class DshTuiPlugins {
             new Entry(
                     "dsh-inproc-tui",
                     "@nas200-timmy/dsh-inproc-tui",
-                    "0.2.4",
+                    "0.2.5",
                     "DSH TUI（进程内）",
                     "https://github.com/nas200-timmy/HDSL-WEB",
                     "GPL-3.0-or-later",
-                    "面板自带的进程内终端（dsh 0.2.x / 0.3.x）：真·逐字流式、思考增量、dsh 自己的工具卡片、"
+                    "面板自带的进程内终端（dsh 0.2.x / 0.3.x / 0.4.x）：真·逐字流式、思考增量、dsh 自己的工具卡片、"
                             + "审批与追问、模型/推理强度切换、会话恢复与压缩。纯 bundle。与 ACP 版可以"
                             + "同时装——它跑不了时由 ACP 版接管。",
                     null,
                     "dsh-inproc-tui",
                     // A bundle over dsh-base: it uses the agent/stream/approval seams
                     // directly, so it is admitted on the lines those seams were verified
-                    // on — 0.2.x, and 0.3.x since 0.2.4 (booted on 0.3.0-alpha.1: the
-                    // session is created, the agent connects, the UI runs). Everything
-                    // between is admitted on purpose: an enumerated list of exact
-                    // prereleases only left the newest harness without a terminal every
-                    // time upstream cut a new rc (0.2.1-rc.4 / -rc.5 and 0.2.2-rc.2 /
-                    // -rc.3 all bounced off a gate that named the previous build).
+                    // on — 0.2.x, 0.3.x, and 0.4.x from 0.2.5 (verified on 0.4.0-rc.2: boot,
+                    // streaming turn, usage meter and /model switching all exercised).
                     //
-                    // The plugin's own peers say the same (`^0.2.0-rc.1 || ^0.3.0-alpha.1`,
-                    // whose npm expansion ends at `<0.4.0-0`), which matters: dsh judges
+                    // The plugin's own peers say the same (`^0.2.0-rc.1 || ^0.3.0-alpha.1
+                    // || ^0.4.0-alpha.1`, ending at `<0.5.0-0`), which matters: dsh judges
                     // an installation by those peers with includePrerelease, so the range
                     // and this gate agree instead of drifting apart. The upper bound is
-                    // `<0.4.0-0`, not `<0.4.0`: with includePrerelease the latter still
-                    // admits 0.4.0-rc.1.
-                    ">=0.2.0-rc.2 <0.4.0-0",
+                    // `<0.5.0-0`, not `<0.5.0`: with includePrerelease the latter still
+                    // admits 0.5.0-alpha.1.
+                    ">=0.2.0-rc.2 <0.5.0-0",
                     true,
                     "dsh-terminal",
                     true),
@@ -185,10 +181,10 @@ public final class DshTuiPlugins {
                             + "自述 zero core changes —— 只消费 dsh 的公开导出，卸载不留补丁。",
                     "dsh-tui",
                     "dsh-tui",
-                    // Its peers span both lines (`^0.1.0-rc.6 … 0.2.1-rc.3`), so it is the one
-                    // entry that starts on a 0.1.x harness; that is also why it carries no
-                    // preset layer of its own.
-                    null,
+                    // The narrowest peer of the pinned 0.17.0 is `dsh-cmdline`
+                    // (`0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3`), even though `dsh-llm` spans
+                    // wider; dsh checks every peer, so the gate must match the narrowest.
+                    "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3",
                     false,
                     null,
                     true),
@@ -203,8 +199,8 @@ public final class DshTuiPlugins {
                             + "LSP 诊断与图像/视觉桥接。",
                     null,
                     "tui",
-                    // README: 需 ≥ 0.2.0-rc.1（npm next）；peers 全是 ^0.2.0-rc.1。
-                    ">=0.2.0-rc.1",
+                    // peers 全是 ^0.2.0-rc.1，按 includePrerelease 上限是 <0.3.0-0，不是无上限。
+                    ">=0.2.0-rc.1 <0.3.0-0",
                     false,
                     null,
                     true),
@@ -219,8 +215,8 @@ public final class DshTuiPlugins {
                             + "把 agent 从浏览器搬到终端。",
                     null,
                     "tui",
-                    // peers 全是 ^0.2.1-rc.3。
-                    ">=0.2.1-rc.3",
+                    // peers 混合精确 0.2.1-rc.3 与 ^0.2.1-rc.3，交集就是 0.2.1-rc.3 本身。
+                    "0.2.1-rc.3",
                     false,
                     null,
                     true),
@@ -361,9 +357,9 @@ public final class DshTuiPlugins {
         }
         return entry.packageName() + " 需要 dsh " + entry.requiresDsh() + "，这个实例是 "
                 + host
-                + "。它的工具面来自 dsh 0.2.0 起的 agent-preset 层，装在旧宿主上只会得到一个"
-                + "「没有工具面」的会话。请把实例换成要求的 dsh 版本（升级或降级），或改用 "
-                + spanningEntry() + "（它的 peer 跨两条线）。";
+                + "。它的工具面来自特定宿主线的 agent-preset 层与服务接口，超出声明区间时 dsh 会"
+                + "按 peer 拒绝加载或缺工具面。请把实例换成要求的 dsh 版本（升级或降级），或改用 "
+                + alternativeFor(entry, harnessVersion) + "。";
     }
 
     /// The first other entry that can actually run on this host.
@@ -389,11 +385,16 @@ public final class DshTuiPlugins {
         return spanningEntry();
     }
 
-    /// The entry that starts on any published harness line, named in [hostMismatch] as the
-    /// alternative to offer.
+    /// The last-resort entry offered when nothing narrower fits the host: one that declares no
+    /// floor, or the ACP program which spans every line shipping the `acp` template.
     private static String spanningEntry() {
         for (Entry entry : ENTRIES) {
             if (entry.requiresDsh() == null || entry.requiresDsh().isBlank()) {
+                return entry.packageName();
+            }
+        }
+        for (Entry entry : ENTRIES) {
+            if (entry.bundled() && entry.hasExecutable() && fitsHost(entry, "0.1.2-rc.1")) {
                 return entry.packageName();
             }
         }

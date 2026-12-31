@@ -58,7 +58,7 @@ public final class AgentLoop {
     /// its task or mutate commands pointlessly; give them a generous budget.
     private static final int MAX_POLL_CALLS = 20;
     private static final Set<String> POLLING_TOOLS = Set.of(
-            "TaskOutput", "TaskList", "panel_logs", "panel_status", "panel_self_check",
+            "TaskOutput", "TaskList", "WaitFor", "panel_logs", "panel_status", "panel_self_check",
             "panel_instances_list", "transcode_inspect");
     /// How many times the same file range may be re-read before the call is
     /// refused as a duplicate. More forgiving than [MAX_DUPLICATE_CALLS]:
@@ -70,6 +70,9 @@ public final class AgentLoop {
     /// or explain the blocker. Repeats every N calls, so a genuinely long
     /// investigation is nudged, not cut off.
     private static final int READ_ONLY_STREAK_LIMIT = 15;
+    /// Consecutive tool-calling model steps with neither thinking nor text
+    /// before a system-reminder tells the model to narrate its reasoning.
+    private static final int SILENT_STEP_LIMIT = 10;
     private static final int MAX_DISPLAY_RESULT = 4000;
     /// How many times a transient stream failure (connect/read error, 429, 5xx)
     /// is retried before the turn ends with an error. Only failures before any
@@ -94,14 +97,12 @@ public final class AgentLoop {
     /// gets them, just in waves, so a single step cannot spawn unbounded
     /// processes or connections.
     private static final int MAX_PARALLEL_TOOLS = 8;
-    /// Daemon pool for concurrent read-only tool calls in one model step.
-    /// A cached pool rather than the common ForkJoin pool: tools block on
-    /// process I/O and approvals, which must not starve the shared pool.
-    private static final ExecutorService PARALLEL_POOL = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "rescue-tool");
-        thread.setDaemon(true);
-        return thread;
-    });
+    /// Daemon executor for concurrent read-only tool calls in one model step.
+    /// Uses virtual threads on Java 21+ and a cached daemon platform pool on 17.
+    /// Verified on JDK 21 via javap: Process.waitFor() parks on a ReentrantLock
+    /// Condition (native waitpid runs on the JVM's internal reaper platform
+    /// threads), so process execution here does not pin virtual-thread carriers.
+    private static final ExecutorService PARALLEL_POOL = VirtualThreadSupport.newPerTaskExecutor("rescue-tool");
     private static final ScheduledExecutorService CANCEL_WATCHER = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "rescue-cancel-watch");
         thread.setDaemon(true);
@@ -124,6 +125,10 @@ public final class AgentLoop {
     }
 
     static int duplicateBudget(String toolName) {
+        // SshSession talks to live remote machines: identical commands on a remote host can
+        // legitimately run many times (checking status, polling build progress, reading logs),
+        // and remote state changes between calls. Exempt it from the duplicate budget.
+        if ("SshSession".equals(toolName)) return 1_000_000;
         return POLLING_TOOLS.contains(toolName) ? MAX_POLL_CALLS : MAX_DUPLICATE_CALLS;
     }
 
@@ -340,15 +345,31 @@ public final class AgentLoop {
                     }
                 }
                 // Idle-loop nudge from the previous tool round (see LoopGuards).
-                if (guards.reminderPending) {
-                    guards.reminderPending = false;
-                    Message reminder = Message.user(
-                            "<system-reminder>\n已连续 " + guards.readOnlyStreak
-                                    + " 次只读工具调用，没有产生任何成功修改。不要继续重复读取已看过的文件"
-                                    + "或重复同一查询——信息足够就直接用 Edit/Write/Bash 实施改动；"
-                                    + "确实卡住就说明卡点，或换用带思考流的模型继续长任务。\n</system-reminder>");
-                    history.add(reminder);
-                    events.userMessageInjected(reminder.content(), null);
+                synchronized (guards) {
+                    if (guards.reminderPending) {
+                        guards.reminderPending = false;
+                        int n = guards.reminderCountSnapshot > 0
+                                ? guards.reminderCountSnapshot : guards.idleStreak;
+                        String reminderText = "<system-reminder>\n已连续 " + n
+                                + " 次调用没有获得新信息或完成新改动。请不要重复已读过的内容和同一查询；"
+                                + "如果用户要求的是排查/审查报告，信息足够后直接整理结论交付；"
+                                + "如果任务需要落地修改，信息足够就用 Edit/Write 实施。"
+                                + "确实卡住就说明具体卡点。\n</system-reminder>";
+                        Message reminder = Message.user(reminderText);
+                        history.add(reminder);
+                        events.userMessageInjected(reminder.content(), null);
+                    }
+                    if (guards.silentReminderPending) {
+                        guards.silentReminderPending = false;
+                        String reminderText = "<system-reminder>\n你已经连续 "
+                                + guards.silentReminderCountSnapshot
+                                + " 步只调用工具、没有输出任何思考或文字说明。"
+                                + "请先用一两句话说明当前判断或下一步计划，再继续调用工具，"
+                                + "让用户知道你在做什么、为什么这样做。\n</system-reminder>";
+                        Message reminder = Message.user(reminderText);
+                        history.add(reminder);
+                        events.userMessageInjected(reminder.content(), null);
+                    }
                 }
                 if (cancelled.getAsBoolean()) {
                     approvals.cancelAll();
@@ -494,6 +515,12 @@ public final class AgentLoop {
                             && !cancelled.getAsBoolean()
                             && retryableFailure(failure);
                     if (!canRetry) {
+                        // Keep whatever text/thinking was already streamed before
+                        // the failure: the user saw it on screen, and the next
+                        // turn must know what was already said instead of
+                        // dropping the whole step (half a sentence lost to one
+                        // transient 5xx is a real loss of work).
+                        commitDraft(draft, history, activeConnection.model());
                         if (ioFailure != null) {
                             throw ioFailure;
                         }
@@ -519,17 +546,38 @@ public final class AgentLoop {
                 // Record the assistant's message (thinking + text + any tool calls).
                 // The thinking text stays on the message so a reopened session
                 // can show it for review; model clients never send it back.
+                List<ToolCall> historyCalls = new ArrayList<>(calls.size());
+                for (ToolCall c : calls) {
+                    if ("SshSession".equals(c.name())) {
+                        JsonObject rawObj;
+                        try { rawObj = c.argumentsJson() == null ? new JsonObject() : JsonParser.parseString(c.argumentsJson()).getAsJsonObject(); }
+                        catch (RuntimeException e) { rawObj = new JsonObject(); }
+                        historyCalls.add(new ToolCall(c.id(), c.name(), SshSessionBridge.sanitizeArgs(rawObj).toString()));
+                    } else {
+                        historyCalls.add(c);
+                    }
+                }
                 Message assistant = Message.assistant(assistantText.toString(),
-                        calls.isEmpty() ? null : calls,
+                        calls.isEmpty() ? null : historyCalls,
                         assistantThinking.length() == 0 ? null : assistantThinking.toString(),
                         activeConnection.model());
                 history.add(assistant);
                 draft.open = false;
 
+                boolean hadThinking = assistantThinking.length() > 0
+                        || (thinkingUsage[0] != null && thinkingUsage[0] > 0);
+                events.modelStepFinished(activeConnection.model(), activeConnection.level(), hadThinking);
+
                 if (calls.isEmpty()) {
                     events.turnFinished(usage[0], usage[1], "stop");
                     return "stop";
                 }
+
+                // Track whether this step narrated anything (thinking/text). A
+                // model that fires tool calls without either is the "silent
+                // tool loop" pattern; LoopGuards nags after a few in a row.
+                boolean narrated = hadThinking || !assistantText.toString().isBlank();
+                guards.observeStepNarration(narrated);
 
                 // Execute each requested call through the gate: consecutive
                 // read-only calls (no approval needed) run in parallel so a
@@ -550,14 +598,17 @@ public final class AgentLoop {
                             break;
                         }
                         int end = i;
+                        java.util.Set<String> sshCardsInBatch = new java.util.HashSet<>();
                         while (end < calls.size() && end - i < MAX_PARALLEL_TOOLS
                                 && parallelizable(calls.get(end))) {
+                            String sshCard = sshBatchCard(calls.get(end));
+                            if (sshCard != null && !sshCardsInBatch.add(sshCard)) break;
                             end++;
                         }
                         if (end - i >= 2) {
                             List<ToolCall> batch = calls.subList(i, end);
                             for (ToolCall call : batch) {
-                                events.toolCallRequested(call);
+                                events.toolCallRequested(redactToolCall(call));
                             }
                             List<Future<Message>> futures = new ArrayList<>();
                             try {
@@ -583,7 +634,7 @@ public final class AgentLoop {
                             continue;
                         }
                         ToolCall call = calls.get(i);
-                        events.toolCallRequested(call);
+                        events.toolCallRequested(redactToolCall(call));
                         Future<Message> future = PARALLEL_POOL.submit(
                                 () -> executeCallQuiet(call, events, callCounts, guards));
                         activeTools.add(future);
@@ -658,6 +709,21 @@ public final class AgentLoop {
         }
     }
 
+    /// Returns the card whose ordering must be preserved inside one parallel batch,
+    /// or null for non-SSH calls and connection creation (which is always serial).
+    static @Nullable String sshBatchCard(ToolCall call) {
+        if (!"SshSession".equals(call.name())) return null;
+        try {
+            JsonObject args = JsonParser.parseString(call.argumentsJson()).getAsJsonObject();
+            String action = stringArgOf(args, "action");
+            if ("list".equals(action) || "connect".equals(action)) return null;
+            String card = stringArgOf(args, "sessionId");
+            return card == null || card.isBlank() ? "<missing-card>" : card;
+        } catch (RuntimeException e) {
+            return "<invalid-ssh-call>";
+        }
+    }
+
     /// Whether this call may run concurrently with the next one in the same
     /// model step: a known tool that is read-only under the current arguments
     /// and would be allowed by the gate without asking. Anything that mutates,
@@ -679,6 +745,13 @@ public final class AgentLoop {
         } catch (RuntimeException e) {
             return false;
         }
+        if ("SshSession".equals(call.name())) {
+            // Different cards are independent. The batch builder stops before a second call
+            // targeting the same card, so same-card ordering never depends on lock timing.
+            String act = args.has("action") && args.get("action").isJsonPrimitive() ? args.get("action").getAsString() : "";
+            if (act.equals("disconnect") || act.equals("connect")) return false;
+            return gate.decide(tool, args) == Decision.ALLOW;
+        }
         if (PermissionGate.isMutatingCall(tool, args)) {
             return false;
         }
@@ -697,11 +770,9 @@ public final class AgentLoop {
             } catch (CancellationException e) {
                 throw new InterruptedException("cancelled");
             } catch (ExecutionException e) {
-                String message = e.getCause() == null ? "tool failed"
-                        : e.getCause().getMessage() == null ? String.valueOf(e.getCause())
-                                : e.getCause().getMessage();
-                return Message.toolResult(call.id(), call.name(),
-                        "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}", true);
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                String body = failureBody(cause);
+                return Message.toolResult(call.id(), call.name(), body, true);
             }
         }
     }
@@ -717,8 +788,7 @@ public final class AgentLoop {
             return Message.toolResult(call.id(), call.name(),
                     "{\"error\":\"cancelled\",\"message\":\"interrupted\"}", true);
         } catch (RuntimeException e) {
-            String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
-            String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
+            String body = failureBody(e);
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
         }
@@ -728,9 +798,11 @@ public final class AgentLoop {
     /// [setActiveCallId] are local to this call, so concurrent workers never
     /// clobber each other's call id (sub-agents link back to the Agent call
     /// that spawned them). Everything else is delegated to the shared context.
-    private static final class CallScopedContext implements ToolContext {
+    private final class CallScopedContext implements ToolContext {
         private final ToolContext base;
         private volatile @Nullable String activeCallId;
+        private volatile @Nullable String ownReadPath;
+        private volatile @Nullable int[] ownReadRange;
 
         CallScopedContext(ToolContext base) {
             this.base = base;
@@ -745,6 +817,20 @@ public final class AgentLoop {
         @Override public void prepareChildEnvironment(java.util.Map<String, String> environment) { base.prepareChildEnvironment(environment); }
         @Override public void afterFileWritten(Path path) { base.afterFileWritten(path); }
         @Override public void recordFileState(Path path, FileStamp stamp) { base.recordFileState(path, stamp); }
+        @Override public void recordReadRange(Path path, @org.jetbrains.annotations.Nullable Integer fromLine,
+                                             @org.jetbrains.annotations.Nullable Integer toLineInclusive) {
+            if (path == null) return;
+            ownReadPath = path.toAbsolutePath().normalize().toString();
+            ownReadRange = fromLine != null && toLineInclusive != null && fromLine <= toLineInclusive
+                    ? new int[]{fromLine, toLineInclusive} : null;
+        }
+        @Override public @org.jetbrains.annotations.Nullable int[] lastReadRange(Path path) {
+            if (path == null || ownReadRange == null || ownReadPath == null
+                    || !ownReadPath.equals(path.toAbsolutePath().normalize().toString())) {
+                return null;
+            }
+            return new int[]{ownReadRange[0], ownReadRange[1]};
+        }
         @Override public @Nullable FileStamp fileState(Path path) { return base.fileState(path); }
         @Override public java.util.Map<String, FileStamp> fileStates() { return base.fileStates(); }
         @Override public @Nullable String panelApiBase() { return base.panelApiBase(); }
@@ -766,6 +852,15 @@ public final class AgentLoop {
             events.toolRejected(call.id(), call.name(), reason);
             return Message.toolResult(call.id(), call.name(),
                     "{\"error\":\"unknown_tool\",\"message\":\"" + jsonEscape(reason) + "\"}", true);
+        }
+        ToolActivation activation = context.runtime() == null ? null : context.runtime().toolActivation();
+        if (activation != null && activation.isDeferredUnloaded(call.name())) {
+            String msg = "Tool '" + call.name() + "' is deferred to save context and is not loaded yet. "
+                    + "Call " + ToolActivation.TOOL_NAME + " with names=[\"" + call.name() + "\"] first, "
+                    + "then call " + call.name() + " on the next step with the exact parameters.";
+            events.toolExecuted(call.id(), call.name(), msg, true);
+            return Message.toolResult(call.id(), call.name(),
+                    "{\"error\":\"tool_not_loaded\",\"message\":\"" + jsonEscape(msg) + "\"}", true);
         }
 
         JsonObject args;
@@ -824,8 +919,7 @@ public final class AgentLoop {
                             true);
                 }
             } else if ("Bash".equals(tool.name())) {
-                String command = args.has("command") && args.get("command").isJsonPrimitive()
-                        ? args.get("command").getAsString() : "";
+                String command = ShellPolicy.bashCommand(args);
                 if (!ShellPolicy.isReadOnlyCommand(command)) {
                     events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读命令");
                     return Message.toolResult(call.id(), call.name(),
@@ -874,6 +968,15 @@ public final class AgentLoop {
                     events.toolRejected(call.id(), call.name(), "Plan 模式下只允许 Archive action=list 查看归档目录，不能解压或打包修改文件");
                     return Message.toolResult(call.id(), call.name(),
                             "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows Archive action=list; write the plan and call ExitPlanMode\"}",
+                            true);
+                }
+            } else if ("Checkpoint".equals(tool.name())) {
+                String a = args.has("action") && args.get("action").isJsonPrimitive()
+                        ? args.get("action").getAsString().trim() : "list";
+                if (!"list".equalsIgnoreCase(a)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许查看检查点备份");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows Checkpoint action=list\"}",
                             true);
                 }
             } else if ("http_request".equals(tool.name())) {
@@ -929,6 +1032,12 @@ public final class AgentLoop {
                 body.addProperty("guidance",
                         "Missing developer scope: repeating the call will fail until the user elevates "
                                 + "this session for the required scope. Ask the user to authorize, or continue with ungated work.");
+            } else if (why.startsWith("denied by permission rule")) {
+                body.addProperty("error", "permission_rule_denied");
+                body.addProperty("hardBlock", false);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Denied by a user-configured permission rule. Use an alternative tool or command that is not denied.");
             } else {
                 body.addProperty("error", "sandbox_unavailable");
                 body.addProperty("hardBlock", true);
@@ -945,7 +1054,8 @@ public final class AgentLoop {
         // high-risk programs (python3 -c, bash, ssh …): one approval would hand
         // the session arbitrary code execution. An older surface may still send
         // SESSION; it is downgraded to a single-call answer below.
-        boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args)
+        boolean sessionApprovable = !("SshSession".equals(tool.name()) && "disconnect".equals(stringArgOf(args, "action")))
+                && ShellPolicy.sessionApprovalAllowed(tool.name(), args)
                 && (!RuntimePolicy.TOOL_NAME.equals(tool.name())
                         || RuntimePolicy.sessionApprovalAllowed(args));
         // The allowed-key set can be shared with parallel sub-agents (and a
@@ -959,7 +1069,7 @@ public final class AgentLoop {
         if (decision == Decision.ASK && !preApproved) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                    call, previewOf(tool, call), riskOf(tool), scopeOf(tool, args), sessionApprovable);
+                    redactToolCall(call), previewOf(tool, redactToolCall(call)), riskOf(tool, args), scopeOf(tool, args), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -983,6 +1093,24 @@ public final class AgentLoop {
                 synchronized (sessionAllowed) {
                     sessionAllowed.add(scopeKey);
                 }
+            } else if (answer.choice() == Approval.Choice.ALWAYS) {
+                String rulePattern = PermissionRules.ruleForAlwaysAllow(tool, args);
+                PermissionRules pr = gate.permissionRules();
+                boolean persisted = false;
+                if (rulePattern != null && pr != null) {
+                    try {
+                        pr.add("allow", rulePattern, "approved always from session " + (call.id() == null ? "" : call.id()));
+                        persisted = true;
+                    } catch (Exception ignored) {
+                        // Disk write or safety refusal: fall back to session-scoped allowance below.
+                    }
+                }
+                // Always grant for this session regardless of persistence outcome.
+                if (sessionApprovable || persisted) {
+                    synchronized (sessionAllowed) {
+                        sessionAllowed.add(scopeKey);
+                    }
+                }
             }
         }
 
@@ -995,11 +1123,14 @@ public final class AgentLoop {
             }
             // A successful Read pins the fingerprint it actually saw: the
             // range guard compares against this, not against whatever the
-            // host happens to have recorded (or not recorded).
+            // host happens to have recorded (or not recorded). Read-range
+            // tracking itself is updated after execution in observeReadResult.
             if ("Read".equals(call.name())) {
+                guards.observeReadResult(args, callContext, output);
                 guards.pinReadStamp(args, callContext);
+            } else {
+                guards.observe(call.name(), args, true);
             }
-            guards.observe(call.name(), args, true);
             events.toolExecuted(call.id(), call.name(), abbreviate(output), false);
             return Message.toolResult(call.id(), call.name(), output, false);
         } catch (InterruptedException e) {
@@ -1011,8 +1142,7 @@ public final class AgentLoop {
                 throw new InterruptedException("cancelled");
             }
             guards.observe(call.name(), args, false);
-            String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
-            String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
+            String body = failureBody(e);
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
         } finally {
@@ -1021,13 +1151,19 @@ public final class AgentLoop {
     }
 
     /// The duplicate-detection key of a call. Most tools key on the exact
-    /// arguments; two get a semantic key so a model cannot dodge the check by
-    /// changing cosmetic details:
+    /// arguments; three get a semantic key so a model cannot dodge the check
+    /// by changing cosmetic details:
     ///
     /// - Read: path + offset + limit only (an extra `purpose` string is noise);
     ///   overlapping re-reads are caught separately by [LoopGuards].
     /// - Bash: the command with echo/print banner segments stripped, so the
     ///   same query wrapped in a differently-worded `echo "…"` still collides.
+    ///   If stripping removes the whole command (a pure `echo`/`printf`
+    ///   probe), key on the command text itself — never on rawArgs, whose
+    ///   `purpose` field the model changes every call, which would let a
+    ///   looping echo spam evade the duplicate budget forever.
+    /// - Bash script mode (`script` instead of `command`): the script text
+    ///   only, so a varying `purpose` cannot dodge the budget there either.
     private static String semanticCallKey(String name, JsonObject args, String rawArgs) {
         if ("Read".equals(name)) {
             String path = stringArgOf(args, "path");
@@ -1040,12 +1176,20 @@ public final class AgentLoop {
             String command = stringArgOf(args, "command");
             if (command != null && !command.isBlank()) {
                 String core = stripEchoSegments(command);
-                if (!core.isBlank()) {
-                    return "Bash|" + core;
-                }
+                return "Bash|" + (core.isBlank() ? collapseWhitespace(command) : core);
+            }
+            String script = stringArgOf(args, "script");
+            if (script != null && !script.isBlank()) {
+                return "Bash-script|" + collapseWhitespace(script);
             }
         }
         return name + "|" + rawArgs.trim();
+    }
+
+    /// Collapses runs of whitespace to one space and trims the ends, so a
+    /// re-formatted copy of the same command/script still compares equal.
+    private static String collapseWhitespace(String text) {
+        return text.replaceAll("\\s+", " ").trim();
     }
 
     private static @Nullable String stringArgOf(JsonObject args, String key) {
@@ -1088,99 +1232,179 @@ public final class AgentLoop {
     /// parallel pool workers, so every mutable member is synchronized or
     /// atomic.
     private final class LoopGuards {
-        /// file path → (fingerprint at last read, merged line ranges read).
         private final Map<String, ReadTrack> reads = new HashMap<>();
-        private final java.util.concurrent.atomic.AtomicInteger readOnlyStreak =
-                new java.util.concurrent.atomic.AtomicInteger();
+        private int idleStreak;
+        private int reminderCountSnapshot;
         volatile boolean reminderPending;
+        private int silentStreak;
+        private int silentReminderCountSnapshot;
+        volatile boolean silentReminderPending;
 
         private record ReadTrack(@Nullable FileStamp stamp, List<int[]> ranges) {
         }
 
-        /// Returns a refusal message when this Read re-covers ranges already
-        /// read too many times while the file is unchanged; otherwise records
-        /// the requested range and returns null. A file whose on-disk
-        /// fingerprint changed since the last read starts fresh — re-reading
-        /// after an edit is legitimate.
+        /// Counts model steps that produced tool calls without any thinking
+        /// text or answer text. The idle-streak guard only measures whether
+        /// progress was made, not whether the model narrated anything; this
+        /// one catches a model that works silently for step after step.
+        synchronized void observeStepNarration(boolean narrated) {
+            if (narrated) {
+                silentStreak = 0;
+                return;
+            }
+            silentStreak++;
+            if (silentStreak % SILENT_STEP_LIMIT == 0) {
+                silentReminderPending = true;
+                silentReminderCountSnapshot = silentStreak;
+            }
+        }
+
+        /// Pre-execution guard for exact re-reads of the same requested window.
+        /// Only records a tentative request; the post-execution Read hook replaces
+        /// tentative bookkeeping with the ACTUAL returned interval. Disjoint
+        /// paging is therefore never blocked by an oversized `limit`.
         synchronized @Nullable String readRangeDuplicate(JsonObject args) {
             String raw = stringArgOf(args, "path");
-            if (raw == null || raw.isBlank()) {
-                return null;
-            }
+            if (raw == null || raw.isBlank()) return null;
             Path file;
             try {
                 file = context.resolve(raw);
             } catch (Exception e) {
-                return null; // the tool itself will report the bad path
+                return null;
             }
             FileStamp current;
             try {
                 current = FileGuard.stamp(file);
             } catch (Exception e) {
-                return null; // unreadable/missing: the tool itself will report it
+                return null;
+            }
+            String key = file.toString();
+            ReadTrack track = reads.get(key);
+            if (track == null || !current.equals(track.stamp())) {
+                return null; // fresh file or changed file: observeReadResult records actual lines
             }
             int offset = Math.max(1, intArgOf(args, "offset", 1));
             int limit = Math.max(1, Math.min(2000, intArgOf(args, "limit", 400)));
-            int from = offset;
-            int to = offset + limit - 1;
-            ReadTrack track = reads.get(file.toString());
-            if (track == null || !current.equals(track.stamp())) {
-                List<int[]> ranges = new ArrayList<>();
-                ranges.add(new int[]{from, to});
-                reads.put(file.toString(), new ReadTrack(current, ranges));
-                return null;
-            }
-            int maxOverlap = 0;
-            for (int[] range : track.ranges()) {
-                if (range[0] <= to && from <= range[1]) {
-                    maxOverlap++;
+            // Semantic overlap guard is computed from ACTUAL recorded intervals,
+            // using an estimated bounded window for this new request.
+            int estTo = estimatedEnd(file, offset, limit);
+            int heavilyOverlapped = 0;
+            for (int[] old : track.ranges()) {
+                if (overlapRatio(old, new int[]{offset, estTo}) >= 0.8) {
+                    heavilyOverlapped++;
                 }
             }
-            if (maxOverlap >= MAX_READ_RANGE_REPEATS) {
-                return "该文件的这一区间本轮已重复读取多次（offset=" + offset + " limit=" + limit
-                        + "）。已读内容就在上文，不要翻页重读；直接基于已有信息实施改动或说明卡点。";
+            if (heavilyOverlapped >= MAX_READ_RANGE_REPEATS) {
+                return "该文件的重叠区间本轮已重复读取多次（offset=" + offset + " limit=" + limit
+                        + "）。已读内容就在上文；如在做只读审查请直接汇总结论，如要修改请先定位未读区域。";
             }
-            track.ranges().add(new int[]{from, to});
             return null;
         }
 
-        /// Pins the fingerprint of a file just read successfully, so the next
-        /// Read of the same unchanged file is compared against what the model
-        /// actually saw (independent of whether the host records file states).
-        synchronized void pinReadStamp(JsonObject args, ToolContext callContext) {
+        /// Counts a completed Read after execution, recording ONLY the lines
+        /// actually returned (EOF and character budget accounted for).
+        synchronized void observeReadResult(JsonObject args, ToolContext callContext, String output) {
             String raw = stringArgOf(args, "path");
-            if (raw == null || raw.isBlank()) {
+            if (raw == null || raw.isBlank()) return;
+            Path file;
+            try {
+                file = context.resolve(raw);
+            } catch (Exception e) {
                 return;
             }
-            try {
-                Path file = context.resolve(raw);
-                FileStamp stamp = callContext.fileState(file);
-                if (stamp == null) {
-                    stamp = FileGuard.stamp(file);
+            String key = file.toString();
+            FileStamp stamp = currentStampQuietly(key);
+            int[] range = callContext.lastReadRange(file);
+            ReadTrack track = reads.get(key);
+            boolean changed = track == null || !track.stamp().equals(stamp);
+            boolean substantiallyNew = range != null && (changed || isMostlyDisjoint(track.ranges(), range));
+            List<int[]> ranges = !changed ? new ArrayList<>(track.ranges()) : new ArrayList<>();
+            if (range != null) {
+                ranges.add(range);
+            }
+            reads.put(key, new ReadTrack(stamp, ranges));
+            if (substantiallyNew) {
+                idleStreak = 0;
+            } else {
+                idleStreak++;
+                if (idleStreak % READ_ONLY_STREAK_LIMIT == 0) {
+                    reminderPending = true;
+                    reminderCountSnapshot = idleStreak;
                 }
-                ReadTrack track = reads.get(file.toString());
-                List<int[]> ranges = track == null ? new ArrayList<>() : track.ranges();
-                reads.put(file.toString(), new ReadTrack(stamp, ranges));
-            } catch (Exception ignored) {
-                // Best effort: without a stamp the next read simply starts fresh.
             }
         }
 
-        /// Tracks progress after a call was handled: a successful mutation
-        /// resets the read-only streak; anything else (read-only calls,
-        /// failed mutations, duplicate refusals) grows it — a loop is a loop
-        /// whether or not the calls execute. Every [READ_ONLY_STREAK_LIMIT]
-        /// calls a reminder is queued for the next step boundary.
+        /// Pins the fingerprint captured by the last Read without overwriting
+        /// the recorded actual ranges.
+        synchronized void pinReadStamp(JsonObject args, ToolContext callContext) {
+            String raw = stringArgOf(args, "path");
+            if (raw == null || raw.isBlank()) return;
+            try {
+                Path file = context.resolve(raw);
+                FileStamp stamp = callContext.fileState(file);
+                ReadTrack track = reads.get(file.toString());
+                if (track != null && stamp != null) {
+                    reads.put(file.toString(), new ReadTrack(stamp, track.ranges()));
+                }
+            } catch (Exception ignored) {
+                // Best effort.
+            }
+        }
+
+        private static boolean isMostlyDisjoint(List<int[]> existing, int[] candidate) {
+            for (int[] old : existing) {
+                if (overlapRatio(old, candidate) >= 0.5) return false;
+            }
+            return true;
+        }
+
+        private static double overlapRatio(int[] a, int[] b) {
+            int overlap = Math.max(0, Math.min(a[1], b[1]) - Math.max(a[0], b[0]) + 1);
+            int len = Math.max(1, b[1] - b[0] + 1);
+            return (double) overlap / len;
+        }
+
+        private int estimatedEnd(Path file, int offset, int limit) {
+            // Cheap upper estimate from file size; exact ranges come from ReadFileTool.
+            try {
+                long size = Files.size(file);
+                int estLines = (int) Math.min(Integer.MAX_VALUE, Math.max(1, size / 40));
+                return Math.min(estLines, offset + limit - 1);
+            } catch (Exception e) {
+                return offset + limit - 1;
+            }
+        }
+
+        private @Nullable FileStamp currentStampQuietly(String path) {
+            try {
+                return FileGuard.stamp(Path.of(path));
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
         void observe(String name, JsonObject args, boolean success) {
             Tool tool = tools.find(name);
             boolean mutating = tool != null && PermissionGate.isMutatingCall(tool, args);
             if (mutating && success) {
-                readOnlyStreak.set(0);
+                idleStreak = 0;
                 return;
             }
-            if (readOnlyStreak.incrementAndGet() % READ_ONLY_STREAK_LIMIT == 0) {
+            idleStreak++;
+            if (idleStreak % READ_ONLY_STREAK_LIMIT == 0) {
                 reminderPending = true;
+                reminderCountSnapshot = idleStreak;
             }
+        }
+    }
+
+    private static ToolCall redactToolCall(ToolCall call) {
+        if (!"SshSession".equals(call.name())) return call;
+        try {
+            JsonObject o = call.argumentsJson() == null ? new JsonObject() : JsonParser.parseString(call.argumentsJson()).getAsJsonObject();
+            return new ToolCall(call.id(), call.name(), SshSessionBridge.sanitizeArgs(o).toString());
+        } catch (RuntimeException e) {
+            return new ToolCall(call.id(), call.name(), "{}");
         }
     }
 
@@ -1275,6 +1499,25 @@ public final class AgentLoop {
         }
     }
 
+    /// Builds the `tool_failed` body. ToolException messages are authored for
+    /// the model and stay byte-for-byte unchanged. Unexpected exceptions get
+    /// their class name prepended (e.g. `MalformedInputException: ...`) so a bare
+    /// JDK message like "Input length = 3" cannot mislead the model into thinking
+    /// its command failed rather than a harness decoding step.
+    private static String failureBody(Throwable e) {
+        String message;
+        if (e instanceof ToolException) {
+            message = e.getMessage() == null ? e.toString() : e.getMessage();
+        } else {
+            String raw = e.getMessage();
+            String prefix = e.getClass().getSimpleName();
+            if (prefix.isEmpty()) prefix = e.getClass().getName();
+            message = (raw == null || raw.isBlank() || raw.equals(prefix))
+                    ? e.toString() : prefix + ": " + raw;
+        }
+        return "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
+    }
+
     private static String jsonEscape(String value) {
         if (value == null) return "";
         StringBuilder out = new StringBuilder(value.length() + 8);
@@ -1295,7 +1538,24 @@ public final class AgentLoop {
         return out.toString();
     }
 
-    private static String previewOf(Tool tool, ToolCall call) {
+    private String previewOf(Tool tool, ToolCall call) {
+        if ("SshSession".equals(tool.name())) {
+            try {
+                JsonObject o = JsonParser.parseString(call.argumentsJson() == null ? "{}" : call.argumentsJson()).getAsJsonObject();
+                String a = o.has("action") && o.get("action").isJsonPrimitive() ? o.get("action").getAsString() : "";
+                if ("disconnect".equals(a)) {
+                    String sid = o.has("sessionId") && o.get("sessionId").isJsonPrimitive() ? o.get("sessionId").getAsString() : "?";
+                    Tool bridgeTool = tools.find("SshSession");
+                    String target = bridgeTool instanceof org.hdsl.rescue.tool.SshSessionTool st ? st.describeSession(sid) : sid;
+                    return "断开 SSH 连接 " + target + "（将关闭连接并中断远端正在运行的命令，Agent 不会自动重连）";
+                }
+                if ("connect".equals(a)) {
+                    String h = o.has("host") && o.get("host").isJsonPrimitive() ? o.get("host").getAsString() : "?";
+                    String u = o.has("username") && o.get("username").isJsonPrimitive() ? o.get("username").getAsString() : "";
+                    return "连接 SSH 服务器 " + (u.isEmpty() ? "" : u + "@") + h + "（凭据仅本次内存使用，不保存口令）";
+                }
+            } catch (RuntimeException ignored) {}
+        }
         String args = call.argumentsJson() == null ? "{}" : call.argumentsJson();
         if (RuntimePolicy.TOOL_NAME.equals(call.name())) {
             try {
@@ -1320,8 +1580,8 @@ public final class AgentLoop {
             }
         }
         String oneLine = args.replace('\n', ' ').replaceAll("\\s+", " ").trim();
-        if (oneLine.length() > 140) {
-            oneLine = oneLine.substring(0, 140) + "…";
+        if (oneLine.length() > 500) {
+            oneLine = oneLine.substring(0, 500) + "…";
         }
         return call.name() + " " + oneLine;
     }
@@ -1332,17 +1592,20 @@ public final class AgentLoop {
     static java.util.List<Tool> visibleToolsForHost(java.util.List<Tool> all, @Nullable SessionRuntime runtime) {
         boolean hasCompactor = runtime != null && runtime.contextCompactor() != null;
         boolean hasArchive = runtime != null && runtime.contextArchive() != null;
-        if (hasCompactor && hasArchive) return all;
         java.util.List<Tool> filtered = new ArrayList<>();
         for (Tool t : all) {
             if (!hasCompactor && "CompactContext".equals(t.name())) continue;
             if (!hasArchive && "RecallContext".equals(t.name())) continue;
             filtered.add(t);
         }
-        return filtered;
+        ToolActivation activation = runtime == null ? null : runtime.toolActivation();
+        return activation != null ? activation.visibleTools(filtered) : filtered;
     }
 
-    private static String riskOf(Tool tool) {
+    private static String riskOf(Tool tool, JsonObject args) {
+        if ("SshSession".equals(tool.name()) && "disconnect".equals(stringArgOf(args, "action"))) {
+            return "danger";
+        }
         if (!tool.mutates()) {
             return "read";
         }

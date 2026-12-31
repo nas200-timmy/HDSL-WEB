@@ -27,6 +27,7 @@ import org.jackhuang.hmcl.dsh.DshInstance;
 import org.jackhuang.hmcl.dsh.DshInstanceManager;
 import org.jackhuang.hmcl.dsh.DshInstanceSettings;
 import org.jackhuang.hmcl.dsh.DshPluginPatch;
+import org.jackhuang.hmcl.dsh.DshProfilePatch;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.web.event.EventBus;
 import org.junit.jupiter.api.AfterEach;
@@ -153,8 +154,10 @@ class AcpAccountBridgeTest {
 
         assertEquals("other-brand", handover.route());
         assertTrue(handover.defaultModel(), "a foreign route has to be named or the harness uses its own");
-        String settings = read(instance.homeDirectory().resolve("settings.yaml"));
-        assertTrue(settings.contains("other-brand"), settings);
+        Path patch = instance.homeDirectory().resolve("profiles/acp/cordis.patch.yml");
+        assertEquals("other-brand", DshProfilePatch.scalar(patch, "acp", "provider"),
+                "ACP sessions start from acp.config.provider, so the default must land there");
+        assertEquals("other-brand", DshProfilePatch.scalar(patch, "agent-default-model", "provider"));
         assertFalse(handover.environment().containsKey(DshAccountRoute.WEB_SEARCH_ENVIRONMENT_VARIABLE),
                 "the harness's web search is DeepSeek's service and another vendor's key is refused by it");
     }

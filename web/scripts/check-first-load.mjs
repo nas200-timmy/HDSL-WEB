@@ -20,8 +20,8 @@ import { fileURLToPath } from "node:url";
 const webRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = join(webRoot, "dist");
 
-/** 首屏 JS 预算（KB，未压缩）。当前实测约 4608 KB，预算上限 4650 KB。 */
-const BUDGET_KB = 4650;
+/** 首屏 JS 预算（KB，未压缩）。当前实测约 4650 KB（插件列表行图标与标题），预算上限 4660 KB。 */
+const BUDGET_KB = 4660;
 
 const html = readFileSync(join(dist, "index.html"), "utf8");
 

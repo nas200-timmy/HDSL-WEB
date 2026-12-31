@@ -152,6 +152,13 @@ public final class SessionStore {
         if (usageBaseline != null) {
             sb.append(GSON.toJson(usageBaseline)).append('\n');
         }
+        // Session-level settings carried as append-only events are otherwise
+        // dropped by compaction/undo rewrites. Preserve the latest sub-agent
+        // model policy right next to the meta line.
+        JsonObject policyEvent = lastSubagentModelPolicyEvent(sessionId);
+        if (policyEvent != null) {
+            sb.append(GSON.toJson(policyEvent)).append('\n');
+        }
         for (Message message : messages) {
             sb.append(GSON.toJson(messageToJson(message))).append('\n');
         }
@@ -197,6 +204,57 @@ public final class SessionStore {
             }
         }
         return out;
+    }
+
+    /// The most recent persisted session sub-agent model policy, or null when
+    /// never set. Returns `{connectionId, model}` where an empty `model` means
+    /// the policy was explicitly cleared (inherit main session model again).
+    public @Nullable String[] lastSubagentModelPolicy(String sessionId) throws IOException {
+        JsonObject line = lastSubagentModelPolicyEvent(sessionId);
+        if (line == null) return null;
+        return new String[]{
+                line.has("connectionId") && !line.get("connectionId").isJsonNull()
+                        ? line.get("connectionId").getAsString() : null,
+                line.has("model") && !line.get("model").isJsonNull()
+                        ? line.get("model").getAsString() : ""
+        };
+    }
+
+    private @Nullable JsonObject lastSubagentModelPolicyEvent(String sessionId) throws IOException {
+        JsonObject out = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "subagent_model_policy".equals(line.get("type").getAsString())) {
+                out = line;
+            }
+        }
+        return out;
+    }
+
+    public List<String> lastSubagentModelPolicyPool(String sessionId) throws IOException {
+        JsonObject line = lastSubagentModelPolicyEvent(sessionId);
+        if (line == null || !line.has("models") || !line.get("models").isJsonArray()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (JsonElement el : line.getAsJsonArray("models")) {
+            if (!el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            String m = o.has("model") && !o.get("model").isJsonNull() ? o.get("model").getAsString() : "";
+            String c = o.has("connectionId") && !o.get("connectionId").isJsonNull() ? o.get("connectionId").getAsString() : null;
+            if (!m.isBlank()) out.add((c == null ? "" : c) + "\u0000" + m);
+        }
+        return out;
+    }
+
+    public @Nullable String lastSubagentModelPolicyMode(String sessionId) throws IOException {
+        String mode = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "subagent_model_policy".equals(line.get("type").getAsString())
+                    && line.has("mode")) {
+                mode = line.get("mode").getAsString();
+            }
+        }
+        return mode;
     }
 
     /// The most recent persisted permission mode for a session, or null.

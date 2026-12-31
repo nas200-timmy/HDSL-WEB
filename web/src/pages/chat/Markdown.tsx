@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -16,6 +16,7 @@ import {
   splitStreamingMarkdown,
 } from "../../pi/desktop/lib/streaming-markdown";
 import { toast } from "../../store";
+import { tryCopyClipboardText } from "../../utils";
 
 function stripAnsi(text: string): string {
   return text.replace(/\u001b\[[0-9;]*m/g, "");
@@ -107,13 +108,10 @@ const MermaidDiagram = memo(function MermaidDiagram({ code, streaming }: { code:
   );
 });
 
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast("success", "已复制");
-  } catch {
-    // ignore
-  }
+async function copyText(text: string, label = "内容"): Promise<boolean> {
+  const ok = await tryCopyClipboardText(text);
+  toast(ok ? "success" : "error", ok ? `已复制${label}` : `复制${label}失败：浏览器拒绝剪贴板访问，请手动选中复制`);
+  return ok;
 }
 
 function looksLikeDiff(raw: string): boolean {
@@ -146,12 +144,12 @@ function CodeBlock({ node, children, streaming }: { node?: any; children?: React
   }
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(stripAnsi(raw));
+    const ok = await tryCopyClipboardText(stripAnsi(raw));
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1200);
-    } catch {
-      // Clipboard permission refused
+    } else {
+      toast("error", "复制代码失败：浏览器拒绝剪贴板访问，请手动选中代码复制");
     }
   };
   const download = () => {
@@ -193,13 +191,53 @@ function CodeBlock({ node, children, streaming }: { node?: any; children?: React
 }
 
 /** 同一份配置提为模块常量，避免每次渲染生成新数组击穿内部缓存。 */
-const REMARK_PLUGINS_BASE = [remarkGfm, remarkMath];
-const REMARK_PLUGINS_BREAKS = [remarkGfm, remarkMath, remarkSoftBreaks];
+const REMARK_PLUGINS_BASE: any = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
+const REMARK_PLUGINS_BREAKS: any = [remarkGfm, [remarkMath, { singleDollarTextMath: false }], remarkSoftBreaks];
 const REHYPE_PLUGINS = [
   [rehypeSanitize, sanitizeSchema],
-  [rehypeKatex, { throwOnError: false }],
-  [rehypeHighlight, { ignoreMissing: true }],
+  [rehypeKatex, { throwOnError: false, strict: false }],
+  [rehypeHighlight, { ignoreMissing: true, detect: false }],
 ] as any;
+
+/** 流式标记通过 context 下发，让 components 引用保持模块级稳定，不再每次渲染重挂载 <pre>/<a>。 */
+const StreamingFlagContext = createContext(false);
+
+function MarkdownPre({ node, children }: { node?: any; children?: ReactNode }) {
+  const streaming = useContext(StreamingFlagContext);
+  return <CodeBlock node={node} streaming={streaming}>{children}</CodeBlock>;
+}
+
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+}
+
+const MARKDOWN_COMPONENTS = { pre: MarkdownPre, a: MarkdownLink };
+
+function handleMathClick(event: MouseEvent<HTMLDivElement>) {
+  const formula = (event.target as HTMLElement).closest(".katex");
+  if (!formula) return;
+  const annotation = formula.querySelector('annotation[encoding="application/x-tex"]');
+  const tex = annotation?.textContent?.trim();
+  if (!tex) return;
+  void copyText(tex, "公式 TeX");
+}
+
+function markdownContainerClass(breaks: boolean | undefined, className: string | undefined): string {
+  return `chat-markdown${breaks ? " md-preserve-breaks" : ""}${className ? " " + className : ""}`;
+}
+
+/** 只渲染 ReactMarkdown 片段（不自带 .chat-markdown 外壳），便于流式分块共享同一个外层容器。 */
+const MarkdownBody = memo(function MarkdownBody({ text, breaks }: { text: string; breaks?: boolean }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={breaks ? REMARK_PLUGINS_BREAKS : REMARK_PLUGINS_BASE}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={MARKDOWN_COMPONENTS}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
 
 interface MarkdownPartProps {
   content: string;
@@ -212,33 +250,16 @@ interface MarkdownPartProps {
 
 const MarkdownPart = memo(function MarkdownPart({ content, streaming, citations, sources, breaks, className }: MarkdownPartProps) {
   const text = content ?? "";
-  const prepared = prepareText(text, { streaming, citations, sources });
-  const onMathClick = (event: MouseEvent<HTMLDivElement>) => {
-    const formula = (event.target as HTMLElement).closest(".katex");
-    if (!formula) return;
-    const annotation = formula.querySelector('annotation[encoding="application/x-tex"]');
-    const tex = annotation?.textContent?.trim();
-    if (!tex) return;
-    void navigator.clipboard.writeText(tex).then(
-      () => toast("success", "已复制公式 TeX"),
-      () => undefined,
-    );
-  };
+  const prepared = useMemo(
+    () => prepareText(text, { streaming, citations, sources }),
+    [text, streaming, citations, sources],
+  );
   return (
-    <div className={`chat-markdown${breaks ? " md-preserve-breaks" : ""}${className ? " " + className : ""}`} onClick={onMathClick}>
-      <ReactMarkdown
-        remarkPlugins={breaks ? REMARK_PLUGINS_BREAKS : REMARK_PLUGINS_BASE}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={{
-          pre: ({ node, children }) => <CodeBlock node={node} streaming={streaming}>{children}</CodeBlock>,
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-          ),
-        }}
-      >
-        {prepared}
-      </ReactMarkdown>
-    </div>
+    <StreamingFlagContext.Provider value={!!streaming}>
+      <div className={markdownContainerClass(breaks, className)} onClick={handleMathClick}>
+        <MarkdownBody text={prepared} breaks={breaks} />
+      </div>
+    </StreamingFlagContext.Provider>
   );
 });
 
@@ -248,6 +269,7 @@ export const Markdown = memo(MarkdownPart);
  * 流式 Markdown 渲染器：把文本切成若干已闭合的顶层块，历史块 memo 缓存、
  * 每帧只重新解析最后一段未完成的尾部块；超长未闭合代码围栏直接用轻量 <pre> 展示，
  * 避免半截代码块让整个尾部陷入语法解析卡顿。
+ * 所有分块直接挂在一个 .chat-markdown 容器下，结束流式后与静态 Markdown 的 DOM 层级完全一致。
  */
 export const StreamingMarkdown = memo(function StreamingMarkdown({
   content, streaming = false, citations, sources, breaks = false, className,
@@ -259,7 +281,10 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
   breaks?: boolean;
   className?: string;
 }) {
-  const text = prepareText(content ?? "", { streaming, citations, sources });
+  const text = useMemo(
+    () => prepareText(content ?? "", { streaming, citations, sources }),
+    [content, streaming, citations, sources],
+  );
   const blocks = useMemo(() => (streaming ? splitStreamingMarkdown(text) : [text]), [text, streaming]);
   const definitions = useMemo(
     () => (streaming ? resolveStreamingDefinitions(blocks) : blocks.map(() => "")),
@@ -268,28 +293,29 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
   const openTail = streaming && blocks.length > 0 ? parseOpenFenceTail(blocks[blocks.length - 1]) : null;
 
   return (
-    <div className={className}>
-      {blocks.map((block, index) => {
-        const isLast = index === blocks.length - 1;
-        if (isLast && openTail) {
+    <StreamingFlagContext.Provider value={streaming}>
+      <div className={markdownContainerClass(breaks, className)} onClick={handleMathClick}>
+        {blocks.map((block, index) => {
+          const isLast = index === blocks.length - 1;
+          if (isLast && openTail) {
+            return (
+              <div className="chat-code" key={index}>
+                <div className="chat-code-head"><span className="chat-code-lang">{openTail.lang || "text"}</span></div>
+                <pre className="chat-code-body"><code>{openTail.code}</code></pre>
+              </div>
+            );
+          }
+          const extra = definitions[index] ?? "";
           return (
-            <div className="chat-code" key={index}>
-              <div className="chat-code-head"><span className="chat-code-lang">{openTail.lang || "text"}</span></div>
-              <pre className="chat-code-body"><code>{openTail.code}</code></pre>
-            </div>
+            <MarkdownBody
+              key={index}
+              text={extra ? `${block}${extra}` : block}
+              breaks={breaks}
+            />
           );
-        }
-        const extra = definitions[index] ?? "";
-        return (
-          <Markdown
-            key={index}
-            content={extra ? `${block}${extra}` : block}
-            streaming={isLast ? streaming : false}
-            breaks={breaks}
-          />
-        );
-      })}
-    </div>
+        })}
+      </div>
+    </StreamingFlagContext.Provider>
   );
 });
 

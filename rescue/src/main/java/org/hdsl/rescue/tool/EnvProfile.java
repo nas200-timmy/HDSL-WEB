@@ -37,10 +37,21 @@ public final class EnvProfile {
         if (isBusyboxShell()) {
             sb.append("（极简 POSIX，疑似 busybox-only）");
         }
-        // shell 可用性（直接查 PATH 下的可执行文件，不 fork）
+        // shell 可用性：与 RunCommandTool 的实际选择顺序保持一致（Windows: pwsh → powershell → cmd）
         List<String> present = new ArrayList<>();
-        String sh = windows ? findOnPath("cmd.exe")
-                : firstExisting("/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh", "/bin/sh", "/usr/bin/sh", "/bin/busybox");
+        String sh;
+        if (windows) {
+            String expected = RunCommandTool.describeExpectedWindowsShell();
+            sh = switch (expected == null ? "" : expected) {
+                case "pwsh" -> "pwsh";
+                case "powershell" -> "powershell (Windows PowerShell，不支持 && 连用，请用 ; 分隔命令)";
+                case "cmd" -> "cmd.exe";
+                default -> "未找到可用 shell（Bash 工具不可用，改用纯 Java 工具）";
+            };
+        } else {
+            sh = firstExisting("/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh",
+                    "/bin/sh", "/usr/bin/sh", "/bin/busybox");
+        }
         sb.append("；shell=").append(sh != null ? sh : "未找到可用 shell（Bash 工具不可用，改用纯 Java 工具）");
         org.hdsl.rescue.core.HostPlatform.Kind hostKind = org.hdsl.rescue.core.HostPlatform.current();
         if (hostKind == org.hdsl.rescue.core.HostPlatform.Kind.MACOS) {
@@ -53,9 +64,11 @@ public final class EnvProfile {
             String p = findOnPath(tool + (windows ? ".exe" : ""));
             if (p != null) present.add(tool);
         }
-        sb.append("；PATH 已有: ").append(present.isEmpty() ? "无 git/python/node/jq 等外部工具" : String.join(",", present));
+        sb.append("；Bash 子进程 PATH 可用工具: ").append(present.isEmpty() ? "无 git/python/node/jq 等外部工具（Windows 下只保留父进程 PATH 中的目录）" : String.join(",", present));
         sb.append("。纯 Java 兜底：无系统 git 用 Git(JGit)；改单字段 JSON 用 JsonEdit；解压/打包用 Archive；");
         sb.append("查端口与进程用 NetInfo；打多段补丁用 Patch；备目录用 CopyDir；文件读写优先 Read/Edit/Write。");
+        sb.append("注意：面板进程以 root 运行，降权身份无法 jstack/ptrace 它（Operation not permitted）；");
+        sb.append("线程级诊断请用 panel_logs / 审计日志 / 隔离探针，不要反复尝试 jstack。");
 
         // 只读磁盘与剩余空间
         try {

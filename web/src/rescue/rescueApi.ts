@@ -137,6 +137,7 @@ export interface RescueSession {
   model: string;
   connectionId?: string;
   workspace?: string;
+  archiveCount?: number;
   contextWindow?: number;
   contextTokens?: number;
   contextPercent?: number;
@@ -155,6 +156,13 @@ export interface RescueSession {
   permissionMode: string;
   /** 思考挡位；空字符串 = 模型默认。与聊天页 ThinkingPicker 的取值一致。 */
   reasoningLevel?: string;
+  /** 会话级子 Agent 模型（空 = 不设置，默认跟随主会话）。 */
+  subagentModel?: string;
+  subagentModelConnectionId?: string;
+  /** `preferred` = 常用默认模型，仍可显式覆盖；`enforced` = 强制锁定；`inherit` = 跟随主会话。 */
+  subagentModelMode?: string;
+  /** `preferred` 模式下多选的常用候选模型池（首选排第一）。 */
+  subagentModelPool?: { connectionId?: string; model: string }[];
   running: boolean;
   /** 当前这一步模型正在流式输出的思考/正文（尚未写入 history，断线重连快照用）。 */
   liveThinking?: string;
@@ -165,6 +173,7 @@ export interface RescueSession {
   auth?: RescueAuthStatus;
   panelApiBase?: string;
   history: RescueHistoryMessage[];
+  stagedQueue?: StagedQueueItem[];
   pendingApproval?: RescueEvent;
   /** 并行子代理可同时产生多张待审批卡：完整队列（旧的在前） */
   pendingApprovals?: RescueEvent[];
@@ -178,6 +187,14 @@ export interface RescueSession {
   deliverables?: PresentedArtifact[];
   pendingQuestion?: RescueEvent;
   pendingPlan?: RescueEvent;
+}
+
+export interface StagedQueueItem {
+
+  id: string;
+  kind: "steer" | "queue";
+  text: string;
+  addedAt: number;
 }
 
 export interface RescueAuthStatus {
@@ -199,6 +216,12 @@ export interface RescueAuthResult {
   scopes?: string[];
   expiresAt?: number;
   auth?: RescueAuthStatus;
+}
+
+export interface PermissionRuleItem {
+  decision: "allow" | "ask" | "deny";
+  pattern: string;
+  reason?: string;
 }
 
 export interface RescueStatus {
@@ -231,6 +254,7 @@ export interface RescueQuestionItem {
 }
 
 export interface RescueEvent {
+  stagedQueue?: StagedQueueItem[];
   type: string;
   running?: boolean;
   text?: string;
@@ -255,6 +279,7 @@ export interface RescueEvent {
     outsideWorkspace?: boolean;
     /** false = 解释器/高风险程序，不提供「本会话同意」。 */
     sessionApprovable?: boolean;
+    alwaysAllowRule?: string;
     workspace?: string;
   };
   inputTokens?: number;
@@ -269,6 +294,7 @@ export interface RescueEvent {
   title?: string;
   workspace?: string;
   command?: string;
+  archiveCount?: number;
   contextWindow?: number;
   contextTokens?: number;
   contextPercent?: number;
@@ -308,6 +334,7 @@ export interface RescueEvent {
   images?: string[];
   /** user / user_injected 事件携带的附件（与历史消息同形的 ChatAttachment） */
   attachments?: import("../types").ChatAttachment[];
+  state?: string; // ssh_connect_status: connecting/connected/failed
 }
 
 class RescueApiError extends Error {
@@ -326,10 +353,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const text = res.status === 204 ? "" : await res.text();
   const body = text ? safeJson(text) : null;
   if (!res.ok) {
-    const message =
-      body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
-        ? (body as { error: string }).error
-        : `请求失败（HTTP ${res.status}）`;
+    const humanMsg = body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
+      ? (body as { message: string }).message : "";
+    const errCode = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
+      ? (body as { error: string }).error : "";
+    const message = humanMsg || errCode || `请求失败（HTTP ${res.status}）`;
     throw new RescueApiError(res.status, message);
   }
   return body as T;
@@ -375,6 +403,49 @@ export const rescueApi = {
       jsonInit("POST", sessionId ? { sessionId, file } : { file }),
     ),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
+  sshCards: () =>
+    request<{ cards: import("./SshHostCards").SshCardInfo[]; history: import("./SshHostCards").SshHistoryItem[] }>("/api/rescue/ssh/cards"),
+  sshConnect: async (body: {
+    host: string; port: number; username: string; authType: "password" | "publickey";
+    password?: string; keyPath?: string; passphrase?: string; keyManaged?: boolean; label?: string; backend?: string;
+  }) => {
+    const card = await request<import("./SshHostCards").SshCardInfo & { error?: string; message?: string }>(
+      "/api/rescue/ssh/connect", jsonInit("POST", body));
+    // Defense in depth: never treat an error payload or non-card object as a successful connect,
+    // even if an upstream handler returned HTTP 200 by mistake.
+    if (!card || card.error || typeof card.id !== "string" || !card.id.startsWith("sshs-")) {
+      throw new Error(card?.message || card?.error || "连接未成功建立（未返回有效会话卡片）");
+    }
+    return card;
+  },
+  cancelStaged: (sessionId: string, itemId: string) =>
+    request<{ removed: boolean; stagedQueue: import("./rescueApi").StagedQueueItem[] }>(
+      `/api/rescue/sessions/${encodeURIComponent(sessionId)}/staged/${encodeURIComponent(itemId)}`,
+      { method: "DELETE" }),
+  sshStopCard: (id: string) =>
+    request<import("./SshHostCards").SshCardInfo>(`/api/rescue/ssh/cards/${encodeURIComponent(id)}/stop`, jsonInit("POST", {})),
+  sshBrowse: (path: string) =>
+    request<{ path: string; parent: string; entries: { name: string; path: string; isDirectory: boolean; size: number; looksLikeKey: boolean }[] }>(
+      `/api/rescue/ssh/browse?path=${encodeURIComponent(path)}`),
+  sshSftpList: (cardId: string, remotePath: string) =>
+    request<{ remotePath: string; entries: { name: string; isDirectory: boolean; size: number }[] }>(
+      `/api/rescue/ssh/cards/${encodeURIComponent(cardId)}/sftp/ls?remotePath=${encodeURIComponent(remotePath)}`),
+  sshSftpUpload: async (cardId: string, file: File, remoteDir: string) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("remotePath", remoteDir);
+    const resp = await fetch(`/api/rescue/ssh/cards/${encodeURIComponent(cardId)}/sftp/upload`, { method: "POST", body: fd });
+    const data = await resp.json();
+    if (!resp.ok || data.error) throw new Error(data.message || "上传失败");
+    return data as { uploaded: boolean; remotePath: string; size: number };
+  },
+  sshSftpDownloadUrl: (cardId: string, remotePath: string) =>
+    `/api/rescue/ssh/cards/${encodeURIComponent(cardId)}/sftp/download?remotePath=${encodeURIComponent(remotePath)}`,
+  sshDeleteHistory: (historyId: string) =>
+    request<{ removed: boolean }>(`/api/rescue/ssh/history/${encodeURIComponent(historyId)}`, { method: "DELETE" }),
+  sshDismissCard: (cardId: string) =>
+    request<{ removed?: boolean; error?: string; message?: string }>(`/api/rescue/ssh/cards/${encodeURIComponent(cardId)}`, { method: "DELETE" }),
+
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string, workspace?: string,
                   reasoningLevel?: string) =>
@@ -403,6 +474,8 @@ export const rescueApi = {
     ),
   setModel: (id: string, connectionId: string | undefined, model: string | undefined) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/model`, jsonInit("POST", { connectionId, model })),
+  setSubagentModelPolicy: (id: string, mode: string, models: { connectionId?: string; model: string }[]) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/subagent-model`, jsonInit("POST", { mode, models })),
   setReasoning: (id: string, level: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/reasoning`, jsonInit("POST", { level })),
   uploadAttachment: (sessionId: string | undefined, file: File) => {
@@ -464,6 +537,13 @@ export const rescueApi = {
       `/api/rescue/sessions/${encodeURIComponent(id)}/approval`,
       jsonInit("POST", { approvalId, choice, reason }),
     ),
+  listPermissionRules: () => request<{ rules: PermissionRuleItem[] }>("/api/rescue/permission-rules"),
+  addPermissionRule: (decision: string, pattern: string, reason?: string) =>
+    request<{ rules: PermissionRuleItem[] }>(
+      "/api/rescue/permission-rules", jsonInit("POST", { decision, pattern, reason })),
+  removePermissionRule: (decision: string, pattern: string) =>
+    request<{ rules: PermissionRuleItem[] }>(
+      "/api/rescue/permission-rules", jsonInit("DELETE", { decision, pattern })),
   setPlanMode: (id: string, enabled: boolean) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/plan-mode`, jsonInit("POST", { enabled })),
   answerQuestion: (id: string, questionId: string, answers: unknown[]) =>

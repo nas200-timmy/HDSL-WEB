@@ -41,7 +41,8 @@ public final class SearchTool implements Tool {
     @Override
     public String description() {
         return "Search file contents and/or file names inside the workspace. Set `pattern` to a regex for "
-                + "contents and/or `glob` (e.g. *.java) to filter file names; `path` narrows the directory. "
+                + "contents and/or `glob` (e.g. *.java) to filter file names; `path` narrows the directory "
+                + "or points at a single file. "
                 + "Returns path:line: text for content matches, or matching paths for name-only searches. "
                 + "Pure Java, no ripgrep needed; skips dependency/build directories and secret/panel-private files. "
                 + "Use this to find unknown content or locations; use Read directly for a known file.";
@@ -52,7 +53,10 @@ public final class SearchTool implements Tool {
         JsonObject props = new JsonObject();
         props.add("pattern", ToolSupport.prop("string", "Regex to search in file contents (optional)"));
         props.add("glob", ToolSupport.prop("string", "Filename glob such as *.java (optional)"));
-        props.add("path", ToolSupport.prop("string", "Subdirectory to search (default: workspace root)"));
+        props.add("path", ToolSupport.prop("string",
+                "Subdirectory or single file to search (default: workspace root)"));
+        props.add("context", ToolSupport.prop("integer",
+                "Lines of context before and after each content match (default 0, max 10)"));
         return ToolSupport.objectSchema(props);
     }
 
@@ -70,15 +74,26 @@ public final class SearchTool implements Tool {
             throw new ToolException("provide at least one of pattern or glob");
         }
         Path base = raw == null || raw.isBlank() ? ctx.workspace() : ctx.resolve(raw);
-        if (!Files.isDirectory(base)) {
-            throw new ToolException("not a directory: " + (raw == null ? "." : raw));
+        if (!Files.exists(base)) {
+            throw new ToolException("path does not exist: " + (raw == null ? "." : raw));
+        }
+        boolean singleFile = Files.isRegularFile(base);
+        if (!singleFile && !Files.isDirectory(base)) {
+            throw new ToolException("not a directory or file: " + (raw == null ? "." : raw));
         }
 
         Pattern contentPattern = pattern == null || pattern.isBlank() ? null : Pattern.compile(pattern);
         Pattern globPattern = glob == null || glob.isBlank() ? null : globToRegex(glob);
+        int context = Math.max(0, Math.min(10, ToolSupport.intOr(args, "context", 0)));
 
         List<String> results = new ArrayList<>();
         boolean[] truncated = {false};
+        if (singleFile) {
+            String relative = base.startsWith(ctx.workspace())
+                    ? ctx.workspace().relativize(base).toString().replace('\\', '/')
+                    : base.getFileName().toString();
+            searchFile(base, relative, contentPattern, globPattern, context, results, truncated);
+        } else {
         Files.walkFileTree(base, new java.nio.file.SimpleFileVisitor<>() {
             @Override
             public java.nio.file.FileVisitResult preVisitDirectory(Path dir,
@@ -101,47 +116,14 @@ public final class SearchTool implements Tool {
                     truncated[0] = true;
                     return java.nio.file.FileVisitResult.TERMINATE;
                 }
-                // Never expose credentials or panel-private files, even when
-                // they sit inside the workspace root.
-                if (org.hdsl.rescue.core.PermissionGate.secretMarker(file.toString()) != null) {
-                    return java.nio.file.FileVisitResult.CONTINUE;
-                }
-                String relative = base.relativize(file).toString();
-                boolean nameMatch = globPattern == null
-                        || globPattern.matcher(file.getFileName().toString()).matches();
-                if (contentPattern == null) {
-                    if (nameMatch) {
-                        results.add(relative);
-                    }
-                    return java.nio.file.FileVisitResult.CONTINUE;
-                }
-                if (globPattern != null && !nameMatch) {
-                    return java.nio.file.FileVisitResult.CONTINUE;
-                }
-                // Content search on text files only, bounded in size.
-                try {
-                    if (attrs.size() > 2L * 1024 * 1024) {
-                        return java.nio.file.FileVisitResult.CONTINUE;
-                    }
-                    if (!org.hdsl.rescue.core.AgentAccess.canRead(file)) {
-                        return java.nio.file.FileVisitResult.CONTINUE;
-                    }
-                    List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-                    for (int i = 0; i < lines.size(); i++) {
-                        if (results.size() >= MAX_RESULTS) {
-                            truncated[0] = true;
-                            return java.nio.file.FileVisitResult.TERMINATE;
-                        }
-                        if (contentPattern.matcher(lines.get(i)).find()) {
-                            results.add(relative + ":" + (i + 1) + ": " + lines.get(i).strip());
-                        }
-                    }
-                } catch (IOException | RuntimeException ignored) {
-                    // Binary or unreadable file: skip.
-                }
-                return java.nio.file.FileVisitResult.CONTINUE;
+                searchFile(file, base.relativize(file).toString().replace('\\', '/'),
+                        contentPattern, globPattern, context, results, truncated);
+                return truncated[0] && results.size() >= MAX_RESULTS
+                        ? java.nio.file.FileVisitResult.TERMINATE
+                        : java.nio.file.FileVisitResult.CONTINUE;
             }
         });
+        }
 
         StringBuilder out = new StringBuilder();
         out.append(results.size()).append(" result").append(results.size() == 1 ? "" : "s");
@@ -153,6 +135,80 @@ public final class SearchTool implements Tool {
             out.append(line).append('\n');
         }
         return ToolSupport.bound(out.toString(), 12000);
+    }
+
+    /// Searches one file. Used for both directory walks and when `path` points
+    /// at a single file (a common move: grep a file directly instead of a dir).
+    private static void searchFile(Path file, String relative,
+                                   @org.jetbrains.annotations.Nullable Pattern contentPattern,
+                                   @org.jetbrains.annotations.Nullable Pattern globPattern,
+                                   int context,
+                                   List<String> results, boolean[] truncated) {
+        if (results.size() >= MAX_RESULTS) {
+            truncated[0] = true;
+            return;
+        }
+        // Never expose credentials or panel-private files, even when they sit
+        // inside the workspace root.
+        if (org.hdsl.rescue.core.PermissionGate.secretMarker(file.toString()) != null) {
+            return;
+        }
+        boolean nameMatch = globPattern == null
+                || globPattern.matcher(file.getFileName().toString()).matches();
+        if (contentPattern == null) {
+            if (nameMatch) {
+                results.add(relative);
+            }
+            return;
+        }
+        if (globPattern != null && !nameMatch) {
+            return;
+        }
+        // Content search on text files only, bounded in size.
+        try {
+            if (Files.size(file) > 2L * 1024 * 1024) {
+                return;
+            }
+            if (!org.hdsl.rescue.core.AgentAccess.canRead(file)) {
+                return;
+            }
+            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+            if (context <= 0) {
+                for (int i = 0; i < lines.size(); i++) {
+                    if (results.size() >= MAX_RESULTS) {
+                        truncated[0] = true;
+                        return;
+                    }
+                    if (contentPattern.matcher(lines.get(i)).find()) {
+                        results.add(relative + ":" + (i + 1) + ": " + lines.get(i).strip());
+                    }
+                }
+            } else {
+                int i = 0;
+                while (i < lines.size()) {
+                    if (results.size() >= MAX_RESULTS) {
+                        truncated[0] = true;
+                        return;
+                    }
+                    if (contentPattern.matcher(lines.get(i)).find()) {
+                        int from = Math.max(0, i - context);
+                        int to = Math.min(lines.size() - 1, i + context);
+                        for (int j = from; j <= to; j++) {
+                            if (results.size() >= MAX_RESULTS) {
+                                truncated[0] = true;
+                                return;
+                            }
+                            results.add(relative + ":" + (j + 1) + ": " + lines.get(j).strip());
+                        }
+                        i = to + 1;
+                    } else {
+                        i++;
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Binary or unreadable file: skip.
+        }
     }
 
     /// Converts a filename glob (`*`, `?`) to a regex.

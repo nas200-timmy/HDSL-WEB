@@ -206,6 +206,15 @@ final class RescueAgentExec {
             throw new ToolException(message);
         }
         mergeStates(ctx, response.has("fileStates") ? response.get("fileStates") : null);
+        if (response.has("readRange") && response.get("readRange").isJsonObject()) {
+            JsonObject range = response.getAsJsonObject("readRange");
+            if (range.has("path") && range.has("from") && range.has("to")) {
+                ctx.recordReadRange(Path.of(range.get("path").getAsString()),
+                        range.get("from").getAsInt(), range.get("to").getAsInt());
+            }
+        } else if ("Read".equals(toolName)) {
+            ctx.recordReadRange(null, null, null);
+        }
         return response.has("output") && response.get("output").isJsonPrimitive()
                 ? response.get("output").getAsString() : "";
     }

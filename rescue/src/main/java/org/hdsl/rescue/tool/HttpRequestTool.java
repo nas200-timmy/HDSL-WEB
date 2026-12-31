@@ -185,7 +185,7 @@ public final class HttpRequestTool implements Tool {
         String text = decode(response.body(), contentType == null ? "" : contentType);
         boolean charTruncated = text.length() > MAX_OUTPUT_CHARS;
         if (charTruncated) {
-            text = text.substring(0, MAX_OUTPUT_CHARS);
+            text = ToolSupport.boundWithLog(text, MAX_OUTPUT_CHARS, ctx, "http").preview();
         }
 
         JsonObject out = new JsonObject();

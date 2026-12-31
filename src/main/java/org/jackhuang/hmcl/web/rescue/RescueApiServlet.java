@@ -167,6 +167,22 @@ public final class RescueApiServlet extends HttpServlet {
                 attachmentDownload(req, resp, tail, "1".equals(req.getParameter("download")));
                 return;
             }
+            if (path.equals("/permission-rules")) {
+                JsonObject out = new JsonObject();
+                out.add("rules", service.listPermissionRules());
+                send(resp, out);
+                return;
+            }
+            if (path.equals("/ssh/cards")) {
+                if (rejectAgent(req, resp)) return;
+                send(resp, service.sshHosts().snapshot());
+                return;
+            }
+            if (path.equals("/ssh/browse")) {
+                if (rejectAgent(req, resp)) return;
+                send(resp, service.sshHosts().browseDirectory(req.getParameter("path")));
+                return;
+            }
             if (path.equals("/connections")) {
                 JsonObject out = new JsonObject();
                 out.add("connections", connections());
@@ -179,8 +195,56 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, out);
                 return;
             }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/stop")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/stop".length());
+                send(resp, service.sshHosts().stopByUser(cid));
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/sftp/ls")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/sftp/ls".length());
+                String rp = req.getParameter("remotePath");
+                JsonObject out = JsonParser.parseString(service.sshHosts().sftpList(cid, rp, null)).getAsJsonObject();
+                if (out.has("error")) resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                send(resp, out);
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/sftp/download")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/sftp/download".length());
+                String remotePath = req.getParameter("remotePath");
+                if (remotePath == null || remotePath.isBlank()) { error(resp, HttpServletResponse.SC_BAD_REQUEST, "缺少 remotePath"); return; }
+                Path tmp = Files.createTempFile("ssh-dl-", ".bin");
+                try {
+                    JsonObject res = JsonParser.parseString(service.sshHosts().sftpDownload(cid, remotePath, tmp.toString(), null)).getAsJsonObject();
+                    if (res.has("error")) {
+                        error(resp, HttpServletResponse.SC_BAD_REQUEST, res.get("message").getAsString());
+                        return;
+                    }
+                    String filename = Path.of(remotePath.replace('\\', '/')).getFileName().toString();
+                    resp.setContentType("application/octet-stream");
+                    resp.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + java.net.URLEncoder.encode(filename, StandardCharsets.UTF_8).replace("+", "%20"));
+                    resp.setContentLengthLong(Files.size(tmp));
+                    Files.copy(tmp, resp.getOutputStream());
+                    resp.getOutputStream().flush();
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
+                return;
+            }
             if (path.startsWith("/sessions/")) {
                 String rest = path.substring("/sessions/".length());
+                if (rest.endsWith("/context-archive")) {
+                    String id = rest.substring(0, rest.length() - "/context-archive".length());
+                    String q = req.getParameter("query");
+                    String role = req.getParameter("role");
+                    int from = parseIntOr(req.getParameter("from"), 0);
+                    int count = parseIntOr(req.getParameter("count"), 30);
+                    boolean reverse = "true".equals(req.getParameter("reverse"));
+                    send(resp, service.contextArchive(id, q, role, from, count, reverse));
+                    return;
+                }
                 if (rest.endsWith("/stream")) {
                     String id = rest.substring(0, rest.length() - "/stream".length());
                     stream(id, resp);
@@ -211,6 +275,34 @@ public final class RescueApiServlet extends HttpServlet {
         try {
             if (path.equals("/attachments")) {
                 uploadAttachment(req, resp);
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/sftp/upload")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/sftp/upload".length());
+                String remotePath = req.getParameter("remotePath");
+                if (remotePath == null || remotePath.isBlank()) {
+                    jakarta.servlet.http.Part p0;
+                    try { p0 = req.getPart("remotePath"); } catch (Exception ignored) { p0 = null; }
+                    if (p0 != null) remotePath = new String(p0.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                }
+                if (remotePath == null || remotePath.isBlank()) { error(resp, HttpServletResponse.SC_BAD_REQUEST, "缺少远端目录 remotePath"); return; }
+                jakarta.servlet.http.Part part;
+                try { part = req.getPart("file"); } catch (Exception e) { part = null; }
+                if (part == null) { error(resp, HttpServletResponse.SC_BAD_REQUEST, "请提供上传文件 file"); return; }
+                String originalName = part.getSubmittedFileName() == null ? "upload.bin" : Path.of(part.getSubmittedFileName().replace('\\', '/')).getFileName().toString();
+                // The UI sends a DIRECTORY here; always append the uploaded file name.
+                String base = remotePath.endsWith("/") || remotePath.endsWith("\\") ? remotePath : remotePath + "/";
+                String targetRemote = base + originalName;
+                Path tmp = Files.createTempFile("ssh-ul-", ".bin");
+                try {
+                    Files.copy(part.getInputStream(), tmp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    JsonObject out = JsonParser.parseString(service.sshHosts().sftpUpload(cid, tmp.toString(), targetRemote, true, null)).getAsJsonObject();
+                    if (out.has("error")) resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                    send(resp, out);
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
                 return;
             }
             if (path.equals("/start")) {
@@ -245,6 +337,22 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, ok());
                 return;
             }
+            if (path.equals("/permission-rules")) {
+                JsonObject body = body(req);
+                JsonObject out = new JsonObject();
+                out.add("rules", service.addPermissionRule(str(body, "decision"), require(body, "pattern"), str(body, "reason")));
+                send(resp, out);
+                return;
+            }
+            if (path.equals("/ssh/connect")) {
+                if (rejectAgent(req, resp)) return;
+                JsonObject result = service.sshHosts().connectFromUser(body(req));
+                if (result.has("error")) {
+                    resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                }
+                send(resp, result);
+                return;
+            }
             if (path.equals("/sessions")) {
                 JsonObject body = body(req);
                 JsonObject session = service.createSession(
@@ -254,6 +362,12 @@ public final class RescueApiServlet extends HttpServlet {
                         str(body, "model"), str(body, "permissionMode"), str(body, "workspace"),
                         str(body, "reasoningLevel"));
                 send(resp, session);
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/stop")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/stop".length());
+                send(resp, service.sshHosts().stopByUser(cid));
                 return;
             }
             if (path.startsWith("/sessions/")) {
@@ -326,6 +440,19 @@ public final class RescueApiServlet extends HttpServlet {
                         send(resp, ok());
                     }
                     case "model" -> send(resp, service.setModel(id, str(body, "connectionId"), str(body, "model")));
+                    case "subagent-model" -> {
+                        List<String[]> pool = new ArrayList<>();
+                        if (body.has("models") && body.get("models").isJsonArray()) {
+                            for (var el : body.getAsJsonArray("models")) {
+                                if (!el.isJsonObject()) continue;
+                                JsonObject mo = el.getAsJsonObject();
+                                pool.add(new String[]{str(mo, "connectionId"), str(mo, "model")});
+                            }
+                        } else {
+                            pool.add(new String[]{str(body, "connectionId"), str(body, "model")});
+                        }
+                        send(resp, service.setSubagentModelPolicyPool(id, str(body, "mode"), pool));
+                    }
                     case "reasoning" -> send(resp, service.setReasoningLevel(id, str(body, "level")));
                     case "workspace" -> send(resp, service.setWorkspace(id, require(body, "workspace")));
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
@@ -469,11 +596,38 @@ public final class RescueApiServlet extends HttpServlet {
     @Override
     protected void doDelete(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = path(req);
+        if (path.startsWith("/ssh/history/")) {
+            if (rejectAgent(req, resp)) return;
+            String hid = path.substring("/ssh/history/".length());
+            send(resp, service.sshHosts().deleteHistoryEntry(hid));
+            return;
+        }
+        if (path.startsWith("/ssh/cards/")) {
+            if (rejectAgent(req, resp)) return;
+            String cid = path.substring("/ssh/cards/".length());
+            JsonObject res = service.sshHosts().dismissOfflineCard(cid);
+            if (res.has("error")) resp.setStatus(HttpServletResponse.SC_CONFLICT);
+            send(resp, res);
+            return;
+        }
         if (path.equals("/terminal")) {
             JsonObject out = new JsonObject();
             out.addProperty("ok", true);
             out.addProperty("killed", instanceTerminal.close(TERMINAL_BRAND, TERMINAL_INSTANCE));
             send(resp, out);
+            return;
+        }
+        if (path.equals("/permission-rules")) {
+            JsonObject body = body(req);
+            JsonObject out = new JsonObject();
+            out.add("rules", service.removePermissionRule(require(body, "decision"), require(body, "pattern")));
+            send(resp, out);
+            return;
+        }
+        if (path.startsWith("/sessions/") && path.contains("/staged/")) {
+            String rest = path.substring("/sessions/".length());
+            String[] seg = rest.split("/", 2);
+            send(resp, service.cancelStagedItem(seg[0], seg.length > 1 ? seg[1] : ""));
             return;
         }
         if (path.startsWith("/sessions/")) {
@@ -926,6 +1080,16 @@ public final class RescueApiServlet extends HttpServlet {
         return info == null || info.isEmpty() ? "/" : info;
     }
 
+    private boolean rejectAgent(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        if (!org.jackhuang.hmcl.web.auth.AuthFilter.isAgent(req)) return false;
+        resp.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        resp.setContentType("application/json;charset=utf-8");
+        JsonObject o = new JsonObject();
+        o.addProperty("error", "agent_scope_denied: SSH 卡片连接与断开只能由用户在浏览器中操作");
+        resp.getWriter().write(GSON.toJson(o));
+        return true;
+    }
+
     private static JsonObject body(HttpServletRequest req) throws IOException {
         String text = new String(req.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         if (text.isBlank()) {
@@ -957,7 +1121,11 @@ public final class RescueApiServlet extends HttpServlet {
     }
 
     private static void send(HttpServletResponse resp, JsonObject body) throws IOException {
-        resp.setStatus(HttpServletResponse.SC_OK);
+        // Preserve status codes explicitly set by routes (e.g. SC_BAD_REQUEST on /ssh/connect).
+        // Previously this method unconditionally set SC_OK, turning failed SSH connects into HTTP 200
+        // with an {error,message} body, which the frontend rendered as a green "connected" card.
+        int current = resp.getStatus();
+        if (current < 400) resp.setStatus(HttpServletResponse.SC_OK);
         resp.setContentType("application/json;charset=utf-8");
         resp.getWriter().write(GSON.toJson(body));
     }
@@ -968,5 +1136,10 @@ public final class RescueApiServlet extends HttpServlet {
         JsonObject o = new JsonObject();
         o.addProperty("error", message);
         resp.getWriter().write(GSON.toJson(o));
+    }
+
+    private static int parseIntOr(String s, int fallback) {
+        try { return s == null || s.isBlank() ? fallback : Integer.parseInt(s.trim()); }
+        catch (NumberFormatException e) { return fallback; }
     }
 }

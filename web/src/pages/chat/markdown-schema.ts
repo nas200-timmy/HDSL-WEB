@@ -37,11 +37,15 @@ export function prepareText(
   },
 ): string {
   let text = content ?? "";
-  // 不只在 streaming 时配平：模型收尾也可能留下奇数个围栏。按 CommonMark，未闭合
-  // 的 fenced block 会一直吃到文末，于是 ##、**、列表全变成字面代码。渲染前统一
-  // 补一个虚拟闭合，避免后半条消息被整个吞进代码块。
-  const fences = (text.match(/^```/gm) ?? []).length;
-  if (fences % 2 === 1) text += "\n```";
+  // 不只在 streaming 时配平：模型收尾也可能留下未闭合围栏。按 CommonMark 逐行跟踪
+  // 围栏状态（支持 ~ 与 ` 两种记号、1~3 空格缩进、开启围栏长度 N 需 N 个同字符无附加
+  // 字符才闭合），未闭合时补上同类型同长度的闭合围栏，避免后半条消息全被吞进代码块。
+  const open = unclosedFence(text);
+  if (open) {
+    const closer = open.ch.repeat(open.len);
+    if (!text.endsWith("\n")) text += "\n";
+    text += closer + "\n";
+  }
   const sources = options?.sources;
   if (sources && sources.length > 0) {
     text = text.replace(/\[citation:(\d+)\]/g, (_, raw) => {
@@ -70,6 +74,26 @@ export function prepareText(
     });
   }
   return text;
+}
+
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+function unclosedFence(text: string): { ch: string; len: number } | null {
+  let open: { ch: string; len: number } | null = null;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const match = FENCE_LINE_RE.exec(line);
+    if (!match) continue;
+    const run = match[1];
+    const rest = match[2];
+    if (!open) {
+      if (run[0] === "`" && rest.includes("`")) continue;
+      open = { ch: run[0], len: run.length };
+    } else if (run[0] === open.ch && run.length >= open.len && rest.trim() === "") {
+      open = null;
+    }
+  }
+  return open;
 }
 
 /// Plain text of a hast node; after rehype-highlight a code block's children

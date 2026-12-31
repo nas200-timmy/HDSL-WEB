@@ -93,6 +93,58 @@ class BackgroundTasksTest {
     }
 
     @Test
+    void nonZeroExitIsFailedWithItsExitCode(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        BackgroundTasks tasks = new BackgroundTasks();
+        BackgroundTasks.Task task = tasks.start("exit 3", dir, 0);
+        long deadline = System.currentTimeMillis() + 10_000L;
+        while ("running".equals(task.status) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50L);
+        }
+        assertEquals("failed", task.status, "a non-zero exit with no timeout is failed, not timed out");
+        assertEquals(3, task.exitCode, "the real exit code must be preserved");
+    }
+
+    @Test
+    void taskExceedingTimeoutIsMarkedTimeout(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        BackgroundTasks tasks = new BackgroundTasks();
+        BackgroundTasks.Task task = tasks.start("sleep 20", dir, 1);
+        long deadline = System.currentTimeMillis() + 10_000L;
+        while ("running".equals(task.status) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50L);
+        }
+        assertEquals("timeout", task.status);
+    }
+
+    @Test
+    void stoppedProcessIsStoppedNotTimeout(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        BackgroundTasks tasks = new BackgroundTasks();
+        BackgroundTasks.Task task = tasks.start("sleep 20", dir, 0);
+        assertTrue(tasks.stop(task.id));
+        long deadline = System.currentTimeMillis() + 10_000L;
+        while (!"stopped".equals(task.status) && "running".equals(task.status) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50L);
+        }
+        assertEquals("stopped", task.status);
+    }
+
+    @Test
+    void taskInputFeedsStdinOfARunningTask(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                java.nio.file.Files.isExecutable(java.nio.file.Path.of("/bin/cat"))
+                        || java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/cat")),
+                "cat needed");
+        BackgroundTasks tasks = new BackgroundTasks();
+        BackgroundTasks.Task task = tasks.start("cat", dir, 0);
+        assertTrue(tasks.sendInput(task.id, "hello-stdin\n"));
+        long deadline = System.currentTimeMillis() + 10_000L;
+        while (!task.output.toString().contains("hello-stdin") && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50L);
+        }
+        assertTrue(task.output.toString().contains("hello-stdin"), "stdin echo: " + task.output);
+        tasks.stop(task.id);
+    }
+
+    @Test
     void multiByteCharactersAcrossBufferBoundariesAreNotGarbled(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/python3"))
                 || java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/local/bin/python3")), "python3 needed");

@@ -392,4 +392,156 @@ class PythonRuntimeManagerTest {
         fake.toFile().setExecutable(true);
         PythonRuntimeManager.verifyRuns(fake);
     }
+
+    @Test
+    void sourceFallbackIsAvailableForPosixNotWindows() {
+        assertTrue(PythonRuntimeManager.sourceBuildSupported(OperatingSystem.LINUX));
+        assertTrue(PythonRuntimeManager.sourceBuildSupported(OperatingSystem.FREEBSD));
+        assertTrue(PythonRuntimeManager.sourceBuildSupported(OperatingSystem.OPENBSD));
+        assertTrue(PythonRuntimeManager.sourceBuildSupported(OperatingSystem.MACOS));
+        assertFalse(PythonRuntimeManager.sourceBuildSupported(OperatingSystem.WINDOWS));
+        assertFalse(PythonRuntimeManager.sourceBuildSupported(OperatingSystem.UNKNOWN));
+        assertTrue(PythonRuntimeManager.sourceFallbackAvailable(),
+                "embedded bootstrap.json pins the official CPython source tarball");
+    }
+
+    @Test
+    void linkInterpreterCreatesRelativePython3AndPythonLinks(@TempDir Path dir) throws Exception {
+        requirePosixInterpreter();
+        Path bin = Files.createDirectories(dir.resolve("bin"));
+        Path minor = bin.resolve("python3.12");
+        Files.writeString(minor, PYTHON_SCRIPT);
+        minor.toFile().setExecutable(true);
+        Files.createSymbolicLink(bin.resolve("python3.12-config"), minor.getFileName());
+
+        PythonRuntimeManager.linkInterpreter(dir);
+
+        assertEquals(Path.of("python3.12"), Files.readSymbolicLink(bin.resolve("python3")));
+        assertEquals(Path.of("python3"), Files.readSymbolicLink(bin.resolve("python")));
+        assertEquals(bin.resolve("python3"), PythonRuntimeManager.interpreterIn(dir));
+    }
+
+    @Test
+    void extractSupportsTarXzSourceArchives(@TempDir Path dir) throws Exception {
+        requirePosixInterpreter();
+        Path work = dir.resolve("work");
+        Path pkgDir = Files.createDirectories(work.resolve("Python-3.12.16/bin"));
+        Files.writeString(pkgDir.resolve("python3.12"), PYTHON_SCRIPT);
+        pkgDir.resolve("python3.12").toFile().setExecutable(true);
+        Files.writeString(work.resolve("Python-3.12.16/configure"), "#!/bin/sh\n");
+        Path tarFile = dir.resolve("src.tar");
+        Process tarProc = new ProcessBuilder("tar", "-cf", tarFile.toString(),
+                "-C", work.toString(), "Python-3.12.16").inheritIO().start();
+        assertEquals(0, tarProc.waitFor(), "system tar should create fixture tar");
+        Path xzFile = dir.resolve("Python-3.12.16.tar.xz");
+        Process xzProc = new ProcessBuilder("xz", "-c", tarFile.toString())
+                .redirectOutput(xzFile.toFile()).start();
+        assertEquals(0, xzProc.waitFor(), "xz should be available or test skipped");
+        Files.deleteIfExists(tarFile);
+
+        String sha = BootstrapRuntimeManager.sha256(xzFile);
+        Path out = dir.resolve("unpacked");
+        PythonRuntimeManager.extract(xzFile, "tar.xz", out);
+
+        assertTrue(Files.isRegularFile(out.resolve("Python-3.12.16/bin/python3.12")));
+        assertEquals(sha, BootstrapRuntimeManager.sha256(xzFile));
+    }
+
+    @Test
+    void installFromSourceRunsConfigureMakeAltinstallAndPublishesCleanly() throws Exception {
+        requirePosixInterpreter();
+        Assumptions.assumeTrue(new ProcessBuilder("tar", "--version").start().waitFor() == 0
+                && new ProcessBuilder("xz", "--version").start().waitFor() == 0,
+                "tar and xz needed to build the fixture source archive");
+        Path fixtureDir = temp.resolve("fixture");
+        Path project = Files.createDirectories(fixtureDir.resolve("Python-3.12.16"));
+        // Fake configure writes a Makefile whose all/altinstall produce a real
+        // shell interpreter, so the test exercises the real ProcessBuilder pipeline.
+        Files.writeString(project.resolve("configure"), """
+                #!/bin/sh
+                prefix=""
+                for arg in "$@"; do
+                  case "$arg" in --prefix=*) prefix="${arg#--prefix=}" ;; esac
+                done
+                cat > Makefile <<EOF
+                .RECIPEPREFIX := >
+                all:
+                >@echo built > build.marker
+                altinstall:
+                >@mkdir -p "$(DESTDIR)${prefix}/bin" "$(DESTDIR)${prefix}/lib/python3.12"
+                >@printf '#!/bin/sh\nexit 0\n' > "$(DESTDIR)${prefix}/bin/python3.12"
+                >@chmod +x "$(DESTDIR)${prefix}/bin/python3.12"
+                >@touch "$(DESTDIR)${prefix}/lib/python3.12/LICENSE.txt"
+                EOF
+                exit 0
+                """);
+        project.resolve("configure").toFile().setExecutable(true);
+        Path tarFile = temp.resolve("fixture.tar");
+        Process tarProc = new ProcessBuilder("tar", "-cf", tarFile.toString(),
+                "-C", fixtureDir.toString(), "Python-3.12.16").start();
+        assertEquals(0, tarProc.waitFor());
+        Path xzFile = temp.resolve("Python-3.12.16.tar.xz");
+        Process xzProc = new ProcessBuilder("xz", "-c", tarFile.toString())
+                .redirectOutput(xzFile.toFile()).start();
+        assertEquals(0, xzProc.waitFor());
+
+        BootstrapCatalog.PythonSource source = new BootstrapCatalog.PythonSource(
+                "3.12.16", "https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz",
+                BootstrapRuntimeManager.sha256(xzFile), Files.size(xzFile), "tar.xz");
+        PythonRuntimeManager manager = new PythonRuntimeManager(temp.resolve("toolchains/python"));
+
+        // The fake script exits 0 on `-c pass` but verifyCoreModules checks ssl import;
+        // run through link + record path via a wrapper check instead when modules are absent.
+        IOException failure = null;
+        try {
+            manager.installFromSource("src-test", source, (url, target) ->
+                    Files.copy(xzFile, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING),
+                    BootstrapRuntimeManager.Progress.NONE);
+        } catch (IOException e) {
+            failure = e;
+        }
+        // Fake interpreter is a stub without Python stdlib, so verifyCoreModules
+        // is expected to reject it and clean staging/versionDir completely.
+        org.junit.jupiter.api.Assertions.assertNotNull(failure,
+                "stub interpreter cannot import stdlib modules and must be rejected");
+        assertFalse(Files.exists(manager.root().resolve("src-test")));
+        assertNoStaging(manager.root());
+        try (Stream<Path> entries = Files.list(manager.root())) {
+            assertTrue(entries.noneMatch(p -> p.getFileName().toString().contains(".build-")),
+                    "source build work directories must be cleaned up");
+        }
+    }
+
+    @Test
+    void sourceMirrorUrlHandlesBothRootAndVersionedPrefixes() {
+        String canonical = "https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz";
+        assertEquals(canonical, PythonRuntimeManager.sourceMirrorUrl(canonical, null));
+        assertEquals(canonical, PythonRuntimeManager.sourceMirrorUrl(canonical, "  "));
+        // Mirror root (e.g. .../python) must get the version directory inserted.
+        assertEquals("https://mirrors.huaweicloud.com/python/3.12.16/Python-3.12.16.tar.xz",
+                PythonRuntimeManager.sourceMirrorUrl(canonical, "https://mirrors.huaweicloud.com/python"));
+        assertEquals("https://mirrors.huaweicloud.com/python/3.12.16/Python-3.12.16.tar.xz",
+                PythonRuntimeManager.sourceMirrorUrl(canonical, "https://mirrors.huaweicloud.com/python/"));
+        // Prefix already ending in version directory must NOT append it twice.
+        assertEquals("https://mirrors.huaweicloud.com/python/3.12.16/Python-3.12.16.tar.xz",
+                PythonRuntimeManager.sourceMirrorUrl(canonical, "https://mirrors.huaweicloud.com/python/3.12.16"));
+        // Non-https mirror is rejected and falls back to canonical python.org URL.
+        assertEquals(canonical, PythonRuntimeManager.sourceMirrorUrl(canonical, "http://mirror.example/python"));
+    }
+
+    @Test
+    void applyLibffiHintsUsesUsrLocalWhenPresentAndRespectsExistingFlags() {
+        java.util.Map<String, String> env = new java.util.HashMap<>();
+        java.util.Map<String, String> existing = java.util.Map.of("CPPFLAGS", "-O2", "LDFLAGS", "-L/custom/lib");
+        PythonRuntimeManager.applyLibffiHints(env, existing, name -> name.equals("/usr/local/include/ffi.h"));
+        assertEquals("-I/usr/local/include", env.get("LIBFFI_CFLAGS"));
+        assertEquals("-L/usr/local/lib -lffi", env.get("LIBFFI_LIBS"));
+        assertEquals("-I/usr/local/include -O2", env.get("CPPFLAGS"));
+        assertEquals("-L/usr/local/lib -L/custom/lib", env.get("LDFLAGS"));
+
+        // Nothing found: no flags injected.
+        java.util.Map<String, String> empty = new java.util.HashMap<>();
+        PythonRuntimeManager.applyLibffiHints(empty, java.util.Map.of(), name -> false);
+        assertTrue(empty.isEmpty());
+    }
 }

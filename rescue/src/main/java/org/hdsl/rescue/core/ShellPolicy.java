@@ -40,10 +40,25 @@ public final class ShellPolicy {
     public static String scopeKey(@Nullable String toolName, @Nullable JsonObject args) {
         String name = toolName == null ? "" : toolName;
         if ("Bash".equals(name)) {
-            String command = args != null && args.has("command") && args.get("command").isJsonPrimitive()
-                    ? args.get("command").getAsString() : "";
+            if (!isValidBashArguments(args)) {
+                return "Bash:invalid";
+            }
+            String script = scriptArg(args);
+            if (script != null) {
+                // Script text is arbitrary multi-line code, so it is never keyed
+                // into a shared program bucket that a later script could reuse.
+                return "Bash:script:" + sha256Hex(script);
+            }
+            String command = commandArg(args);
             String programs = programSetOf(command);
             return "Bash:" + (programs.isBlank() ? "?" : programs);
+        }
+        if ("SshSession".equals(name)) {
+            String sid = args != null && args.has("sessionId") && args.get("sessionId").isJsonPrimitive()
+                    ? args.get("sessionId").getAsString() : "?";
+            String act = args != null && args.has("action") && args.get("action").isJsonPrimitive()
+                    ? args.get("action").getAsString() : "?";
+            return "SshSession:" + act + ":" + sid;
         }
         if ("Git".equals(name)) {
             // Approving `git commit` must not also approve `git push`/`reset`.
@@ -51,6 +66,47 @@ public final class ShellPolicy {
             return "Git:" + (action == null ? "?" : action);
         }
         return name;
+    }
+
+    private static @Nullable String commandArg(@Nullable JsonObject args) {
+        String value = args != null && args.has("command") && args.get("command").isJsonPrimitive()
+                ? args.get("command").getAsString() : null;
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static @Nullable String scriptArg(@Nullable JsonObject args) {
+        String value = args != null && args.has("script") && args.get("script").isJsonPrimitive()
+                ? args.get("script").getAsString() : null;
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    /// Mirrors RunCommandTool's argument contract: exactly one non-blank
+    /// `command` or `script`. Policies must never approve one field and execute
+    /// another (or share an approval across scripts).
+    public static boolean isValidBashArguments(@Nullable JsonObject args) {
+        String command = commandArg(args);
+        String script = scriptArg(args);
+        return (command != null) ^ (script != null);
+    }
+
+    /// The text a valid Bash call will execute, or null when the arguments are
+    /// missing/conflicting (in which case read-only and approval checks fail safe).
+    public static @Nullable String bashCommand(@Nullable JsonObject args) {
+        if (!isValidBashArguments(args)) {
+            return null;
+        }
+        String command = commandArg(args);
+        return command != null ? command : scriptArg(args);
+    }
+
+    private static String sha256Hex(String text) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest).substring(0, 32);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            return Integer.toHexString(text.hashCode());
+        }
     }
 
     /// Every program a shell line runs, in order and de-duplicated, joined with
@@ -203,7 +259,8 @@ public final class ShellPolicy {
             "free", "uptime", "hostname", "uname", "id", "whoami", "which", "readlink",
             "realpath", "basename", "dirname", "nl", "diff", "cmp", "date", "ps",
             "grep", "rg", "egrep", "fgrep", "find", "git", "sed", "sort", "cut",
-            "cd", "echo", "printf", "printenv", "unzip", "sha256sum", "md5sum");
+            "cd", "echo", "printf", "printenv", "unzip", "sha256sum", "md5sum",
+            "jq", "javap", "zipinfo", "tar");
 
     private static final java.util.Set<String> READ_ONLY_GIT = java.util.Set.of(
             "status", "diff", "log", "show", "rev-parse", "describe", "blame", "ls-files",
@@ -228,11 +285,15 @@ public final class ShellPolicy {
         if (!"Bash".equals(toolName == null ? "" : toolName)) {
             return true;
         }
-        String command = args != null && args.has("command") && args.get("command").isJsonPrimitive()
-                ? args.get("command").getAsString() : "";
-        if (command == null || command.isBlank()) {
-            return true;
+        if (!isValidBashArguments(args)) {
+            return false;
         }
+        // A whole multi-line script is arbitrary code; approving "this script
+        // once" for the session would let later scripts run without a card.
+        if (scriptArg(args) != null) {
+            return false;
+        }
+        String command = commandArg(args);
         for (String program : programSetOf(command).split("\\+")) {
             if (HIGH_RISK_SESSION_PROGRAMS.contains(program.toLowerCase(Locale.ROOT))) {
                 return false;
@@ -363,6 +424,32 @@ public final class ShellPolicy {
                         listing = true;
                     }
                     if (arg.equals("-d") || arg.equals("-o")) return false;
+                }
+                if (!listing) return false;
+            }
+            case "tar" -> {
+                // Only listing (-t/--list) is read-only; extract/create/append/update write files.
+                boolean listing = false;
+                for (String arg : args) {
+                    if (arg.startsWith("--")) {
+                        if (arg.equals("--list")) {
+                            listing = true;
+                        } else if (arg.equals("--extract") || arg.equals("--get")
+                                || arg.equals("--create") || arg.equals("--append")
+                                || arg.equals("--update") || arg.equals("--concatenate")
+                                || arg.equals("--delete") || arg.startsWith("--extract-to")) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (arg.startsWith("-")) {
+                        String flags = arg.substring(1);
+                        if (flags.contains("x") || flags.contains("c") || flags.contains("r")
+                                || flags.contains("u") || flags.contains("A")) {
+                            return false;
+                        }
+                        if (flags.contains("t")) listing = true;
+                    }
                 }
                 if (!listing) return false;
             }

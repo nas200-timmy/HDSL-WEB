@@ -1,7 +1,7 @@
-// 应急 Agent 气泡复制：
-//   - BubbleCopyActions：每个正文气泡下面各自的「复制」按钮（只复制当前这一个气泡）；
-//   - FullAnswerCopyActions：整条时间线末尾的「复制整条回复（含工具调用）」入口；
-//   - 两者共用 useBubbleCopy()：Clipboard API → execCommand → 手动复制弹窗三级降级，带 toast 反馈。
+// 应急 Agent 回复末尾的轻量操作条（不再在每个正文段落下面挂复制按钮）：
+//   - 主按钮一键复制最终结论（没有结论时退回全部正文）；
+//   - 菜单提供 Markdown / 纯文本 / 全部正文 / 含工具完整记录与手动复制预览，以及分叉、撤回。
+// 剪贴板降级统一走 useBubbleCopy()：Clipboard API → execCommand → 手动复制弹窗，带 toast 反馈。
 
 import { useEffect, useRef, useState } from "react";
 import { ContentCopyIcon } from "../components/icons";
@@ -10,7 +10,7 @@ import { PopupItem, PopupMenu, PopupSep } from "../components/PopupMenu";
 import { toast } from "../store";
 import { markdownToPlainText } from "../studio/copyText";
 import type { TimelineEntry } from "../studio/AssistantTimeline";
-import { bubbleTextEntries, fullAnswerText } from "./rescueCopy";
+import { bubbleTextEntries, finalAnswerText, fullAnswerText, primaryAnswerText } from "./rescueCopy";
 import { tryCopyClipboardText } from "./clipboard";
 
 function useBubbleCopy() {
@@ -30,7 +30,7 @@ function useBubbleCopy() {
 
   const copy = (text: string, key = "default", label = "正文") => {
     if (!text || !text.trim()) {
-      toast("info", "当前气泡还没有可复制的正文");
+      toast("info", "这条回答还没有可复制的正文内容");
       return;
     }
     void tryCopyClipboardText(text).then((ok) => {
@@ -45,6 +45,10 @@ function useBubbleCopy() {
   };
 
   const preview = (text: string, title: string) => {
+    if (!text || !text.trim()) {
+      toast("info", "这条回答还没有可预览的内容");
+      return;
+    }
     setManual({ title, text });
   };
 
@@ -92,61 +96,7 @@ function useBubbleCopy() {
   return { copy, preview, copiedKey, manualDialog };
 }
 
-/** 单个正文气泡下方的复制操作：默认一键复制该气泡 Markdown，菜单里可选纯文本。 */
-export function BubbleCopyActions({ text }: { text: string }) {
-  const anchorRef = useRef<HTMLButtonElement | null>(null);
-  const [open, setOpen] = useState(false);
-  const { copy, copiedKey, manualDialog } = useBubbleCopy();
-  const label = copiedKey === "bubble" ? "已复制" : copiedKey === "plain" ? "已复制纯文本" : "复制";
-
-  return (
-    <>
-      <div className="chat-msg-actions rw-bubble-actions">
-        <button
-          type="button"
-          className="chat-msg-action"
-          title="复制当前这个气泡的内容（Markdown 原文，不含思考与工具调用）"
-          onClick={() => copy(text, "bubble", "当前气泡")}
-        >
-          <ContentCopyIcon size={13} /> {label}
-        </button>
-        <button
-          ref={anchorRef}
-          type="button"
-          className="chat-msg-action"
-          title="更多复制格式"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-        >
-          ▾
-        </button>
-      </div>
-      <PopupMenu open={open} anchor={anchorRef.current} onClose={() => setOpen(false)}>
-        <PopupItem
-          icon={<ContentCopyIcon size={14} />}
-          onClick={() => {
-            setOpen(false);
-            copy(text, "bubble", "Markdown 原文");
-          }}
-        >
-          复制 Markdown（当前气泡原文）
-        </PopupItem>
-        <PopupItem
-          icon={<ContentCopyIcon size={14} />}
-          onClick={() => {
-            setOpen(false);
-            copy(markdownToPlainText(text), "plain", "纯文本");
-          }}
-        >
-          复制原文本（当前气泡纯文本，去排版符号）
-        </PopupItem>
-      </PopupMenu>
-      {manualDialog}
-    </>
-  );
-}
-
-/** 整条回复末尾的总操作条：复制各格式、从这条后分叉新会话、撤回本轮提示词改完重跑。 */
+/** 整条回复末尾的轻量操作条：复制结论/正文/完整记录、从这条后分叉、撤回本轮提示词。 */
 export function FullAnswerCopyActions({
   entries, labelOf, canFork, canUndoTurn, busy, onFork, onUndoTurn, onUndoLast,
 }: {
@@ -166,7 +116,9 @@ export function FullAnswerCopyActions({
   const [open, setOpen] = useState(false);
   const { copy, preview, copiedKey, manualDialog } = useBubbleCopy();
   const hasAny = entries.length > 0;
-  const bubbleMd = () => bubbleTextEntries(entries);
+  const primaryMd = primaryAnswerText(entries);
+  const allMd = bubbleTextEntries(entries);
+  const lastText = finalAnswerText(entries);
 
   return (
     <>
@@ -174,18 +126,20 @@ export function FullAnswerCopyActions({
         <button
           type="button"
           className="chat-msg-action"
-          disabled={!hasAny}
-          title="复制本条回答里全部正文气泡的 Markdown（不含思考与工具调用）"
-          onClick={() => copy(bubbleMd(), "bubble-all", "正文")}
+          disabled={!primaryMd}
+          title={lastText
+            ? "复制最终结论（Markdown 原文，不含中间过程说明与工具调用）"
+            : "复制正文内容（Markdown 原文）"}
+          onClick={() => copy(primaryMd, "primary", lastText ? "最终结论" : "正文")}
         >
-          <ContentCopyIcon size={13} /> {copiedKey === "bubble-all" ? "已复制" : "复制正文"}
+          <ContentCopyIcon size={13} /> {copiedKey === "primary" ? "已复制" : "复制"}
         </button>
         <button
           ref={anchorRef}
           type="button"
           className="chat-msg-action"
           disabled={!hasAny}
-          title="更多操作：复制格式、从这条后分叉、撤回本轮提示词"
+          title="更多复制格式与操作"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
         >
@@ -197,36 +151,53 @@ export function FullAnswerCopyActions({
           icon={<ContentCopyIcon size={14} />}
           onClick={() => {
             setOpen(false);
-            copy(bubbleMd(), "bubble-all", "正文 Markdown");
+            copy(primaryMd, "final", "最终结论 Markdown");
           }}
         >
-          复制正文带 Markdown（所有正文气泡）
+          复制最终结论（Markdown）
         </PopupItem>
         <PopupItem
           icon={<ContentCopyIcon size={14} />}
           onClick={() => {
             setOpen(false);
-            copy(markdownToPlainText(bubbleMd()), "bubble-plain", "正文原文本");
+            copy(allMd, "all-md", "全部正文 Markdown");
           }}
         >
-          复制正文原文本（纯文本，去排版符号）
+          复制全部正文（含过程说明，Markdown）
         </PopupItem>
         <PopupItem
           icon={<ContentCopyIcon size={14} />}
           onClick={() => {
             setOpen(false);
-            copy(fullAnswerText(entries, labelOf, false), "full", "整个回答（含思考与工具）");
+            copy(markdownToPlainText(primaryMd), "primary-plain", "纯文本结论");
           }}
         >
-          复制整个回答（带思考和工具调用）
+          复制最终结论（纯文本，去排版符号）
+        </PopupItem>
+        <PopupItem
+          icon={<ContentCopyIcon size={14} />}
+          onClick={() => {
+            setOpen(false);
+            copy(fullAnswerText(entries, labelOf, false), "full", "完整记录");
+          }}
+        >
+          复制完整记录（含思考与工具调用）
         </PopupItem>
         <PopupItem
           onClick={() => {
             setOpen(false);
-            preview(fullAnswerText(entries, labelOf, false), "整条回答预览");
+            copy(fullAnswerText(entries, labelOf, true), "full-plain", "完整纯文本记录");
           }}
         >
-          预览整条内容 / 手动全选复制
+          复制完整记录（纯文本）
+        </PopupItem>
+        <PopupItem
+          onClick={() => {
+            setOpen(false);
+            preview(fullAnswerText(entries, labelOf, false), "完整记录预览");
+          }}
+        >
+          预览文本 / 手动复制…
         </PopupItem>
         {(canFork || canUndoTurn || onUndoLast) && <PopupSep />}
         {canFork && (

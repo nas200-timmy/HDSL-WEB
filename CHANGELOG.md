@@ -7,6 +7,33 @@
 - **内置表输出上限按各厂商官方文档校准**：DeepSeek 现行型号（`deepseek-flash` / `v4-pro`）最大输出改为官方 384K（393,216，默认发送预算仍受 128K 防呆封顶）、GLM-4.6/4.7 与 GLM-5.1 升到官方 128K、GLM-4.5 升为官方 96K、GLM-4.6V 升为 32K（4.5V 保持官方 16K）、`qwen4-max` 修正为官方思考上限 256K（非思考 128K）、`qwen3.7` 系升为 128K、补 `qwen-flash` 32K / `qwen3-max` 64K、Kimi K2.5–K2.7 升为 256K、豆包 1.8/1.6 升为 64K（1.6-flash/vision 保持 32K）、MiniMax M4 上限 256K / M3 与 M3.1-Flash 上限 512K（默认请求仍发官方推荐 128K）、阶跃 3.5/3.7-flash 升为实测 64K、Grok 4 系收敛到官方 30,000 防超上限 400、补 Claude 3.7 思考与 64K 输出、Claude Sonnet 4 64K 与 Claude 4.6+ 128K 输出。
 - **测试**：新增 `ChatCapabilityResolveTest`（真实 H2 临时库验证旧 4K probe 行被忽略、视觉开关保留、16K 思考下限与 manual 例外、官方上限断言），全量 `./gradlew build` 通过。
 
+## v0.7.31 — 2026-12-31 · 应急 Agent 持久 SSH/SFTP 与权限规则、按需工具加载、dsh 0.4 适配与安全加固
+
+### 应急 Agent（Rescue）工作台
+
+- **出站 SSH 持久会话与 SFTP**：新增常驻「SSH 主机卡片」与模型工具 `SshSession`（`list`/`exec`/`read`/`send`/`interrupt`/`connect`/`disconnect`/`sftp_ls`/`upload`/`download`）。同一登录 shell 跨调用保留 `cd`、环境变量与登录态；超时返回 `still_running` 不断线，交互输入与 Ctrl-C 不拆连接。支持 musl/BusyBox ash、dash 与 BSD 等非 bash POSIX 远端、自动识别 Windows 远端与多后端（默认纯 Java JSch `auto`，可选 system OpenSSH）、keepalive 与事件驱动初始化；模型连接卡仅当前会话可见，用户手动连接卡全会话共享，`disconnect` 对模型强制人工审批。密码与口令短语只存内存，历史记录仅落非密字段。
+- **SFTP 安全边界**：内置 SFTP 上传/下载与目录浏览（JSch 后端），上传默认 `overwrite=false`；引擎层 `outboundSecretCheck` 对上传源与下载目标做敏感文件检查并解析符号链接真实路径复查，硬阻断外发凭据/私钥/`.env` 或用下载覆盖本地敏感路径；修复远端 `send()` 失败被返回 HTTP 200 导致界面误报绿色成功的问题。
+- **跨会话持久权限规则（allow/ask/deny）**：新增 `PermissionRules` 与审批卡「始终允许」选项（及 `PermissionRulesPanel` 管理界面与 `/api/rescue/permission-rules` 接口），按 `硬阻断/scope 门 → DENY → ASK → ALLOW → 模式默认` 判定；`allow` 禁通配工具名、禁裸 `Bash(*)` 与高风险前缀，Bash 只持久精确命令文本，子 Agent 继承同一规则。
+- **`LoadTools` 按需激活**：主会话只内联下发高频核心工具 schema，重型/领域工具经常驻 `LoadTools` 描述发现、调用后下一轮展开完整 schema，未加载调用返回 `tool_not_loaded`；加载结果落盘 `.loaded-tools` 跨轮与重启保留，降低固定 schema 开销与误选。
+- **子 Agent 模型策略与交互**：支持常用模型多选候选池（`preferred`）与单模型强制锁定（`enforced`），选择器复用聊天页 `ModelPicker`（来源→品牌→模型二级折叠与搜索，内联复选树无二次浮层）；策略以事件写入 JSONL，压缩/撤回/分叉保留；跨模型派生用目标模型自身思考默认档。
+- **新工具与诊断增强**：新增延迟加载只读 `jvm_diag`（线程/死锁与栈帧快照、内存/BufferPool/GC、fd 统计、脱敏系统属性）与 `net_probe`（DNS/TCP/TLS/HTTP 分层探测与代理分歧报告），以及受控 `Download`（`.part` 断点续传、SHA-256/MD5 哈希核对后原子替换、后台进度与 `TaskStop` 3 秒内停止、工作区与敏感路径约束）；`Git` 只读动作加强参数选项注入防护（位置参数禁 `-` 开头）。
+- **运行时与回合状态稳定性**：虚拟线程自适应（Java 21+ 反射启用虚拟线程执行器，Java 17 或 `-Dhdsl.rescue.forcePlatformThreads=true` 回退平台 daemon 池，代码仍 `--release 17` 编译）；实时 SSE 与历史快照统一走 `timelineReducer` fold，修复模型回复完成后仍卡在「正在处理」；新增回合内「注入」消息回执与模型读取反馈、「预备队列」替代临时乐观气泡、工具输出超长保留首尾并落盘全文日志、压缩归档上下文用户只读查看入口（`context-archive`）。
+- **外观与界面统一**：外观向主面板卡片与种子色体系收敛（默认跟随面板，6 个纯种子色预设 + 自定义种子色取色器，全部走 Monet FIDELITY 调色板与对比度保护），新增聊天区底色透明度、壁纸清晰度（模糊半径）与文字衬底浓度分离滑块；修复种子色生成空调色板导致蓝底黑字、自定义种子色被重置问题。输入框复用主面板 `chat-composer` 结构，助手正文/思考/工具块同宽对齐与圆角统一，新建文件以带行号代码卡片预览，Chat/Rescue/Studio 路由改为无感懒加载；在线状态点固定语义绿/断开灰不随种子色漂移。
+
+### 聊天与思考档位
+
+- **已知厂商官方思考档位表优先**：修复探针把网关「静默映射档位别名」（如 DeepSeek `medium→high`、`xhigh→high` 返回 HTTP 200）当成真实独立档位写库的问题；读取与探针写库统一经 `normalizeVendorEffortLadder` 归一（DeepSeek `low/high/max`、MiniMax 强制五档与 M3 开关、K3 系列官方三档、GLM-5.2 真实 `high/max` 与 5.3+ `low/high/max` 等），旧库里的别名档位读取时自动收敛，无需手工清库。
+- **Kimi 与千问思考契约**：修复 Kimi 思考探针结果写库被硬编码覆盖及开关方言标签与发送不一致；千问思考优先走 `reasoning_effort` 并对齐官方预算区间；修正 K3.2 Flash 在支持 `effort=none` 的网关下选「关」被硬压成仍思考的问题（`normalizeVendorEffortLadder` 尊重探针实测 `canDisable`）。
+- **保留输出上限保护**：继承 v0.7.30 重发的 `probe` 行上限不覆盖内置表修复与非手动思考模型 16K 输出下限防呆。
+
+### dsh 0.4 与插件、运行时、安全与终端修复
+
+- **dsh 0.4 适配与插件列表**：自带皮肤 `dsh-hdsl-skin` 升至 0.1.20、进程内终端 `dsh-inproc-tui` 升至 0.2.5，版本声明放宽至 dsh 0.4 线并同步目录闸门，收紧社区 TUI 目录 `requiresDsh` 区间；dsh 0.4 默认模型直接读写 profile `cordis.patch.yml` 的 `agent-default-model`（避免旧 `settings.yaml` 改名残留失效路由）；ACP 默认模型同步写入 acp entry 的 `config.provider/model` 并按归属清理，修复第三方账户 ACP 会话默认跑 `deepseek-official`；插件列表显示插件自声明图标与本地化标题。实例终端提前拒绝外部 agent grant 开启（只允许人类浏览器会话，避免停掉 web runtime 后发出 WS 层必拒的票据）。
+- **Python 自举回退**：无预编译包平台（FreeBSD/BSD 与未列架构）回退官方 CPython 源码自举，并适配 FreeBSD 源码构建的 `libffi` 路径与镜像根目录自动补版本号。
+- **安全修复**：封堵 Pi 前端预览的 CSP 逃逸与 Host 物化软链提权（`PiHostRuntime`），补齐 Rescue 侧硬阻断；收紧权限规则持久 `allow` 与 Git/SFTP 边界（见上）。
+- **终端与子进程修复**：修复广播中 viewer 自 detach 抛 `ConcurrentModificationException` 导致 pump 卡死、会话永久 RUNNING；修复 Windows Bash 子进程硬编码 C 盘 PATH、画像 shell 不符与 PowerShell 引号丢失；修复子进程多字节输出截断抛 `MalformedInputException` 及完成通知丢失尾部报错。
+- **发版前最后检查修复**：清理 Rescue 外观预设收敛后遗留的不可达 `rose`/`paper`/`oled` 类型与分支（含旧 localStorage 值归一测试），同步更新 `rescueAppearance` 单测；根 `./gradlew build`、Studio 测试、前端 98 项单测 + typecheck + 兼容底线/首屏预算闸门、Go 客户端测试全部通过。Go 客户端（`hdsl-tui`）使用会话 Cookie 与开发者提权，不受实例终端拒绝 agent grant 影响，本版无需代码改动。
+
 ## v0.7.30 — 2026-12-27 · 聊天与 Studio 全面切换纯 Java H2（彻底弃用 SQLite）、数据库排查与伪工具治理
 
 > **升级必读（数据库引擎变更，故版本号从 v0.7.23 跳到 v0.7.30 作明显标识）**：自 **v0.7.30** 起，

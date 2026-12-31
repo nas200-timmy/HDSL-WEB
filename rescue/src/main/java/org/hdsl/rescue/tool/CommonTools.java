@@ -38,9 +38,11 @@ public final class CommonTools {
                 .register(new RuntimeTools.AskUserQuestionTool())
                 .register(new RuntimeTools.ExitPlanModeTool())
                 .register(new RuntimeTools.AgentTool())
+                .register(new RuntimeTools.SubagentModelsTool())
                 .register(new RuntimeTools.TaskListTool())
                 .register(new RuntimeTools.TaskOutputTool())
                 .register(new RuntimeTools.TaskStopTool())
+                .register(new RuntimeTools.TaskInputTool())
                 .register(new RuntimeTools.WaitForTool())
                 .register(new RuntimeTools.FetchUrlTool())
                 .register(new RuntimeTools.CompactContextTool())
@@ -51,7 +53,11 @@ public final class CommonTools {
                 .register(new ArchiveTool())
                 .register(new NetInfoTool())
                 .register(new PatchTool())
-                .register(new CopyDirTool());
+                .register(new CopyDirTool())
+                .register(new CheckpointTool())
+                .register(new JvmDiagTool())
+                .register(new NetProbeTool())
+                .register(new DownloadTool());
         if (RootAccess.rootToolsEnabled() || PackageManager.allowWithoutPanelRoot()) {
             registry.register(new PackageTool());
         }

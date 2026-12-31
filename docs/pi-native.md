@@ -74,7 +74,7 @@ Node 子进程：pi-agegr-host.mjs（brands/pi-agegr/，agegr/pi-web 0.25.0 去 
 保存后重新打开 `/pi/<id>`（已打开的页面刷新一次）即可，新旧共用会话与配置无需迁移。
 连接失败时错误信息直接来自后端；agegr Host 的标准输出与错误日志写在实例目录的
 `<data>/brands/pi-web/instances/<id>/logs/agegr-host.log`（`GET /api/pi-native/<id>/host-log`
-目前读取的是旧 pi-desktop Host 的 `pi-host.log`，排查 agegr 启动问题请直接看 `agegr-host.log`）。
+会按当前聊天前端选择 `agegr-host.log` 或旧 `pi-host.log` 读取末尾 64 KiB）。
 
 ## 安全门禁
 

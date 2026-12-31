@@ -285,6 +285,15 @@ it backs the PTY glue of the web terminal, and nothing else.
       Apache License 2.0.
       https://github.com/lemire/javaewah
 
+  JSch (com.github.mwiede:jsch, pure-Java outbound SSH client)
+      BSD-3-Clause style license (plus bundled permissive licenses for
+      jBCrypt and JZlib); full texts ship inside the fat jar at
+      META-INF/LICENSE.txt, META-INF/LICENSE.jBCrypt.txt (Copyright (c) 2006
+      Damien Miller <djm@mindrot.org>) and META-INF/LICENSE.JZlib.txt.
+      JSch Copyright (c) 2002-2015 Atsuhiko Yamanaka, JCraft,Inc.
+      JZlib Copyright (c) 2000-2011 ymnk, JCraft,Inc.
+      https://github.com/mwiede/jsch
+
   XZ for Java (org.tukaani:xz)
       0BSD.
       https://tukaani.org/xz/java.html
@@ -322,6 +331,19 @@ it backs the PTY glue of the web terminal, and nothing else.
         https://cs.opensource.google/go/x/sys
 
   Each vendored package keeps its own LICENSE file next to its sources.
+
+--------------------------------------------------------------------------------
+
+PI AGEGR FRONTEND AND AGENT HOST
+
+  The optional Pi agegr chat frontend (`web/src/pi/agegr/`) and its bundled Node
+  Agent Host (`brands/pi-agegr/`, unpacked from `/pi-web/agegr-host/` inside the
+  jar) are derived from `agegr/pi-web` version 0.25.0
+  (https://github.com/agegr/pi-web/tree/v0.25.0), distributed under the MIT
+  License, Copyright (c) 2026 agegr.  The MIT licence text ships alongside the
+  host payload as `LICENSE.agegr` (`web/src/pi/agegr/LICENSE` and
+  `brands/pi-agegr/LICENSE.agegr` in this repository), and third-party license
+  comments in the bundled host bundle are preserved at the end of the file.
 
 --------------------------------------------------------------------------------
 

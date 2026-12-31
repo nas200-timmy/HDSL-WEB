@@ -452,7 +452,15 @@ public final class RuntimeTools {
                     + "later turn; continue other work instead of polling. When the next step needs the result, use the "
                     + "foreground. Every result includes agent_id. To continue the same agent with its prior context, "
                     + "call Agent(resume=agent_id, prompt=...); do not pass subagent_type or model when resuming. "
-                    + "Optional model selects another model on the parent's current connection for a new agent.";
+                    + "Model choice: a new sub-agent uses the session's preferred sub-agent model if set, else your own "
+                    + "current model (omit `model`). When "
+                    + "delegating routine/bulk execution (search sweeps, mechanical edits, test runs, boilerplate) you "
+                    + "may explicitly set `model` to a cheap/fast model id (e.g. a flash model) while keeping flagship "
+                    + "reasoning/architecture review in yourself — the recommended 'flagship designs, flash executes' "
+                    + "pattern. Explicit model overrides remain allowed for a preferred model. Pass `model_connection_id` "
+                    + "too when the target model belongs to another account. Use "
+                    + "SubagentModels to list callable model ids and connection ids, or when unsure what is available. "
+                    + "Only an enforced sub-agent model policy overrides/rejects an explicit `model`.";
         }
 
         @Override
@@ -466,7 +474,11 @@ public final class RuntimeTools {
             props.add("run_in_background", ToolSupport.prop("boolean",
                     "Return immediately; the result arrives automatically in a later turn"));
             props.add("model", ToolSupport.prop("string",
-                    "Optional model id on the current connection for a new sub-agent; omitted when resuming"));
+                    "Optional sub-agent model id (defaults to the session's forced sub-agent model if set, else your "
+                            + "current model). Use a cheap flash model for mechanical execution; list via SubagentModels"));
+            props.add("model_connection_id", ToolSupport.prop("string",
+                    "Optional connection/account id (e.g. account:xxx) owning `model` when cross-account delegation "
+                            + "is wanted; resolved from SubagentModels. Omit for models on your own connection"));
             return ToolSupport.objectSchema(props, "prompt", "description");
         }
 
@@ -487,18 +499,72 @@ public final class RuntimeTools {
             String type = ToolSupport.str(args, "subagent_type");
             String resume = ToolSupport.str(args, "resume");
             String model = ToolSupport.str(args, "model");
+            String modelConnectionId = ToolSupport.str(args, "model_connection_id");
+            if (modelConnectionId != null && modelConnectionId.isBlank()) modelConnectionId = null;
             if (resume != null && !resume.isBlank() && type != null && !type.isBlank()) {
                 throw new ToolException("Cannot set subagent_type when resuming an existing agent. Resume by agent id only.");
             }
-            if (resume != null && !resume.isBlank() && model != null && !model.isBlank()) {
-                throw new ToolException("Cannot set model when resuming an existing agent. Resumed subagents keep their existing model.");
+            if (resume != null && !resume.isBlank()
+                    && ((model != null && !model.isBlank()) || modelConnectionId != null)) {
+                throw new ToolException("Cannot set model or model_connection_id when resuming an existing agent. "
+                        + "Resumed subagents keep their existing model (unless the session model policy forbids it).");
             }
             String callId = ctx.activeCallId();
             return runner.run(new org.hdsl.rescue.core.SubagentRunner.Request(
                     description == null ? "subagent" : description,
                     type == null || type.isBlank() ? "coder" : type,
                     prompt, callId, resume,
-                    ToolSupport.boolOr(args, "run_in_background", false), model));
+                    ToolSupport.boolOr(args, "run_in_background", false), model, modelConnectionId));
+        }
+    }
+
+    public static final class SubagentModelsTool implements Tool {
+        @Override public String name() { return "SubagentModels"; }
+        @Override public String description() {
+            return "List model ids available for sub-agents in this session, with each model's connection/account id. "
+                    + "Respects the session's forced sub-agent model policy when one is set (then only that model is "
+                    + "callable). Pass the returned connectionId as Agent.model_connection_id and model as Agent.model. "
+                    + "Typical pairing: keep flagship architecture/planning/review in yourself and delegate mechanical "
+                    + "execution to a flash/cheap model from this list.";
+        }
+        @Override public JsonObject parametersSchema() {
+            JsonObject p = new JsonObject();
+            p.add("filter", ToolSupport.prop("string",
+                    "Optional case-insensitive substring filter on model id or connection label (e.g. 'flash' or 'deepseek')"));
+            return ToolSupport.objectSchema(p);
+        }
+        @Override public boolean mutates() { return false; }
+        @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+            SessionRuntime rt = runtime(ctx);
+            JsonObject policy = rt.subagentModelPolicyInfo();
+            JsonArray catalog = rt.subagentModelCatalog();
+            String filter = ToolSupport.str(args, "filter");
+            String needle = filter == null ? "" : filter.trim().toLowerCase(java.util.Locale.ROOT);
+            JsonArray out = new JsonArray();
+            if (catalog != null) {
+                for (com.google.gson.JsonElement el : catalog) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject item = el.getAsJsonObject();
+                    String model = item.has("model") ? item.get("model").getAsString() : "";
+                    String label = item.has("connectionLabel") ? item.get("connectionLabel").getAsString() : "";
+                    if (!needle.isEmpty()
+                            && !model.toLowerCase(java.util.Locale.ROOT).contains(needle)
+                            && !label.toLowerCase(java.util.Locale.ROOT).contains(needle)) {
+                        continue;
+                    }
+                    out.add(item.deepCopy());
+                }
+            }
+            JsonObject result = new JsonObject();
+            if (policy != null) result.add("policy", policy);
+            result.addProperty("returned", out.size());
+            result.addProperty("note", out.size() == 0
+                    ? (needle.isEmpty() ? "No callable sub-agent models found (or forced policy excludes current pool)."
+                        : "No sub-agent models match filter \"" + filter + "\".")
+                    : "Call Agent(model=..., model_connection_id=...) using exact ids below. Omitting model uses the forced "
+                        + "policy model when set, otherwise the current session model.");
+            result.add("models", out);
+            return result.toString();
         }
     }
 
@@ -526,7 +592,7 @@ public final class RuntimeTools {
 
     public static final class TaskOutputTool implements Tool {
         @Override public String name() { return "TaskOutput"; }
-        @Override public String description() { return "Get the status and output of a background task."; }
+        @Override public String description() { return "Get the status and output of a background task. For long logs, returns head and tail plus outputFile for Read/Grep."; }
         @Override public JsonObject parametersSchema() {
             JsonObject p = new JsonObject();
             p.add("task_id", ToolSupport.prop("string", "Background task id"));
@@ -545,8 +611,48 @@ public final class RuntimeTools {
             if (task.description != null) o.addProperty("description", task.description);
             if (task.agentId != null) o.addProperty("agentId", task.agentId);
             if (task.subagentType != null) o.addProperty("subagentType", task.subagentType);
+            o.addProperty("elapsedMs", Math.max(0, System.currentTimeMillis() - task.startedAt));
+            if (task.agentId != null) {
+                JsonObject progress = rt.subagentProgress(task.agentId);
+                if (progress != null) o.add("progress", progress);
+            }
+            if (!"running".equals(task.status)) task.reportedToModel = true;
             o.addProperty("exitCode", task.exitCode);
-            o.addProperty("output", ToolSupport.bound(rt.tasks().output(id), 12000));
+            String outputText;
+            boolean complete;
+            if (task.outputFile != null && java.nio.file.Files.isRegularFile(task.outputFile)
+                    && !"running".equals(task.status)) {
+                try {
+                    outputText = ToolSupport.readOutputLog(task.outputFile);
+                    complete = true;
+                } catch (java.io.IOException e) {
+                    outputText = rt.tasks().output(id) + "\n…\n" + rt.tasks().tailOutput(id, 64_000);
+                    complete = false;
+                }
+            } else {
+                outputText = rt.tasks().output(id);
+                complete = !task.outputClipped && outputText.length() < 240_000;
+                if (task.outputClipped) {
+                    o.addProperty("outputMemoryTruncated", true);
+                    o.addProperty("outputMemoryTruncatedNote",
+                            "in-memory output is clipped at 240000 chars; read outputFile for the complete log");
+                }
+            }
+            if (complete) {
+                var bounded = ToolSupport.boundWithLog(outputText, 12000, ctx, "task-" + id);
+                o.addProperty("output", bounded.preview());
+                if (bounded.logFile() != null) {
+                    o.addProperty("outputFile", bounded.logFile().toAbsolutePath().normalize().toString());
+                }
+            } else {
+                o.addProperty("output", ToolSupport.boundHeadTail(
+                        outputText.length() > 600_000 ? rt.tasks().output(id) + "\n…\n" + rt.tasks().tailOutput(id, 64_000) : outputText,
+                        12000));
+            }
+            if (task.outputFile != null) {
+                o.addProperty("outputFile", task.outputFile.toAbsolutePath().normalize().toString());
+                o.addProperty("outputFileNote", "Complete background task log (use Read with offset/limit or Grep)");
+            }
             return o.toString();
         }
     }
@@ -566,6 +672,40 @@ public final class RuntimeTools {
             if (task == null) return "unknown task: " + id;
             boolean ok = runtime(ctx).tasks().stop(id);
             return ok ? "stopped " + id : "task is not running: " + id + " (status=" + task.status + ")";
+        }
+    }
+
+    public static final class TaskInputTool implements Tool {
+        @Override public String name() { return "TaskInput"; }
+        @Override public String description() {
+            return "Write stdin text to a running background task (for example answer an interactive prompt "
+                    + "or feed a watcher). A trailing newline is appended unless newline=false or the text "
+                    + "already ends with one. Returns whether the write succeeded.";
+        }
+        @Override public JsonObject parametersSchema() {
+            JsonObject p = new JsonObject();
+            p.add("task_id", ToolSupport.prop("string", "Background task id"));
+            p.add("text", ToolSupport.prop("string", "Text to send to the task's stdin"));
+            p.add("newline", ToolSupport.prop("boolean", "Append a newline (default true)"));
+            return ToolSupport.objectSchema(p, "task_id", "text");
+        }
+        @Override public boolean mutates() { return true; }
+        @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+            String id = ToolSupport.requireStr(args, "task_id", new ToolException("task_id is required"));
+            String text = ToolSupport.requireStr(args, "text", new ToolException("text is required"));
+            boolean newline = ToolSupport.boolOr(args, "newline", true);
+            String payload = newline && !text.endsWith("\n") ? text + "\n" : text;
+            var task = runtime(ctx).tasks().find(id);
+            if (task == null) throw new ToolException("unknown task: " + id);
+            boolean ok = runtime(ctx).tasks().sendInput(id, payload);
+            JsonObject o = new JsonObject();
+            o.addProperty("task_id", id);
+            o.addProperty("sent", ok);
+            if (!ok) {
+                o.addProperty("status", task.status);
+                o.addProperty("message", "task is not running or has no stdin pipe");
+            }
+            return o.toString();
         }
     }
 
@@ -590,6 +730,7 @@ public final class RuntimeTools {
                     var t = rt.tasks().find(id);
                     if (t == null) throw new ToolException("unknown task: " + id);
                     if (!"running".equals(t.status)) {
+                        t.reportedToModel = true;
                         return taskSummary(t.id, t.kind, t.status, t.exitCode, tail(rt.tasks().output(t.id), 4000));
                     }
                 } else {
@@ -598,12 +739,12 @@ public final class RuntimeTools {
                     for (var t : rt.tasks().all()) {
                         if ("running".equals(t.status)) {
                             anyRunning = true;
-                        } else if (System.currentTimeMillis() - t.finishedAt < 60_000 && t.finishedAt > 0) {
+                        } else if (System.currentTimeMillis() - t.finishedAt < 300_000 && t.finishedAt > 0) {
                             finished.add(t.id + "(" + t.status + ")");
                         }
                     }
                     if (!anyRunning) {
-                        return "没有正在运行的任务。最近一分钟结束的任务: "
+                        return "没有正在运行的任务。最近 5 分钟结束的任务: "
                                 + (finished.isEmpty() ? "(无)" : String.join(", ", finished))
                                 + "。用 TaskOutput(task_id) 查看具体输出。";
                     }
@@ -808,7 +949,9 @@ public final class RuntimeTools {
         public String description() {
             return "Search the older conversation that earlier compactions dropped from your active context. "
                     + "Use this when you need exact earlier wording, a file path, or command output the summary "
-                    + "lost. `query` matches case-insensitively on text and tool names/arguments. Set "
+                    + "lost. `query` matches case-insensitively on text and tool names/arguments; a query with "
+                    + "spaces is split into words and matches only messages containing ALL of them (use a single "
+                    + "keyword if a multi-word query finds nothing). Set "
                     + "`reverse=true` to search NEWEST-first (best right after a compaction when you only remember "
                     + "something from the recent exchange); set `role` to filter by speaker (user/assistant/tool); "
                     + "set `around` to an archive #index (e.g. around:120) to read the raw chronological messages "
@@ -887,6 +1030,9 @@ public final class RuntimeTools {
             out.append(reverse ? "（已按从新到旧排列）" : "（按归档正序，编号 0 起）").append("。\n");
             if (page.messages().isEmpty()) {
                 out.append("没有匹配的消息（from=").append(from).append("）。");
+                if (query != null && query.contains(" ")) {
+                    out.append("查询按空格拆词并要求全部词同时出现；可改用其中单个关键词重试。");
+                }
                 return out.toString();
             }
             for (SessionRuntime.ArchivedMessage hit : page.messages()) {

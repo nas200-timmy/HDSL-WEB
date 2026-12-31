@@ -245,7 +245,12 @@ public final class BootstrapCatalog {
 
     /// The pinned CPython line and where its archives live.
     public record Python(String version, String build, String releaseBase,
-                         List<PythonArtifact> artifacts) {
+                         List<PythonArtifact> artifacts, @Nullable PythonSource source) {
+        public Python(String version, String build, String releaseBase,
+                      List<PythonArtifact> artifacts) {
+            this(version, build, releaseBase, artifacts, null);
+        }
+
         public Python {
             if (version == null || !version.matches("[A-Za-z0-9._-]{1,40}")) {
                 throw new IllegalArgumentException("invalid Python version: " + version);
@@ -270,6 +275,30 @@ public final class BootstrapCatalog {
         /// The absolute URL of one archive.
         public String url(PythonArtifact artifact) {
             return releaseBase + "/" + build + "/" + artifact.asset();
+        }
+    }
+
+    /// The pinned official CPython source tarball used on hosts (FreeBSD, OpenBSD,
+    /// or an unlisted Linux architecture) for which python-build-standalone
+    /// publishes no `install_only` archive.
+    ///
+    /// Unlike the binary artifacts this is platform-independent: the official
+    /// tarball is one archive built by the host's own C compiler (clang on the
+    /// BSDs, cc/clang/gcc on Linux). Licensed under the permissive PSF-2.0
+    /// license; `LICENSE.txt` is installed alongside the standard library.
+    public record PythonSource(String version, String url, String sha256,
+                               long size, String archive) {
+        public PythonSource {
+            if (version == null || !version.matches("[A-Za-z0-9._-]{1,40}")) {
+                throw new IllegalArgumentException("invalid Python source version: " + version);
+            }
+            validateHttps(url);
+            validateSha256(sha256, "CPython source " + version);
+            if (size < 0) {
+                throw new IllegalArgumentException("CPython source " + version + " has a negative size");
+            }
+            archive = archive == null || archive.isBlank() ? "tar.xz" : archive.trim().toLowerCase(Locale.ROOT);
+            validateArchive("CPython source " + version, archive);
         }
     }
 
@@ -599,8 +628,16 @@ public final class BootstrapCatalog {
                             string(artifact, "archive")));
                 }
             }
+            PythonSource source = null;
+            if (object.has("source") && object.get("source").isJsonObject()) {
+                JsonObject value = object.getAsJsonObject("source");
+                source = new PythonSource(string(value, "version"), string(value, "url"),
+                        string(value, "sha256"),
+                        value.has("size") ? value.get("size").getAsLong() : 0,
+                        string(value, "archive"));
+            }
             return new Python(string(object, "version"), string(object, "build"),
-                    string(object, "releaseBase"), artifacts);
+                    string(object, "releaseBase"), artifacts, source);
         }
 
         private static Toolchain parseToolchain(JsonObject object) {

@@ -67,14 +67,16 @@ class DshTuiPluginsTest {
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.2.1"));
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.2.2-rc.1"));
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.2.2-rc.3"), "0.2.2-rc.3 is dsh@next");
-        // 0.3 was re-verified (0.2.4 booted on 0.3.0-alpha.1: the session is created, the agent
-        // connects, the UI runs), so the gate now admits the 0.3 line and stops at 0.4.
+        // 0.4 was verified from 0.2.5 on 0.4.0-rc.2 (boot, streaming turn, model switch), so the
+        // gate admits the 0.4 line and stops at 0.5.
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.3.0-alpha.1"));
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.3.0-rc.1"));
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.3.0"));
-        assertFalse(DshTuiPlugins.fitsHost(inproc, "0.4.0-alpha.1"));
-        String mismatch = DshTuiPlugins.hostMismatch(inproc, "0.4.0-alpha.1");
-        assertTrue(mismatch.contains("0.4.0-alpha.1"), mismatch);
+        assertTrue(DshTuiPlugins.fitsHost(inproc, "0.4.0-alpha.1"));
+        assertTrue(DshTuiPlugins.fitsHost(inproc, "0.4.0-rc.2"));
+        assertFalse(DshTuiPlugins.fitsHost(inproc, "0.5.0-alpha.1"));
+        String mismatch = DshTuiPlugins.hostMismatch(inproc, "0.5.0-alpha.1");
+        assertTrue(mismatch.contains("0.5.0-alpha.1"), mismatch);
         assertTrue(mismatch.contains("@nas200-timmy/dsh-acp-tui"), mismatch);
         String fallback = DshTuiPlugins.hostMismatch(inproc, "0.1.7-rc.1");
         assertTrue(fallback.contains("@nas200-timmy/dsh-acp-tui"), fallback);
@@ -98,10 +100,26 @@ class DshTuiPluginsTest {
         DshTuiPlugins.Entry entry = DshTuiPlugins.find("@tomowang/dsh-tui").orElseThrow();
         String said = DshTuiPlugins.hostMismatch(entry, "0.1.7-rc.1");
         assertTrue(said.contains("@tomowang/dsh-tui"), said);
-        assertTrue(said.contains(">=0.2.1-rc.3"), said);
+        assertTrue(said.contains("0.2.1-rc.3"), said);
         assertTrue(said.contains("0.1.7-rc.1"), said);
         assertTrue(said.contains("agent-preset"), said);
-        assertTrue(said.contains("@deepseek-harness-tui/dsh-tui"), said);
+        assertTrue(said.contains("@nas200-timmy/dsh-acp-tui"), said);
+    }
+
+    @Test
+    void communityGatesAgreeWithThePinnedVersionsPeersOnNewLines() {
+        for (String pkg : List.of("@deepseek-harness-tui/dsh-tui", "@huiliyi37/dsh-tianshu-tui",
+                "@tomowang/dsh-tui")) {
+            DshTuiPlugins.Entry entry = DshTuiPlugins.find(pkg).orElseThrow();
+            assertFalse(DshTuiPlugins.fitsHost(entry, "0.4.0-rc.2"), pkg);
+            assertFalse(DshTuiPlugins.fitsHost(entry, "0.3.0-alpha.1"), pkg);
+        }
+        assertTrue(DshTuiPlugins.fitsHost(
+                DshTuiPlugins.find("@deepseek-harness-tui/dsh-tui").orElseThrow(), "0.2.1-rc.3"));
+        assertTrue(DshTuiPlugins.fitsHost(
+                DshTuiPlugins.find("@huiliyi37/dsh-tianshu-tui").orElseThrow(), "0.2.2-rc.3"));
+        assertTrue(DshTuiPlugins.fitsHost(
+                DshTuiPlugins.find("@tomowang/dsh-tui").orElseThrow(), "0.2.1-rc.3"));
     }
 
     @Test

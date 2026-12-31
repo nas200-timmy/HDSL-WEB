@@ -187,6 +187,7 @@ public final class ArchiveTool implements Tool {
             sources.add(sp);
         }
         if (sources.isEmpty()) throw new ToolException("sources 不能为空");
+        ToolSupport.verifyArchiveOrCopySources(sources);
         if (out.getParent() != null) Files.createDirectories(out.getParent());
         int count = ArchiveEngine.create(out, sources, ToolSupport.str(args, "format"));
         ctx.afterFileWritten(out);

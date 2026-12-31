@@ -48,6 +48,51 @@ public final class SessionRuntime {
     /// `RecallContext` tool). Set by the host that owns the session store; null
     /// when the surface keeps no archive (the tool then reports it unavailable).
     private volatile @Nullable ContextArchive contextArchive;
+    private volatile @Nullable ToolActivation toolActivation;
+    /// Host-owned live sub-agent transcript lookup for TaskOutput progress.
+    private volatile @Nullable java.util.function.Function<String, JsonObject> subagentProgress;
+    /// Host-provided catalog of callable sub-agent models (JSON array of
+    /// `{connectionId, connectionLabel, model, default}` items). Null when the
+    /// host only supports same-connection model switching.
+    private volatile @Nullable java.util.function.Supplier<JsonArray> subagentModelCatalog;
+    /// Host-returned session sub-agent model policy summary for tools/UI text.
+    private volatile @Nullable java.util.function.Supplier<JsonObject> subagentModelPolicyInfo;
+
+    public void setSubagentModelCatalog(@Nullable java.util.function.Supplier<JsonArray> catalog) {
+        this.subagentModelCatalog = catalog;
+    }
+
+    public @Nullable JsonArray subagentModelCatalog() {
+        var supplier = subagentModelCatalog;
+        return supplier == null ? null : supplier.get();
+    }
+
+    public void setSubagentModelPolicyInfo(@Nullable java.util.function.Supplier<JsonObject> info) {
+        this.subagentModelPolicyInfo = info;
+    }
+
+    public @Nullable JsonObject subagentModelPolicyInfo() {
+        var supplier = subagentModelPolicyInfo;
+        return supplier == null ? null : supplier.get();
+    }
+
+    public void setSubagentProgress(@Nullable java.util.function.Function<String, JsonObject> progress) {
+        this.subagentProgress = progress;
+    }
+
+    public @Nullable JsonObject subagentProgress(String agentId) {
+        var progress = subagentProgress;
+        return progress == null ? null : progress.apply(agentId);
+    }
+
+    /// Enables on-demand tool loading for this session; null keeps all tools visible.
+    public void setToolActivation(@Nullable ToolActivation activation) {
+        this.toolActivation = activation;
+    }
+
+    public @Nullable ToolActivation toolActivation() {
+        return toolActivation;
+    }
 
     public void setEventSink(@Nullable Consumer<JsonObject> sink) {
         this.eventSink = sink;
@@ -202,8 +247,11 @@ public final class SessionRuntime {
         return path == null ? null : fileStates.get(fileKey(path));
     }
 
+    private final Map<String, int[]> localReadRanges = new ConcurrentHashMap<>();
+
     public void clearFileStates() {
         fileStates.clear();
+        localReadRanges.clear();
     }
 
     /// A snapshot of every recorded file fingerprint, keyed by normalized

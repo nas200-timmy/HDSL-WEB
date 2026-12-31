@@ -72,10 +72,15 @@ public final class AnthropicProtocol implements ChatProtocol {
         boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
         boolean thinking = false;
-        if (ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+        // 显式声明的方言（如探针测出的 thinking / adaptive-thinking 开关）优先于模型名硬编码：
+        // 避免模型名包含 K3.2 就把探针测出的其他方言覆盖成 output_config。
+        boolean explicitDialect = !dialect.isEmpty()
+                && !ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+                && !ChatCapabilities.ReasoningMode.DIALECT_NONE.equals(dialect);
+        if (!explicitDialect && (ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
                 || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model())
                 || (minimax && org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(request.model())
-                        && dialect.isEmpty())) {
+                        && dialect.isEmpty()))) {
             // output_config.effort 方言：MiniMax M4/M3.1 强制思考（off 不发字段，effort=none 会 400）；
             // Kimi（K3.2 Flash 等，探测出 canDisable=true）off 发 effort=none 关思考。
             if (off) {
@@ -90,8 +95,18 @@ public final class AnthropicProtocol implements ChatProtocol {
                         mapEffort(mode, on ? "max" : normalized));
                 body.add("output_config", outputConfig);
             }
-        } else if (minimax || ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)) {
-            // M3 及历史模型：adaptive / disabled 开关。
+        } else if (ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)
+                || ChatCapabilities.ReasoningMode.DIALECT_THINKING.equals(dialect)) {
+            // 纯开关方言：MiniMax M3 用 adaptive/disabled；Kimi K3、GLM、K2 等用 enabled/disabled。
+            // 兼容旧库误存标签：非 MiniMax 的 adaptive-thinking（早期 Kimi K3 探针存错了标签名）也按 enabled/disabled 发。
+            boolean adaptive = minimax;
+            if (!off || canDisable) {
+                JsonObject thinkingBody = new JsonObject();
+                thinkingBody.addProperty("type", off ? "disabled" : (adaptive ? "adaptive" : "enabled"));
+                body.add("thinking", thinkingBody);
+            }
+        } else if (minimax) {
+            // MiniMax 未探测（dialect 为空）：M3 开关用 adaptive/disabled，不可关则不发。
             if (!off || canDisable) {
                 JsonObject thinkingBody = new JsonObject();
                 thinkingBody.addProperty("type", off ? "disabled" : "adaptive");

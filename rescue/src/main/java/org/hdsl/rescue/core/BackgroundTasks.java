@@ -44,8 +44,24 @@ public final class BackgroundTasks {
         public volatile String status = "running";
         public volatile int exitCode = 0;
         public final StringBuffer output = new StringBuffer(256 * 1024);
+        /// Rolling tail buffer so late build errors survive even when output
+        /// exceeds the head buffer's 240K limit.
+        public final StringBuffer tailOutput = new StringBuffer(64 * 1024);
+        public static final int TAIL_BUFFER_CHARS = 64_000;
+        /// True once the in-memory 240K output buffer filled up (the complete
+        /// log is still in outputFile). TaskOutput surfaces this so the model
+        /// knows the head buffer is incomplete while a task is running.
+        public volatile boolean outputClipped;
+        public volatile @org.jetbrains.annotations.Nullable Path outputFile;
         public volatile Process process;
+        /// The child process's stdin pipe, so TaskInput can answer an
+        /// interactive prompt / feed a long-running command.
+        public volatile @org.jetbrains.annotations.Nullable java.io.OutputStream stdin;
         public volatile boolean cancelled;
+        /// Set when TaskOutput/WaitFor already delivered this task's terminal state
+        /// to the model, so the asynchronous completion callback must not wake
+        /// the model again with the same finished result.
+        public volatile boolean reportedToModel;
         private volatile @Nullable Runnable stopHook;
 
         Task(String id, String command) {
@@ -95,33 +111,76 @@ public final class BackgroundTasks {
         env.put("HDSL_DATA", cwd.toString());
         if (ctx != null) ctx.prepareChildEnvironment(env);
         task.process = pb.start();
+        task.stdin = task.process.getOutputStream();
+        // Persist complete stdout/stderr to a workspace log so neither the head
+        // nor the final build error is ever lost. Written to a temp file by the
+        // reader and moved into <workspace>/.rescue/tool-output/ on completion.
+        Path logTmp = null;
+        try {
+            Path dir = cwd.resolve(".rescue").resolve("tool-output");
+            Files.createDirectories(dir);
+            logTmp = Files.createTempFile(dir, "." + task.id + "-", ".tmp");
+            task.outputFile = dir.resolve(task.id + "-" + System.currentTimeMillis() + ".log");
+        } catch (IOException ignored) {
+            logTmp = null;
+        }
+        final Path finalLogTmp = logTmp;
         tasks.put(id, task);
         Thread reader = new Thread(() -> {
-            // 按字符流解码（InputStreamReader 内部保留跨块的半个多字节字符，
-            // 直到后续字节补齐后再解码），避免中文/emoji 跨 4096 字节块变成乱码。
-            try (java.io.Reader charsIn = new java.io.InputStreamReader(
-                    task.process.getInputStream(), StandardCharsets.UTF_8)) {
-                char[] cbuf = new char[4096];
-                int n;
-                while ((n = charsIn.read(cbuf)) >= 0) {
-                    synchronized (task.output) {
-                        if (task.output.length() < 240_000) {
-                            task.output.append(cbuf, 0, n);
+            java.io.Writer fileOut = null;
+            try {
+                if (finalLogTmp != null) {
+                    fileOut = Files.newBufferedWriter(finalLogTmp, StandardCharsets.UTF_8);
+                }
+                // 按字符流解码（InputStreamReader 内部保留跨块的半个多字节字符），避免乱码。
+                try (java.io.Reader charsIn = new java.io.InputStreamReader(
+                        task.process.getInputStream(), StandardCharsets.UTF_8)) {
+                    char[] cbuf = new char[4096];
+                    int n;
+                    while ((n = charsIn.read(cbuf)) >= 0) {
+                        if (fileOut != null) {
+                            fileOut.write(cbuf, 0, n);
+                        }
+                        synchronized (task.output) {
+                            if (task.output.length() < 240_000) {
+                                int room = 240_000 - task.output.length();
+                                task.output.append(cbuf, 0, Math.min(n, room));
+                                if (n > room) {
+                                    task.outputClipped = true;
+                                }
+                            } else {
+                                task.outputClipped = true;
+                            }
+                            task.tailOutput.append(cbuf, 0, n);
+                            if (task.tailOutput.length() > Task.TAIL_BUFFER_CHARS) {
+                                task.tailOutput.delete(0,
+                                        task.tailOutput.length() - Task.TAIL_BUFFER_CHARS);
+                            }
                         }
                     }
                 }
             } catch (IOException ignored) {
+            } finally {
+                if (fileOut != null) {
+                    try { fileOut.close(); } catch (IOException ignored) { }
+                }
             }
         }, "rescue-task-" + id);
         reader.setDaemon(true);
         reader.start();
         Thread waiter = new Thread(() -> {
             try {
-                long wait = timeoutSeconds <= 0 ? Long.MAX_VALUE : timeoutSeconds;
-                boolean done = timeoutSeconds <= 0
-                        ? task.process.waitFor() == 0
-                        : task.process.waitFor(wait, TimeUnit.SECONDS);
-                if (!done) {
+                // `waitFor()` returns the exit code, not "is done": with no
+                // timeout a script that exits non-zero (a failed build/test) is
+                // finished, not timed out — its exit code decides done/failed.
+                boolean finished;
+                if (timeoutSeconds <= 0) {
+                    task.process.waitFor();
+                    finished = true;
+                } else {
+                    finished = task.process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+                }
+                if (!finished) {
                     destroy(task);
                     task.status = "timeout";
                 } else if (task.cancelled) {
@@ -135,6 +194,28 @@ public final class BackgroundTasks {
                 destroy(task);
                 task.status = "stopped";
             } finally {
+                // Drain the reader AFTER the process has exited (or been killed),
+                // so the log is complete before the task is marked finished.
+                try { reader.join(15_000); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if (finalLogTmp != null && task.outputFile != null) {
+                    try {
+                        if (Files.exists(finalLogTmp)) {
+                            try {
+                                Files.move(finalLogTmp, task.outputFile,
+                                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                                Files.move(finalLogTmp, task.outputFile,
+                                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            }
+                            if (ctx != null) {
+                                try { ctx.afterFileWritten(task.outputFile); } catch (RuntimeException ignored) { }
+                            }
+                        }
+                    } catch (IOException ignored) {
+                    }
+                }
                 task.finishedAt = System.currentTimeMillis();
                 java.util.function.Consumer<Task> cb = onFinished;
                 if (cb != null && !"stopped".equals(task.status)) {
@@ -145,6 +226,102 @@ public final class BackgroundTasks {
         waiter.setDaemon(true);
         waiter.start();
         return task;
+    }
+
+    /// Registers an in-JVM background worker (e.g. a managed download) in the
+    /// same task namespace as shell/agent tasks so TaskList, TaskOutput and
+    /// TaskStop all work on it. `stopHook` runs on TaskStop to close blocking IO
+    /// immediately. `detached=false` suppresses completion wake-up notifications
+    /// when a foreground call awaits it synchronously.
+    public Task startManagedWorker(String command, long timeoutSeconds, boolean detached,
+                                   Runnable body, Runnable stopHook) {
+        String id = nextId();
+        Task task = new Task(id, command, "worker", command, null, null, null, detached, stopHook);
+        tasks.put(id, task);
+        Thread runner = new Thread(() -> {
+            boolean finished = true;
+            try {
+                if (timeoutSeconds > 0) {
+                    final boolean[] doneFlag = {false};
+                    // Timeout handled by a simple watcher thread so the worker
+                    // itself can finish its cleanup/abort and write its summary.
+                    Thread workerThread = new Thread(() -> {
+                        try { body.run(); } finally { doneFlag[0] = true; }
+                    }, "rescue-worker-body-" + id);
+                    workerThread.setDaemon(true);
+                    workerThread.start();
+                    long deadline = System.nanoTime() + timeoutSeconds * 1_000_000_000L;
+                    while (!doneFlag[0] && System.nanoTime() < deadline) {
+                        if (task.cancelled) break;
+                        Thread.sleep(100);
+                    }
+                    if (!doneFlag[0] && !task.cancelled) {
+                        finished = false;
+                    }
+                    if (task.cancelled || !finished) {
+                        try { if (stopHook != null) stopHook.run(); } catch (RuntimeException ignored) { }
+                        workerThread.join(3000);
+                    }
+                    if (!task.cancelled && !finished) {
+                        task.status = "timeout";
+                        task.exitCode = 1;
+                        task.finishedAt = System.currentTimeMillis();
+                        java.util.function.Consumer<Task> cb = onFinished;
+                        if (cb != null && task.detached) {
+                            try { cb.accept(task); } catch (RuntimeException ignored) { }
+                        }
+                    }
+                } else {
+                    body.run();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException e) {
+                synchronized (task.output) {
+                    if (task.output.length() < 50_000) {
+                        task.output.append("\nworker exception: ").append(String.valueOf(e.getMessage()));
+                    }
+                }
+            } finally {
+                if (!task.cancelled && finished) {
+                    // body itself reports exitCode and status via finishManaged.
+                }
+            }
+        }, "rescue-worker-" + id);
+        runner.setDaemon(true);
+        runner.start();
+        return task;
+    }
+
+    public void finishManaged(String id, String status, String summaryLine) {
+        Task task = find(id);
+        if (task == null || task.cancelled || !"running".equals(task.status)) return;
+        if (summaryLine != null) {
+            synchronized (task.output) {
+                task.output.append(summaryLine).append('\n');
+            }
+        }
+        task.status = status;
+        task.exitCode = "done".equals(status) ? 0 : 1;
+        task.finishedAt = System.currentTimeMillis();
+        java.util.function.Consumer<Task> cb = onFinished;
+        if (cb != null && task.detached && !"stopped".equals(status)) {
+            try { cb.accept(task); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    public void appendProgress(String id, String line) {
+        Task task = find(id);
+        if (task == null) return;
+        synchronized (task.output) {
+            if (task.output.length() < 100_000) task.output.append(line).append('\n');
+        }
+        synchronized (task.tailOutput) {
+            task.tailOutput.append(line).append('\n');
+            if (task.tailOutput.length() > Task.TAIL_BUFFER_CHARS) {
+                task.tailOutput.delete(0, task.tailOutput.length() - Task.TAIL_BUFFER_CHARS);
+            }
+        }
     }
 
     /// Registers a sub-agent run in the same task namespace as background
@@ -284,6 +461,22 @@ public final class BackgroundTasks {
         }
     }
 
+    /// Returns status plus the tail of a background task, reading the full log
+    /// file when the in-memory head buffer overflowed so final errors survive.
+    public String tailOutput(String id, int maxChars) {
+        Task t = find(id);
+        if (t == null) return "(unknown task " + id + ")";
+        synchronized (t.output) {
+            if (t.tailOutput.length() > 0) {
+                String tail = t.tailOutput.toString();
+                return tail.length() <= maxChars ? tail
+                        : tail.substring(tail.length() - maxChars);
+            }
+            return t.output.length() <= maxChars ? t.output.toString()
+                    : t.output.substring(t.output.length() - maxChars);
+        }
+    }
+
     public boolean stop(String id) {
         Task t = find(id);
         if (t == null || !"running".equals(t.status)) {
@@ -299,6 +492,29 @@ public final class BackgroundTasks {
             destroy(t);
         }
         return true;
+    }
+
+    /// Writes raw text to a running task's stdin (answers an interactive
+    /// prompt, or feeds a watcher). Returns false when the task is not running
+    /// or has no stdin pipe. The caller decides about appending a newline.
+    public boolean sendInput(String id, String text) {
+        Task t = find(id);
+        if (t == null || !"running".equals(t.status) || text == null) {
+            return false;
+        }
+        java.io.OutputStream stdin = t.stdin;
+        if (stdin == null) {
+            return false;
+        }
+        try {
+            synchronized (stdin) {
+                stdin.write(text.getBytes(StandardCharsets.UTF_8));
+                stdin.flush();
+            }
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     public void stopAll() {

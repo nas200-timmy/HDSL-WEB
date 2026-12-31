@@ -44,7 +44,8 @@ public final class JsonEditTool implements Tool {
                 + "you would otherwise write a python/jq one-liner just to change one JSON field, use this tool FIRST — "
                 + "it avoids quoting/encoding bugs, backs up the file, and writes atomically (safe against antivirus brief locks). "
                 + "Actions: get (path optional: omit to print whole file), set (value as JSON text; strings need quotes or set valueRaw=true), "
-                + "remove. Existing files must have been Read in this session (same freshness rule as Edit).";
+                + "remove. Array append: set with key `list[+]` (or index = current size) adds a value at the end. "
+                + "Existing files must have been Read in this session (same freshness rule as Edit).";
     }
 
     @Override
@@ -52,7 +53,8 @@ public final class JsonEditTool implements Tool {
         JsonObject props = new JsonObject();
         props.add("path", ToolSupport.prop("string", "Target JSON file path (inside workspace)"));
         props.add("action", ToolSupport.prop("string", "get | set | remove (default get)"));
-        props.add("key", ToolSupport.prop("string", "Dotted path to a key, e.g. server.port or list[0].id; empty = root"));
+        props.add("key", ToolSupport.prop("string",
+                "Dotted path to a key, e.g. server.port or list[0].id; list[+] appends; empty = root"));
         props.add("value", ToolSupport.prop("string", "For set: JSON text to store (e.g. 8080, true, {\"a\":1}, or \"text\")"));
         props.add("valueRaw", ToolSupport.prop("boolean", "For set: true = treat value as a plain string without JSON-parsing it"));
         return ToolSupport.objectSchema(props, "path");
@@ -163,6 +165,9 @@ public final class JsonEditTool implements Tool {
             if (!create) return null;
             throw new ToolException("数组下标越界: " + i + " (size=" + arr.size() + ")");
         }
+        if (cur != null && cur.isJsonArray() && "+".equals(seg)) {
+            throw new ToolException("数组追加符号 '+' 只能用在路径末尾（例如 list[+]）");
+        }
         throw new ToolException("路径段 '" + seg + "' 无法匹配对象键或数组下标");
     }
 
@@ -176,10 +181,21 @@ public final class JsonEditTool implements Tool {
             cur.getAsJsonObject().add(last, value);
             return;
         }
-        if (cur.isJsonArray() && last.matches("\\d+")) {
-            int idx = Integer.parseInt(last);
+        if (cur.isJsonArray() && (last.equals("+") || last.matches("\\d+"))) {
             JsonArray arr = cur.getAsJsonArray();
-            if (idx >= arr.size()) throw new ToolException("数组下标越界: " + idx + " (size=" + arr.size() + ")，不支持用下标自动扩容");
+            if (last.equals("+")) {
+                arr.add(value);
+                return;
+            }
+            int idx = Integer.parseInt(last);
+            if (idx == arr.size()) {
+                arr.add(value);
+                return;
+            }
+            if (idx > arr.size()) {
+                throw new ToolException("数组下标越界: " + idx + " (size=" + arr.size()
+                        + "); 追加一项请用 list[+] 或下标 = size (" + arr.size() + ")");
+            }
             arr.set(idx, value);
             return;
         }

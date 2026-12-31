@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -137,6 +138,43 @@ class ChatProbeTest {
         }
     }
 
+    @Test
+    void qwenProbePrefersReasoningEffortOverThinkingBudget() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            // 官方新式端点：同时支持 effort 与 budget，但按用户要求应优先探测/使用 effort
+            if (body.has("thinking_budget") && body.has("reasoning_effort")) {
+                writeError(exchange, 400, "cannot set both"); return;
+            }
+            String eff = body.has("reasoning_effort") ? body.get("reasoning_effort").getAsString() : null;
+            if (eff != null && !(List.of("low", "medium", "high", "xhigh", "max", "none")).contains(eff)) {
+                writeError(exchange, 400, "invalid reasoning_effort"); return;
+            }
+            if ("none".equals(eff) || (body.has("enable_thinking") && !body.get("enable_thinking").getAsBoolean())) {
+                writeSse(exchange, "{\"content\":\"4,3\"}"); return;
+            }
+            writeSse(exchange, "{\"reasoning_content\":\"思考\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-qwen-eff-pref");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("qwen3.8-flash"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "qwen3.8-flash");
+            assertEquals("effort", result.get("dialect").getAsString(), "reasoning_effort must be preferred over dashscope budget: " + result);
+            assertTrue(result.get("canDisable").getAsBoolean());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
     /// 测出百炼方言：enable_thinking + thinking_budget 有效、能关思考，结论写库。
     @Test
     void reasoningProbeDiscoversDashscopeDialect() throws Exception {
@@ -223,9 +261,9 @@ class ChatProbeTest {
             ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
                     "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
                     "/models", "/chat/completions", "bearer", Map.of(),
-                    List.of("qwen4-35b-a3b"), null, null);
+                    List.of("custom-effort-endpoint-model"), null, null);
 
-            JsonObject result = probes.reasoningTest(profile, "qwen4-35b-a3b");
+            JsonObject result = probes.reasoningTest(profile, "custom-effort-endpoint-model");
             assertEquals("probed", result.get("verdict").getAsString(), result.toString());
             assertEquals("effort", result.get("dialect").getAsString());
             assertTrue(result.get("canDisable").getAsBoolean());
@@ -699,6 +737,45 @@ class ChatProbeTest {
     /// 强制思考的 effort 模型探测：五个档位都要探到（含 xhigh，以前漏了）；
     /// 且 thinking 方言不会给非智谱模型乱加 reasoning_effort 档位。
     @Test
+    void deepSeekProbeCollapsesSilentlyMappedEffortAliases() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            // DeepSeek official behavior: medium->high, xhigh->high all return HTTP 200 with thinking.
+            String effort = body.has("reasoning_effort") ? body.get("reasoning_effort").getAsString() : null;
+            if ("__hdsl_invalid__".equals(effort)) {
+                // 模拟官方宽松端点：连非法值都可能映射或忽略（或 400），这里返回 400 仅校验枚举提及
+                writeError(exchange, 400, "invalid reasoning_effort: must be low/high/max");
+                return;
+            }
+            if ("none".equals(effort)) {
+                writeSse(exchange, "{\"content\":\"答\"}");
+                return;
+            }
+            writeSse(exchange, "{\"reasoning_content\":\"思考过程\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-ds-effort-map");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("deepseek-flash"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "deepseek-flash");
+            var arr = result.getAsJsonArray("efforts");
+            List<String> list = new java.util.ArrayList<>();
+            arr.forEach(e -> list.add(e.getAsString()));
+            assertEquals(List.of("low", "high", "max"), list, "DeepSeek must not expose medium/xhigh mapping aliases: " + result);
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    @Test
     void forcedEffortProbeCoversXhighAndThinkingDialectDoesNotAddEffort() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/chat/completions", exchange -> {
@@ -899,6 +976,103 @@ class ChatProbeTest {
             server.stop(0);
             store.close();
         }
+    }
+
+    /// 回归测试：字面模型 id 为 `k3.2-flash` 时，探针实测 output_config.effort=none 能 0 思考关闭，
+    /// 结果与写进数据库的声明都必须保留 canDisable=true，不能被内置/硬编码再次覆盖成 false。
+    @Test
+    void kimiK32FlashAnthropicProbePersistsRealCanDisableResult() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/messages", exchange -> {
+            JsonObject body = readJson(exchange);
+            String oc = body.has("output_config")
+                    ? body.getAsJsonObject("output_config").get("effort").getAsString() : null;
+            if (body.has("thinking")
+                    && "disabled".equals(body.getAsJsonObject("thinking").get("type").getAsString())) {
+                writeError(exchange, 400, "does not support disabled thinking mode");
+                return;
+            }
+            String sse = "none".equals(oc)
+                    ? "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"4,3\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    : "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            byte[] out = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-k32-persist");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "kimi-coding", ChatEndpoints.ANTHROPIC_MESSAGES, base,
+                    "/models", "/messages", "anthropic", Map.of(),
+                    List.of("k3.2-flash"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "k3.2-flash");
+            assertTrue(result.get("canDisable").getAsBoolean(), result.toString());
+            assertTrue(result.get("saved").getAsBoolean());
+
+            ChatStore.Capability saved = store.capability("kimi-coding", "k3.2-flash");
+            assertNotNull(saved);
+            ChatCapabilities.ReasoningMode mode = ChatCapabilities.ReasoningMode.fromJson(saved.reasoningModeJson());
+            assertNotNull(mode);
+            assertTrue(mode.canDisable(), "DB persisted canDisable must stay true: " + mode);
+
+            // 发送侧验证：探测结果模式在 off 时发送 output_config.effort=none，且不被模型名硬编码抢走
+            ChatProtocol.ChatRequest req = new ChatProtocol.ChatRequest("k3.2-flash", null,
+                    List.of(new ChatProtocol.ChatMessage("user", "hi", List.of())), null, 4096, "off", mode, List.of(), false, false);
+            HttpRequest httpReq = new AnthropicProtocol().prepare(profile, req);
+            String bodyStr = readPublisherBody(httpReq);
+            assertTrue(bodyStr.contains("\"effort\":\"none\""), "off must send effort=none: " + bodyStr);
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    /// 回归测试：Kimi 老 K3 在 Anthropic 口是 enabled/disabled 纯开关；即便旧库误存了 adaptive-thinking
+    /// 标签，发送侧对非 MiniMax 模型也要发 enabled/disabled，而不是发 adaptive。
+    @Test
+    void kimiLegacyK3ToggleSendsEnabledDisabledNotAdaptive() throws Exception {
+        String base = "http://127.0.0.1:1/v1";
+        ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                "kimi-coding", ChatEndpoints.ANTHROPIC_MESSAGES, base,
+                "/models", "/messages", "anthropic", Map.of(), List.of("k3"), null, null);
+        for (String dialect : List.of(ChatCapabilities.ReasoningMode.DIALECT_THINKING,
+                ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING)) {
+            ChatCapabilities.ReasoningMode mode = new ChatCapabilities.ReasoningMode(
+                    "toggle", true, List.of(), 0, 0, "probe", dialect);
+            ChatProtocol.ChatRequest onReq = new ChatProtocol.ChatRequest("k3", null,
+                    List.of(new ChatProtocol.ChatMessage("user", "hi", List.of())), null, 4096, "on", mode, List.of(), false, false);
+            String onBody = readPublisherBody(new AnthropicProtocol().prepare(profile, onReq));
+            assertTrue(onBody.contains("\"type\":\"enabled\""), "on must send thinking.type=enabled: " + onBody);
+            assertFalse(onBody.contains("adaptive"), "must not send adaptive for Kimi K3: " + onBody);
+            assertFalse(onBody.contains("budget_tokens"), "toggle must not send budget_tokens: " + onBody);
+
+            ChatProtocol.ChatRequest offReq = new ChatProtocol.ChatRequest("k3", null,
+                    List.of(new ChatProtocol.ChatMessage("user", "hi", List.of())), null, 4096, "off", mode, List.of(), false, false);
+            String offBody = readPublisherBody(new AnthropicProtocol().prepare(profile, offReq));
+            assertTrue(offBody.contains("\"type\":\"disabled\""), "off must send thinking.type=disabled: " + offBody);
+        }
+    }
+
+    private static String readPublisherBody(HttpRequest req) throws Exception {
+        var future = new java.util.concurrent.CompletableFuture<byte[]>();
+        var baos = new java.io.ByteArrayOutputStream();
+        req.bodyPublisher().orElseThrow().subscribe(new java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer>() {
+            @Override public void onSubscribe(java.util.concurrent.Flow.Subscription s) { s.request(Long.MAX_VALUE); }
+            @Override public void onNext(java.nio.ByteBuffer item) {
+                byte[] b = new byte[item.remaining()];
+                item.get(b);
+                baos.write(b, 0, b.length);
+            }
+            @Override public void onError(Throwable throwable) { future.completeExceptionally(throwable); }
+            @Override public void onComplete() { future.complete(baos.toByteArray()); }
+        });
+        return new String(future.get(5, java.util.concurrent.TimeUnit.SECONDS), StandardCharsets.UTF_8);
     }
 
     private static JsonObject readJson(HttpExchange exchange) throws IOException {

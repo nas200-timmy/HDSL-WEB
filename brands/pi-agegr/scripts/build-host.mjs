@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,14 +28,16 @@ await build({
   },
   minify: false,
   sourcemap: false,
-  legalComments: "none",
+  legalComments: "eof",
 });
 
 fs.copyFileSync(path.join(root, "LICENSE.agegr"), path.join(outDir, "LICENSE.agegr"));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const files = fs.readdirSync(outDir).sort();
+const hostBytes = fs.readFileSync(path.join(outDir, "pi-agegr-host.mjs"));
+const contentHash = crypto.createHash("sha256").update(hostBytes).digest("hex").slice(0, 12);
 const manifest = {
-  revision: "agegr-" + pkg.version + "-" + Date.now().toString(36),
+  revision: "agegr-" + pkg.version + "-" + contentHash,
   piVersion: pkg.dependencies["@earendil-works/pi-coding-agent"],
   upstream: "agegr/pi-web",
   upstreamVersion: pkg.version,

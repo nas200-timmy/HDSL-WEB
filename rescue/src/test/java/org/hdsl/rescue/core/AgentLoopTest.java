@@ -277,6 +277,63 @@ class AgentLoopTest {
     }
 
     @Test
+    void unexpectedExceptionsCarryClassNameWhileToolExceptionsKeepExactMessage() throws Exception {
+        ToolException explicit = new ToolException("这不是裸异常，是面向模型的明确指引");
+        RuntimeException broken = new IllegalStateException("boom");
+        ToolRegistry reg = new ToolRegistry().register(new Tool() {
+            public String name() { return "Boom"; }
+            public String description() { return "test failure formatting"; }
+            public JsonObject parametersSchema() { return new JsonObject(); }
+            public boolean mutates() { return false; }
+            public String execute(JsonObject a, ToolContext c) throws Exception {
+                if ("explicit".equals(a.get("mode").getAsString())) throw explicit;
+                throw broken;
+            }
+        });
+
+        for (String mode : List.of("explicit", "runtime")) {
+            FakeClient client = new FakeClient();
+            client.script.add(List.of(new ToolCall("cx-" + mode, "Boom", "{\"mode\":\"" + mode + "\"}")));
+            client.script.add(List.of());
+            List<Message> history = new ArrayList<>(List.of(Message.user("start")));
+            new AgentLoop(reg, new DefaultToolContext(workspace, () -> false),
+                    new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0), new ApprovalBroker(), () -> false)
+                    .runTurn(history, conn(), new RecordingEvents(), client);
+
+            assertTrue(history.get(2).isError());
+            JsonObject body = com.google.gson.JsonParser.parseString(history.get(2).content()).getAsJsonObject();
+            assertEquals("tool_failed", body.get("error").getAsString());
+            String message = body.get("message").getAsString();
+            if ("explicit".equals(mode)) {
+                assertEquals("这不是裸异常，是面向模型的明确指引", message);
+            } else {
+                assertTrue(message.startsWith("IllegalStateException:"), "unexpected exception names class: " + message);
+            }
+        }
+    }
+
+    @Test
+    void nonUtf8EditFailureDoesNotRewriteOriginalBytesAndReportsClass() throws Exception {
+        Path textFile = workspace.resolve("gbk.txt");
+        byte[] original = "中文 abc".getBytes(java.nio.charset.Charset.forName("GBK"));
+        Files.write(textFile, original);
+        // Simulate a prior Read stamp via the package-visible FileGuard entry:
+        // run through AgentLoop so any failure surfaces as a tool message.
+        ToolRegistry reg = new ToolRegistry().register(new org.hdsl.rescue.tool.EditFileTool());
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c-edit", "Edit",
+                "{\"path\":\"gbk.txt\",\"old_string\":\"abc\",\"new_string\":\"xyz\"}")));
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("edit gbk")));
+        new AgentLoop(reg, new DefaultToolContext(workspace, () -> false),
+                new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0), new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals("tool_failed", com.google.gson.JsonParser.parseString(history.get(2).content()).getAsJsonObject().get("error").getAsString());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(original, Files.readAllBytes(textFile),
+                "non-UTF-8 file bytes must never be rewritten with U+FFFD");
+    }
+
+    @Test
     void sessionApprovalSurvivesIntoTheNextTurn() throws IOException {
         ToolContext ctx = new DefaultToolContext(workspace, () -> false);
         PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
@@ -361,6 +418,25 @@ class AgentLoopTest {
                 .count();
         assertEquals(1, duplicate);
         assertEquals(4, client.calls);
+    }
+
+    @Test
+    void echoSpamWithVaryingPurposeIsStillRefused() {
+        FakeClient client = new FakeClient();
+        for (int i = 0; i < 3; i++) {
+            client.script.add(List.of(new ToolCall("c" + i, "Bash",
+                    "{\"command\":\"echo same-probe\",\"purpose\":\"第" + i + "次\"}")));
+        }
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("echo 三次")));
+        loop(PermissionMode.YOLO, new ApprovalBroker()).runTurn(history, conn(), new RecordingEvents(), client);
+
+        long duplicate = history.stream()
+                .filter((m) -> m.role() == Message.Role.TOOL)
+                .filter((m) -> m.content() != null && m.content().contains("duplicate_call"))
+                .count();
+        assertEquals(1, duplicate,
+                "a pure echo command whose purpose changes every call must still hit the duplicate budget");
     }
 
     @Test
@@ -843,6 +919,31 @@ class AgentLoopTest {
     /// the tool results are appended to history in call order (so tool_call
     /// ids stay paired) and every call still reports its own active call id.
     @Test
+    void parallelBashOnVirtualPoolAndForcedPlatformPoolBothPreserveOrder() {
+        for (boolean forcePlatform : new boolean[] {false, true}) {
+            VirtualThreadSupport.setForcePlatformForTests(forcePlatform);
+            try {
+                FakeClient client = new FakeClient();
+                List<ToolCall> batch = new ArrayList<>();
+                for (int i = 0; i < 6; i++) {
+                    batch.add(new ToolCall("vt-" + forcePlatform + "-" + i, "Bash",
+                            "{\"command\":\"sleep 0." + (10 + i) + "; echo marker-" + i + "\"}"));
+                }
+                client.script.add(batch);
+                client.script.add(List.of());
+                List<Message> history = new ArrayList<>(List.of(Message.user("parallel bash")));
+                loop(PermissionMode.YOLO, new ApprovalBroker()).runTurn(history, conn(), new RecordingEvents(), client);
+                for (int i = 0; i < 6; i++) {
+                    assertTrue(history.get(2 + i).content().contains("marker-" + i),
+                            "order preserved (forcePlatform=" + forcePlatform + "): " + history.get(2 + i).content());
+                }
+            } finally {
+                VirtualThreadSupport.setForcePlatformForTests(false);
+            }
+        }
+    }
+
+    @Test
     void readOnlyCallsInOneStepRunInParallelAndKeepResultOrder() {
         java.util.concurrent.atomic.AtomicInteger active = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger peak = new java.util.concurrent.atomic.AtomicInteger();
@@ -1138,6 +1239,38 @@ class AgentLoopTest {
         assertTrue(history2.stream().noneMatch(m -> m.role() == Message.Role.USER
                         && m.content() != null && m.content().contains("<system-reminder>")),
                 "a productive turn must not be nudged");
+    }
+
+    /// Ten consecutive tool-calling steps with neither thinking nor text inject
+    /// one narration reminder at the next step boundary.
+    @Test
+    void silentToolStepsTriggerANarrationReminder() {
+        ToolRegistry registry = new ToolRegistry().register(new Tool() {
+            @Override public String name() { return "Noop"; }
+            @Override public String description() { return "noop"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "ok"; }
+        });
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            int n = calls.getAndIncrement();
+            if (n < 11) {
+                handler.onToolCall(new ToolCall("c" + n, "Noop", "{\"n\":" + n + "}"));
+            }
+            handler.onDone(1L, 1L);
+        };
+        List<Message> history = new ArrayList<>(List.of(Message.user("静默工作")));
+        new AgentLoop(registry, new DefaultToolContext(workspace, () -> false),
+                new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0),
+                new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        long reminders = history.stream()
+                .filter(m -> m.role() == Message.Role.USER)
+                .filter(m -> m.content() != null && m.content().contains("没有输出任何思考或文字说明"))
+                .count();
+        assertEquals(1, reminders, "one narration reminder after 10 silent tool steps");
     }
 
     /// 思考档位被端点拒绝（400）时不静默丢掉思考：降级到 medium 重试一次。

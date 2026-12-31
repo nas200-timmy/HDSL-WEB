@@ -19,8 +19,9 @@ public enum PermissionMode {
     /// Read-only tools run automatically; every mutating tool asks.
     ASK,
 
-    /// File edits inside the workspace run automatically; commands and any
-    /// panel-level action still ask.
+    /// Workspace file edits and ordinary commands run automatically; only
+    /// the built-in dangerous-command guard (and panel-level actions that
+    /// explicitly require confirmation) still ask.
     AUTO_EDIT,
 
     /// Routine edits and commands run automatically. Hard blocks (secret

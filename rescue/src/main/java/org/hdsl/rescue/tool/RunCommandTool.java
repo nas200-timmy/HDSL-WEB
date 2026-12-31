@@ -46,6 +46,18 @@ public final class RunCommandTool implements Tool {
     private record Runtime(String name, List<String> prefix) {
     }
 
+    /// PowerShell 命令通过 `-EncodedCommand`（UTF-16LE Base64）传入，避免 Java ProcessBuilder
+    /// 与 Windows PowerShell 5.1 之间对双引号的二次解析/转义丢失。面板侧硬阻断与审批仍然
+    /// 针对原始 `command` 文本执行（在 buildArgv 之前），不绕过安全审查。
+    static String powerShellEncodedCommand(String command) {
+        byte[] utf16 = command.getBytes(StandardCharsets.UTF_16LE);
+        return java.util.Base64.getEncoder().encodeToString(utf16);
+    }
+
+    static String decodePowerShellEncodedCommand(String encoded) {
+        return new String(java.util.Base64.getDecoder().decode(encoded), StandardCharsets.UTF_16LE);
+    }
+
     private static volatile Runtime cachedRuntime;
 
     @Override
@@ -70,9 +82,9 @@ public final class RunCommandTool implements Tool {
                 + "environment (no panel credentials; CA certs and toolchain caches preserved). "
                 + "Do not run interactive or never-exiting commands. Long commands: use run_in_background=true and manage "
                 + "them with TaskOutput/TaskList/TaskStop/WaitFor; the process tree is killed on timeout or cancellation. "
-                + "Use && for dependent commands and parallel tool calls for independent read-only commands. "
+                + "Use && for dependent commands on POSIX shells (or cmd); on Windows PowerShell 5.1 use `;` instead of `&&`. "
                 + "Avoid paths outside the working directory and superuser privileges unless the user asked; run "
-                + "git commit/push/reset/rebase only when the user asked. Run `which <cmd>` before relying on uncommon tools.";
+                + "git commit/push/reset/rebase only when the user asked. Run `which <cmd>` (or `where.exe` on Windows) before relying on uncommon tools.";
     }
 
     @Override
@@ -88,6 +100,8 @@ public final class RunCommandTool implements Tool {
                 "Timeout in seconds. Foreground: default 120, max 600. Background: default 0 = no timeout, "
                         + "max 86400; the process tree is killed on timeout"));
         props.add("run_in_background", ToolSupport.prop("boolean", "Run as a background task and return its task id"));
+        props.add("cwd", ToolSupport.prop("string",
+                "Working directory inside the workspace (default: workspace root); avoids repeated cd X && ..."));
         props.add("purpose", ToolSupport.prop("string", "One line describing why the command is run (shown to the approver)"));
         // `command` is deliberately NOT marked required in the JSON schema:
         // gateways enforce required fields by injecting `""` when the caller
@@ -148,6 +162,14 @@ public final class RunCommandTool implements Tool {
             ctx.afterFileWritten(scriptFile);
             command = scriptFile.toString();
         }
+        Path workDir = ctx.workspace();
+        String cwdRaw = blankToNull(ToolSupport.str(args, "cwd"));
+        if (cwdRaw != null) {
+            workDir = ctx.resolve(cwdRaw);
+            if (!Files.isDirectory(workDir)) {
+                throw new ToolException("cwd is not a directory: " + cwdRaw);
+            }
+        }
         int timeoutSeconds = Math.max(1, Math.min(600,
                 ToolSupport.intOr(args, "timeoutSeconds", (int) DEFAULT_TIMEOUT_SECONDS)));
         if (ToolSupport.boolOr(args, "run_in_background", false) && ctx.runtime() != null) {
@@ -173,7 +195,7 @@ public final class RunCommandTool implements Tool {
                         + "; rm -f " + scriptFile;
                 startedCommand = inner;
             }
-            var task = ctx.runtime().tasks().start(startedCommand, ctx.workspace(), backgroundTimeout, ctx);
+            var task = ctx.runtime().tasks().start(startedCommand, workDir, backgroundTimeout, ctx);
             JsonObject started = new JsonObject();
             started.addProperty("background", true);
             started.addProperty("taskId", task.id);
@@ -188,7 +210,7 @@ public final class RunCommandTool implements Tool {
         Runtime runtime = detectRuntime();
         List<String> argv = ctx.wrapCommand(buildArgv(runtime, command, scriptFile != null));
         ProcessBuilder builder = new ProcessBuilder(argv);
-        builder.directory(ctx.workspace().toFile());
+        builder.directory(workDir.toFile());
         builder.redirectErrorStream(true);
         Map<String, String> env = builder.environment();
         env.clear();
@@ -223,14 +245,27 @@ public final class RunCommandTool implements Tool {
             throw new ToolException("could not start the command: " + e.getMessage(), e);
         }
 
-        final byte[][] holder = new byte[1][];
+        // Stream stdout/stderr into a system-temp scratch file: never touches
+        // the workspace for short commands, never loses bytes after 64 KiB.
+        Path scratch = null;
+        try {
+            scratch = Files.createTempFile("rescue-cmd-", ".tmp");
+        } catch (IOException ignored) {
+            scratch = null;
+        }
+        final Path scratchFile = scratch;
+        final byte[][] fallbackHolder = new byte[1][];
         final boolean[] overflow = new boolean[1];
         Thread reader = new Thread(() -> {
             try (InputStream in = process.getInputStream()) {
+                if (scratchFile != null) {
+                    Files.copy(in, scratchFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    return;
+                }
                 java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
                 byte[] chunk = new byte[8192];
                 int read;
-                int cap = MAX_OUTPUT * 4;
+                int cap = 16 * 1024 * 1024;
                 while ((read = in.read(chunk)) >= 0) {
                     if (buf.size() < cap) {
                         int room = cap - buf.size();
@@ -240,7 +275,7 @@ public final class RunCommandTool implements Tool {
                         overflow[0] = true;
                     }
                 }
-                holder[0] = buf.toByteArray();
+                fallbackHolder[0] = buf.toByteArray();
             } catch (IOException ignored) {
             }
         }, "rescue-cmd-reader");
@@ -268,12 +303,13 @@ public final class RunCommandTool implements Tool {
                 throw new ToolException("command timed out after " + timeoutSeconds
                         + " seconds and was killed");
             }
-            reader.join(2000);
+            reader.join(5000);
         } finally {
             if (!finished) {
                 destroyTree(process);
+                try { process.getInputStream().close(); } catch (IOException ignored) { }
+                try { reader.join(2000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
-            reader.interrupt();
             if (scriptFile != null) {
                 try {
                     Files.deleteIfExists(scriptFile);
@@ -281,22 +317,112 @@ public final class RunCommandTool implements Tool {
                     // The workspace tmp cleaner will catch the leftovers.
                 }
             }
+            if (!finished && scratchFile != null) {
+                try { Files.deleteIfExists(scratchFile); } catch (IOException ignored) { }
+            }
         }
         int exit = process.exitValue();
-        byte[] bytes = holder[0] == null ? new byte[0] : holder[0];
-        String text = new String(bytes, StandardCharsets.UTF_8);
-        boolean truncated = overflow[0] || text.length() > MAX_OUTPUT;
-        if (text.length() > MAX_OUTPUT) {
-            text = text.substring(0, MAX_OUTPUT);
+        String outputPreview;
+        boolean truncated;
+        String logPathToDelete = null;
+        if (scratchFile != null && Files.exists(scratchFile)) {
+            long rawSize = Files.size(scratchFile);
+            if (rawSize <= MAX_OUTPUT && !overflow[0]) {
+                outputPreview = decodeCommandOutput(scratchFile);
+                truncated = false;
+            } else {
+                truncated = true;
+                // Only now (output actually exceeded limit) publish the file into
+                // the workspace so the model can Read the omitted middle.
+                Path published = publishOutputLog(scratchFile, ctx);
+                if (published != null) {
+                    logPathToDelete = published.toString();
+                    outputPreview = ToolSupport.boundExistingFile(published, rawSize, MAX_OUTPUT, ctx).preview();
+                } else {
+                    outputPreview = ToolSupport.boundWithLog(
+                            readHeadTailFromFile(scratchFile, MAX_OUTPUT * 2), MAX_OUTPUT, ctx, "bash").preview();
+                }
+            }
+        } else {
+            byte[] bytes = fallbackHolder[0] == null ? new byte[0] : fallbackHolder[0];
+            truncated = overflow[0] || bytes.length > MAX_OUTPUT;
+            outputPreview = truncated
+                    ? ToolSupport.boundWithLog(new String(bytes, StandardCharsets.UTF_8), MAX_OUTPUT, ctx, "bash").preview()
+                    : new String(bytes, StandardCharsets.UTF_8);
         }
         JsonObject o = new JsonObject();
         o.addProperty("command", command);
         o.addProperty("exitCode", exit);
-        o.addProperty("output", text);
+        o.addProperty("output", outputPreview);
         o.addProperty("truncated", truncated);
-        o.addProperty("cwd", ctx.workspace().toString());
+        o.addProperty("cwd", workDir.toString());
         o.addProperty("shell", runtime.name());
+        if (logPathToDelete != null) {
+            o.addProperty("outputFile", logPathToDelete);
+        }
+        if (scratchFile != null) {
+            try { Files.deleteIfExists(scratchFile); } catch (IOException ignored) { }
+        }
         return ToolSupportGson.GSON.toJson(o);
+    }
+
+    private static @Nullable Path publishOutputLog(Path scratchFile, ToolContext ctx) {
+        try {
+            Path dir = ctx.workspace().resolve(".rescue").resolve("tool-output").normalize();
+            Files.createDirectories(dir);
+            Path target = dir.resolve("bash-" + System.currentTimeMillis() + "-"
+                    + java.util.UUID.randomUUID().toString().substring(0, 8) + ".log");
+            try {
+                Files.move(scratchFile, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception atomicUnsupported) {
+                Files.move(scratchFile, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return target;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String readHeadTailFromFile(Path file, int maxChars) throws IOException {
+        long size = Files.size(file);
+        if (size <= maxChars) {
+            return decodeCommandOutput(file);
+        }
+        int half = maxChars / 2;
+        byte[] headBytes = new byte[half];
+        byte[] tailBytes = new byte[half];
+        try (var in = Files.newInputStream(file)) {
+            int off = 0;
+            while (off < half) {
+                int n = in.read(headBytes, off, half - off);
+                if (n < 0) break;
+                off += n;
+            }
+            long skip = Math.max(0, size - half);
+            long skipped = 0;
+            while (skipped < skip) {
+                long s = in.skip(skip - skipped);
+                if (s <= 0) { if (in.read() < 0) break; s = 1; }
+                skipped += s;
+            }
+            int toff = 0;
+            while (toff < half) {
+                int n = in.read(tailBytes, toff, half - toff);
+                if (n < 0) break;
+                toff += n;
+            }
+        }
+        return new String(headBytes, StandardCharsets.UTF_8)
+                + "\n\n… (oversized file: middle omitted from read-back) …\n\n"
+                + new String(tailBytes, StandardCharsets.UTF_8);
+    }
+
+    /// Lenient UTF-8 decode for subprocess output (U+FFFD on sliced multibyte
+    /// characters from `cut`/`head -c` or non-UTF-8 bytes). Unlike
+    /// `Files.readString`, this never throws MalformedInputException and never
+    /// discards the command's exit code and output.
+    private static String decodeCommandOutput(Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
     private static List<String> buildArgv(Runtime runtime, String command, boolean scriptFileMode)
@@ -320,8 +446,18 @@ public final class RunCommandTool implements Tool {
 
     private static List<String> buildArgv(Runtime runtime, String command) {
         if (runtime != null) {
-            List<String> argv = new ArrayList<>(runtime.prefix());
-            argv.add(command);
+            List<String> argv = new ArrayList<>();
+            if ("powershell".equals(runtime.name()) || "pwsh".equals(runtime.name())) {
+                // 去掉末尾的 -Command，改用 -EncodedCommand 传原始脚本文本
+                for (String s : runtime.prefix()) {
+                    if (!"-Command".equalsIgnoreCase(s)) argv.add(s);
+                }
+                argv.add("-EncodedCommand");
+                argv.add(powerShellEncodedCommand(command));
+            } else {
+                argv.addAll(runtime.prefix());
+                argv.add(command);
+            }
             return argv;
         }
         List<String> argv = new ArrayList<>();
@@ -364,24 +500,71 @@ public final class RunCommandTool implements Tool {
     }
 
     private static Runtime detectWindowsRuntime() {
-        if (probeWindows("pwsh")) {
-            return new Runtime("pwsh", List.of("pwsh", "-NoProfile", "-NonInteractive", "-Command"));
-        }
-        if (probeWindows("powershell")) {
-            return new Runtime("powershell",
-                    List.of("powershell", "-NoProfile", "-NonInteractive", "-Command"));
-        }
-        if (probeWindows("cmd")) {
-            return new Runtime("cmd", List.of("cmd", "/d", "/s", "/c"));
+        for (Runtime r : windowsCandidates()) {
+            if (probeWindows(r.name(), r.prefix())) {
+                return r;
+            }
         }
         return null;
     }
 
-    private static boolean probeWindows(String exe) {
+    /// Windows shell 候选（与画像共用同一顺序：pwsh → powershell → cmd）。
+    static List<Runtime> windowsCandidates() {
+        List<Runtime> list = new ArrayList<>();
+        list.add(new Runtime("pwsh", List.of("pwsh", "-NoProfile", "-NonInteractive", "-Command")));
+        // 优先使用真实系统目录下的 powershell.exe（系统可能装在 G: 等非 C 盘），再尝试 PATH 上的 powershell
+        String sysRoot = System.getenv("SystemRoot");
+        String psAbs = (sysRoot != null && !sysRoot.isBlank())
+                ? Path.of(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString() : null;
+        if (psAbs != null && Files.isExecutable(Path.of(psAbs))) {
+            list.add(new Runtime("powershell", List.of(psAbs, "-NoProfile", "-NonInteractive", "-Command")));
+        }
+        list.add(new Runtime("powershell", List.of("powershell", "-NoProfile", "-NonInteractive", "-Command")));
+        String cmdAbs = (sysRoot != null && !sysRoot.isBlank())
+                ? Path.of(sysRoot, "System32", "cmd.exe").toString() : null;
+        if (cmdAbs != null && Files.isExecutable(Path.of(cmdAbs))) {
+            list.add(new Runtime("cmd", List.of(cmdAbs, "/d", "/s", "/c")));
+        }
+        list.add(new Runtime("cmd", List.of("cmd", "/d", "/s", "/c")));
+        return list;
+    }
+
+    /// 供 EnvProfile 零 fork 使用：根据候选可执行文件是否真实存在，返回实际会选用的 shell 名称。
+    static String describeExpectedWindowsShell() {
+        for (Runtime r : windowsCandidates()) {
+            String exe = r.prefix().get(0);
+            if (exe.contains("\\") || exe.contains("/")) {
+                if (Files.isExecutable(Path.of(exe))) return r.name();
+            } else {
+                if (findOnPath(exe + ".exe") != null) return r.name();
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable String findOnPath(String exeName) {
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv == null) return null;
+        for (String dir : pathEnv.split(";")) {
+            if (dir.isBlank()) continue;
+            try {
+                Path p = Path.of(dir, exeName);
+                if (Files.isExecutable(p) && !Files.isDirectory(p)) return p.toString();
+            } catch (Exception ignored) { }
+        }
+        return null;
+    }
+
+    private static boolean probeWindows(String exe, List<String> prefix) {
         try {
-            List<String> argv = "cmd".equals(exe)
-                    ? List.of(exe, "/d", "/c", "exit 0")
-                    : List.of(exe, "-NoProfile", "-NonInteractive", "-Command", "exit 0");
+            List<String> argv = new ArrayList<>(prefix);
+            if ("cmd".equals(exe)) {
+                argv.add("exit 0");
+            } else {
+                argv.remove("-Command");
+                argv.add("-EncodedCommand");
+                argv.add(powerShellEncodedCommand("exit 0"));
+            }
             Process p = new ProcessBuilder(argv)
                     .redirectErrorStream(true).start();
             p.getInputStream().readAllBytes();
