@@ -48,10 +48,10 @@ export interface RescueExternalTask {
   toolCalls?: number | null;
   guardInterventions?: number | null;
   workdir?: string | null;
+  sessionId?: string | null;
   summary?: string | null;
   answer?: string | null;
   prompt?: string | null;
-  proposal?: { prompt?: string; [key: string]: unknown } | null;
   guardActions?: unknown;
   outcome?: { guardActions?: unknown; [key: string]: unknown } | null;
 }
@@ -92,13 +92,13 @@ const TIER_META: Record<string, { label: string; hint: string; cls: string }> = 
     cls: "tier-readonly",
   },
   propose: {
-    label: "提案审批 propose",
-    hint: "外部 Agent 只能产出修改提案，由人工审批后落地，适合代码评审场景。",
+    label: "会话审批（旧提案）",
+    hint: "旧档兼容别名，按会话审批执行；不再有整句提案审批。",
     cls: "tier-propose",
   },
   execute: {
-    label: "受限执行 execute",
-    hint: "允许在限定工作目录内执行命令与修改文件（仍受硬护栏约束）；品牌 Agent 自身已有 shell，此档一般不需要，仅特殊情况给可信调用方。",
+    label: "会话审批 execute",
+    hint: "提交后直接创建可见的 Rescue 会话；读操作自动执行，写操作/危险工具在会话里逐次由操作员批准；子代理与 SSH 出站固定禁用，硬护栏保留。",
     cls: "tier-execute",
   },
 };
@@ -106,7 +106,6 @@ const TIER_META: Record<string, { label: string; hint: string; cls: string }> = 
 const TASK_STATUS_META: Record<string, { label: string; cls: string }> = {
   running: { label: "运行中", cls: "status-running" },
   queued: { label: "排队中", cls: "status-queued" },
-  propose_pending: { label: "待审批提案", cls: "status-blocked" },
   rejected: { label: "已拒绝", cls: "status-cancelled" },
   completed: { label: "已完成", cls: "status-completed" },
   failed: { label: "失败", cls: "status-failed" },
@@ -185,12 +184,10 @@ export function RescueExternalPanel() {
   const [savedChecked, setSavedChecked] = useState(false);
   const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>({});
   const [simPrompt, setSimPrompt] = useState("");
-  const [simTier, setSimTier] = useState<"diagnose" | "propose" | "execute">("diagnose");
+  const [simTier, setSimTier] = useState<"diagnose" | "execute">("diagnose");
   const [simSubmitting, setSimSubmitting] = useState(false);
   const [simTaskId, setSimTaskId] = useState<string | null>(null);
   const [simSnapshot, setSimSnapshot] = useState<RescueExternalTask | null>(null);
-  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
-  const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<
     | { kind: "revoke"; token: RescueExternalToken }
     | { kind: "revokeAll" }
@@ -236,7 +233,7 @@ export function RescueExternalPanel() {
       "poll_url = SUBMIT_URL.rsplit('/submit', 1)[0] + f'/tasks/{task_id}'",
       "while True:",
       "    p = requests.get(poll_url, headers=headers, timeout=30).json()",
-      "    if p.get('status') not in ('queued', 'running', 'propose_pending'):",
+      "    if p.get('status') not in ('queued', 'running'):",
       "        print(p.get('status'), p.get('answer'))",
       "        break",
       "    time.sleep(2)",
@@ -339,23 +336,6 @@ export function RescueExternalPanel() {
     }
   };
 
-  const reviewProposal = async (task: RescueExternalTask, action: "approve" | "reject") => {
-    setProposalBusyId(task.taskId);
-    try {
-      const reason = (rejectReasons[task.taskId] ?? "").trim();
-      const path = `/api/rescue-ext/admin/proposals/${encodeURIComponent(task.taskId)}/${action}`;
-      await extFetch(path, jsonPost(action === "reject" && reason ? { reason } : {}));
-      toast("success", action === "approve" ? "已批准提案，开始执行" : "已拒绝该提案");
-      void loadTasks();
-    } catch (e) {
-      toast("error", e instanceof Error ? e.message : "审批操作失败");
-    } finally {
-      setProposalBusyId(null);
-    }
-  };
-
-  const pendingProposals = useMemo(() => tasks.filter((t) => t.status === "propose_pending"), [tasks]);
-
   const copy = async (text: string, label: string) => {
     const ok = await tryCopyClipboardText(text);
     if (ok) toast("success", `已复制${label}`);
@@ -429,6 +409,7 @@ export function RescueExternalPanel() {
       <div className="rwx-toolbar">
         <div className="rwx-toolbar-text">
           外部调用仅允许本机回环（127.0.0.1 / ::1）直连，明文 token 只在签发时返回一次；管理操作需要网页登录与开发者密码授权。
+          提交后会在 Rescue 会话列表生成可见会话（标题「外部调用·…」）；写操作/危险工具由操作员在会话中的审批卡逐次批准。
         </div>
         <div className="rwx-actions">
           <button className="btn btn-outline" onClick={() => void loadTokens()}>刷新</button>
@@ -496,11 +477,10 @@ export function RescueExternalPanel() {
             className="input"
             style={{ width: "auto" }}
             value={simTier}
-            onChange={(e) => setSimTier(e.target.value as "diagnose" | "propose" | "execute")}
+            onChange={(e) => setSimTier(e.target.value as "diagnose" | "execute")}
           >
             <option value="diagnose">diagnose · 环境检查（默认）</option>
-            <option value="propose">propose · 提案审批</option>
-            <option value="execute">execute · 受限执行</option>
+            <option value="execute">execute · 会话审批</option>
           </select>
           <button
             className="btn btn-raised"
@@ -525,68 +505,14 @@ export function RescueExternalPanel() {
             {(simTask.answer || simTask.summary) && (
               <pre className="rwx-pre">{simTask.answer || simTask.summary}</pre>
             )}
-            {simTask.status === "propose_pending" && (
-              <p className="chat-settings-hint" style={{ margin: 0 }}>该任务生成了提案，请在下方「提案审批」卡片中处理。</p>
-            )}
-            {simTask.status !== "propose_pending" && !simTask.answer && (
+            {!simTask.answer && (
               <p className="chat-settings-hint" style={{ margin: 0 }}>
-                列表摘要不含完整回答，详细回答可前往对应会话（sessionId）或外部任务详情查看。
+                列表摘要不含完整回答；完整正文、工具审批卡与结果在对应 Rescue 会话里查看（会话列表标题「外部调用·…」）。
               </p>
             )}
           </div>
         )}
       </section>
-
-      {/* propose 提案审批卡片区（无待审批提案时不显示） */}
-      {pendingProposals.length > 0 && (
-        <section className="rw-auth-card-block">
-          <div className="rwx-card-head">
-            <div>
-              <div style={{ fontWeight: 600 }}>提案审批（{pendingProposals.length} 条待处理）</div>
-              <p className="chat-settings-hint" style={{ margin: "4px 0 0" }}>
-                以下 propose 外部任务正在等待人工审批，批准后才允许落地执行。
-              </p>
-            </div>
-          </div>
-          <div className="rwx-token-list">
-            {pendingProposals.map((t) => {
-              const promptText = t.prompt || t.proposal?.prompt || t.summary || "（暂无提案内容摘要）";
-              const isBusy = proposalBusyId === t.taskId;
-              return (
-                <div key={t.taskId} className="rwx-token-row">
-                  <div className="rwx-token-main">
-                    <div className="rwx-token-line">
-                      <strong>{t.tokenLabel || t.label || t.tokenId || "外部 token"}</strong>
-                      <span className="rw-tag rwx-status status-blocked">待审批提案</span>
-                    </div>
-                    <div className="rwx-muted">
-                      workdir：<span className="rwx-mono">{t.workdir || "默认目录"}</span>
-                      {" · "}提交时间：{fmtTime(t.createdAt ?? t.submittedAt)}
-                    </div>
-                    <details>
-                      <summary className="rwx-muted" style={{ cursor: "pointer" }}>提案内容（点击展开/收起）</summary>
-                      <pre className="rwx-pre">{promptText}</pre>
-                    </details>
-                    <div className="rwx-actions">
-                      <button className="btn btn-raised" disabled={isBusy} onClick={() => void reviewProposal(t, "approve")}>
-                        {isBusy ? "处理中…" : "批准执行"}
-                      </button>
-                      <input
-                        className="input"
-                        style={{ flex: 1, minWidth: 160 }}
-                        placeholder="拒绝理由（可选）"
-                        value={rejectReasons[t.taskId] ?? ""}
-                        onChange={(e) => setRejectReasons((prev) => ({ ...prev, [t.taskId]: e.target.value }))}
-                      />
-                      <button className="btn btn-outline danger" disabled={isBusy} onClick={() => void reviewProposal(t, "reject")}>拒绝</button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {/* Token 管理卡片 */}
       <section className="rw-auth-card-block">
@@ -594,7 +520,7 @@ export function RescueExternalPanel() {
           <div>
             <div style={{ fontWeight: 600 }}>外部 Token 管理</div>
             <p className="chat-settings-hint" style={{ margin: "4px 0 0" }}>
-              共 {tokens.length} 个，未吊销 {activeTokens} 个。默认建议只签发 diagnose 档。
+              共 {tokens.length} 个，未吊销 {activeTokens} 个。默认建议只签发 diagnose 档；需要执行任务时用 execute（会话审批）。
             </p>
           </div>
           <button className="btn btn-raised" onClick={() => setShowIssue((v) => !v)}>
@@ -615,9 +541,7 @@ export function RescueExternalPanel() {
                 <select className="input" value={form.tier}
                   onChange={(e) => setForm({ ...form, tier: e.target.value as ExternalTier })}>
                   <option value="diagnose">diagnose · 环境检查（默认，最安全）</option>
-                  <option value="readonly">readonly · 只读（兼容旧档）</option>
-                  <option value="propose">propose · 提案审批</option>
-                  <option value="execute">execute · 受限执行</option>
+                  <option value="execute">execute · 会话审批（写操作在会话里逐次批准）</option>
                 </select>
               </label>
             </div>
@@ -767,7 +691,7 @@ export function RescueExternalPanel() {
                       {open && (
                         <tr key={`${t.taskId}-detail`} className="rwx-detail-tr">
                           <td colSpan={8}>
-                            <div>任务 ID：<code>{t.taskId}</code> · stopReason：<code>{t.stopReason || "—"}</code></div>
+                            <div>任务 ID：<code>{t.taskId}</code> · 会话：<code>{t.sessionId || "—"}</code> · stopReason：<code>{t.stopReason || "—"}</code></div>
                             <div>创建：{fmtTime(t.createdAt)} · 开始：{fmtTime(t.startedAt)} · 结束：{fmtTime(t.finishedAt)}</div>
                             {guards !== undefined && guards !== null && (
                               <pre className="rwx-pre">护栏明细：{JSON.stringify(guards, null, 2)}</pre>

@@ -414,61 +414,17 @@ class ExternalTaskSchedulerTest {
     }
 
     @Test
-    void proposeWaitsForApprovalAndExecutesWithExecuteTier() throws Exception {
+    void legacyProposeTokenRunsAsSessionApprovalWithoutProposalStage() {
         ExternalTokenStore ts = store();
         String raw = rawTokenFor(ts, "prop", "propose", tempDir, 20, 5);
         FakeClient client = new FakeClient();
         try (ExternalTaskScheduler s = new ExternalTaskScheduler(ts, client)) {
             JsonObject res = s.submit(body("p-1", raw, null));
-            assertEquals("propose_pending", res.get("status").getAsString());
-            assertEquals(0, client.sentTexts.size());
-            JsonObject proposal = res.getAsJsonObject("proposal");
-            assertNotNull(proposal);
-            assertEquals("请完成任务", proposal.get("prompt").getAsString());
-            assertTrue(proposal.has("workdir") && proposal.has("label") && proposal.has("submittedAt"));
-            assertEquals("propose_pending", s.poll(res.get("taskId").getAsString()).get("status").getAsString());
-            Thread.sleep(150);
-            assertEquals(0, client.sentTexts.size());
-
-            String taskId = res.get("taskId").getAsString();
-            JsonObject ap = s.approveProposal(taskId);
-            assertTrue(ap.get("approved").getAsBoolean());
-            awaitStatus(s, taskId, "completed", 3000);
+            assertEquals("completed", res.get("status").getAsString());
+            assertFalse(res.has("proposal"));
             assertEquals(1, client.sentTexts.size());
             assertEquals(List.of("execute"), client.markedTiers);
-            assertEquals(409, s.approveProposal(taskId).get("httpStatus").getAsInt());
-            assertEquals("not_pending", s.approveProposal(taskId).get("error").getAsString());
-        }
-    }
-
-    @Test
-    void rejectProposalAndCancelReleaseConcurrencyQuota() {
-        ExternalTokenStore ts = store();
-        String raw = rawTokenFor(ts, "prop-conc", "propose", tempDir, 50, 1);
-        FakeClient client = new FakeClient();
-        try (ExternalTaskScheduler s = new ExternalTaskScheduler(ts, client)) {
-            JsonObject r1 = s.submit(body("pr-1", raw, null));
-            assertEquals("propose_pending", r1.get("status").getAsString());
-            assertEquals(409, s.submit(body("pr-2", raw, null)).get("httpStatus").getAsInt());
-
-            JsonObject rej = s.rejectProposal(r1.get("taskId").getAsString(), "不合适");
-            assertTrue(rej.get("rejected").getAsBoolean());
-            JsonObject afterRej = s.poll(r1.get("taskId").getAsString());
-            assertEquals("rejected", afterRej.get("status").getAsString());
-            assertEquals("rejected_by_operator", afterRej.get("stopReason").getAsString());
-            assertEquals(0, client.sentTexts.size());
-            assertEquals(409, s.rejectProposal(r1.get("taskId").getAsString(), null).get("httpStatus").getAsInt());
-
-            JsonObject r3 = s.submit(body("pr-3", raw, null));
-            assertEquals("propose_pending", r3.get("status").getAsString());
-            String id3 = r3.get("taskId").getAsString();
-            assertTrue(s.cancel(id3, ts.list().stream().filter(t -> "prop-conc".equals(t.label)).findFirst().get().id));
-            assertEquals("cancelled", s.poll(id3).get("status").getAsString());
-            assertEquals(0, client.sentTexts.size());
-
-            // reject 与 cancel 均释放配额，可继续提交新任务
-            JsonObject r4 = s.submit(body("pr-4", raw, null));
-            assertEquals("propose_pending", r4.get("status").getAsString());
+            assertTrue(res.get("sessionId").isJsonPrimitive());
         }
     }
 

@@ -136,9 +136,8 @@ public class ExternalTaskScheduler implements AutoCloseable {
         final int maxWallSeconds;
         final long submittedAt = System.currentTimeMillis();
 
-        /** 实际执行档位：默认等于提交 tier；propose 审批通过后改为 execute。 */
+        /** 实际执行档位：默认等于提交 tier；propose 旧值在提交时已映射为 execute。 */
         volatile String executionTier;
-        volatile boolean proposalRejected;
         volatile boolean permitReleased;
         volatile long startedAt;
         volatile long finishedAt;
@@ -260,12 +259,12 @@ public class ExternalTaskScheduler implements AutoCloseable {
             ExternalTokenStore.ExternalToken token = tokenStore.authenticate(rawToken);
             if (token == null) return error(401, "unauthorized", "外部 token 无效或已吊销");
 
-            ExternalTokenStore.Tier tokenTier = ExternalTokenStore.Tier.fromWire(token.tier);
+            ExternalTokenStore.Tier tokenTier = ExternalTokenStore.Tier.fromWire(token.tier).effective();
             ExternalTokenStore.Tier reqTier = tokenTier;
             String tierField = stringField(body, "tier");
             if (tierField != null && !tierField.isBlank()) {
                 try {
-                    reqTier = ExternalTokenStore.Tier.fromWire(tierField.trim());
+                    reqTier = ExternalTokenStore.Tier.fromWire(tierField.trim()).effective();
                 } catch (IllegalArgumentException e) {
                     return error(400, "invalid_tier", "未知档位: " + tierField);
                 }
@@ -306,14 +305,9 @@ public class ExternalTaskScheduler implements AutoCloseable {
                 }
                 tasks.put(task.taskId, task);
                 keepPermit = true; // 配额改由任务生命周期负责释放
-                boolean isProposal = ExternalTokenStore.TIER_PROPOSE.equals(reqTier.wire());
-                if (isProposal) {
-                    task.status = "propose_pending";
-                } else {
-                    executor.submit(() -> runTask(task));
-                }
-                boolean wait = !isProposal && (!body.has("wait") || !body.get("wait").isJsonPrimitive()
-                        || body.get("wait").getAsBoolean());
+                executor.submit(() -> runTask(task));
+                boolean wait = !body.has("wait") || !body.get("wait").isJsonPrimitive()
+                        || body.get("wait").getAsBoolean();
                 long waitSeconds = body.has("waitSeconds") && body.get("waitSeconds").isJsonPrimitive()
                         ? body.get("waitSeconds").getAsLong() : DEFAULT_WAIT_SECONDS;
                 if (waitSeconds <= 0) waitSeconds = DEFAULT_WAIT_SECONDS;
@@ -373,47 +367,6 @@ public class ExternalTaskScheduler implements AutoCloseable {
             task.completionLock.notifyAll();
         }
         return true;
-    }
-
-    /** 审批通过提案：改为 execute 档位并交由后台 executor 执行。 */
-    public JsonObject approveProposal(String taskId) {
-        ExternalTask task = taskId == null ? null : tasks.get(taskId);
-        if (task == null) return error(404, "task_not_found", "任务不存在");
-        synchronized (task) {
-            if (!"propose_pending".equals(task.status)) {
-                return error(409, "not_pending", "任务不在待审批状态");
-            }
-            task.executionTier = ExternalTokenStore.TIER_EXECUTE;
-            task.status = "queued";
-        }
-        executor.submit(() -> runTask(task));
-        JsonObject out = new JsonObject();
-        out.addProperty("approved", true);
-        out.addProperty("status", task.status);
-        return out;
-    }
-
-    /** 拒绝提案：状态置 rejected 并释放占位并发配额。 */
-    public JsonObject rejectProposal(String taskId, @Nullable String reason) {
-        ExternalTask task = taskId == null ? null : tasks.get(taskId);
-        if (task == null) return error(404, "task_not_found", "任务不存在");
-        synchronized (task) {
-            if (!"propose_pending".equals(task.status)) {
-                return error(409, "not_pending", "任务不在待审批状态");
-            }
-            task.proposalRejected = true;
-            task.status = "rejected";
-            task.stopReason = "rejected_by_operator";
-            if (reason != null && !reason.isBlank()) task.errorMessage = reason;
-            task.finishedAt = System.currentTimeMillis();
-        }
-        releaseTaskPermit(task);
-        synchronized (task.completionLock) {
-            task.completionLock.notifyAll();
-        }
-        JsonObject out = new JsonObject();
-        out.addProperty("rejected", true);
-        return out;
     }
 
     private void releaseTaskPermit(ExternalTask task) {
@@ -535,7 +488,10 @@ public class ExternalTaskScheduler implements AutoCloseable {
         String sid = slot != null ? slot.sessionId : null;
         try {
             if (sid == null) {
-                String title = "外部调用·" + (task.token.label == null ? "" : task.token.label);
+                String title = "外部调用·" + (task.token.label == null ? "" : task.token.label)
+                        + (task.requestId == null || task.requestId.isBlank()
+                        ? "" : "·" + (task.requestId.length() > 32
+                        ? task.requestId.substring(0, 32) : task.requestId));
                 JsonObject created = client.createSession(title, connectionIdSupplier.get(), null,
                         ExternalSessionPolicy.forcedMode().id(), task.workdir, null);
                 sid = created.get("id").getAsString();
@@ -710,14 +666,6 @@ public class ExternalTaskScheduler implements AutoCloseable {
         JsonObject o = new JsonObject();
         o.addProperty("taskId", t.taskId);
         o.addProperty("status", t.status);
-        if ("propose_pending".equals(t.status)) {
-            JsonObject proposal = new JsonObject();
-            proposal.addProperty("prompt", t.prompt);
-            proposal.addProperty("workdir", t.workdir);
-            proposal.addProperty("label", t.token.label);
-            proposal.addProperty("submittedAt", t.submittedAt);
-            o.add("proposal", proposal);
-        }
         o.addProperty("answer", t.answer == null ? "" : t.answer);
         o.addProperty("sessionId", t.sessionId);
         o.addProperty("requestId", t.requestId);

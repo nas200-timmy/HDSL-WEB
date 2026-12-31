@@ -22,7 +22,7 @@
 |---|---|---|
 | 反代伪装回环 | 面板经本机 nginx 反代，公网客户端 `remoteAddr` 变成 `127.0.0.1` | 回环端点用 `ClientAddresses.resolve(remoteAddr, xForwardedFor, trustedProxies)` 判定；**只要存在非空 `X-Forwarded-For`/`Forwarded` 头即拒绝**（`loopback_direct_only`）。可信代理解析出的非回环客户端也拒绝。 |
 | 人类 Cookie 会话被无头脚本滥用 | 脚本盗用登录 Cookie 调 `/api/rescue/*` 发消息/批审批/切 yolo | 本特性**不开放** `/api/rescue/*` 给外部 token；外部通道是独立路径 `/api/rescue-ext/*` + 独立 Bearer token，与人类 Cookie/其它 scope 票据完全隔离。 |
-| 外部请求驱动 Rescue 自提权/自杀/横向 | prompt 让 Rescue 调 elevate、kill 面板、SSH 到别的机器、改 jar、派子代理 | **ExternalSessionPolicy**（在 PermissionGate 之外的固定硬策略，外部会话强制）：模式锁定（不可 yolo）；禁用 `Agent`（子代理）、`SshSession`、`elevate`/`agent-auth`/`panel-token`/`mode`（HTTP 层物理拒绝）；禁用 root_file/pkg 变更、实例管理变更；危险命令经 PermissionGate 硬阻断；不挂面板自更新工具。 |
+| 外部请求驱动 Rescue 自提权/自杀/横向 | prompt 让 Rescue 调 elevate、kill 面板、SSH 到别的机器、改 jar、派子代理 | **ExternalSessionPolicy**（在 PermissionGate 之外的固定硬策略，外部会话强制）：模式锁定（不可 yolo/auto_edit）；固定禁用 `Agent`（子代理）与 `SshSession`（出站 SSH）、`elevate`/`agent-auth`/`panel-token`/`mode`/`plan-mode`/`subagent-model`（HTTP 层物理拒绝）；`root_file`/`pkg`、实例管理、转码/运行时变更等改由正常 scope 门 + 会话内人工审批控制，硬阻断（凭据、面板 jar 等）始终保留。 |
 | 并发串线/重跑写两遍 | 野生 Agent 超时重试、多子代理共用一个会话 | `requestId`（幂等键）重放直接返回原 taskId 状态不重复执行；每个外部 task 一个隔离执行单元（独立 RescueSession 或锁定的共享外部会话 per-token，**同 key 串行**）；写目录互斥锁（同一允许写目录同时只跑一个写任务，其余 `queued`）。 |
 | 套娃放大/烧模型额度 | 外部→Rescue→子代理→后台任务 扇出 | 外部会话**禁用 `Agent` 工具**；硬预算：`maxToolCalls`（默认 25）、`maxWallSeconds`（默认 300，可随档位）、每分钟频率限制、并发上限（默认每 token 2、全局 4）；超限优雅收尾 `stopReason=budget_exhausted` 并返回部分结果。 |
 | 上下文污染 | Rescue 思考链/工具输出污染外部模型、或外部 prompt 注入带偏 Rescue | 外部 prompt 由**服务端**加不可剥离来源前缀（不碰静态 SYSTEM_PROMPT，避免破坏 prompt cache）；外部会话历史里每条用户消息持久化 `origin=external_headless`；返回给外部的内容分层：默认只给 `answer`+`outcome`（含 modifiedFiles、guardActions），`trace`/`thinking` 显式开启且有长度/条数上限。 |
@@ -58,7 +58,7 @@ RescueSession (外部会话) + ExternalSessionPolicy (固定硬策略)
       "label": "kimi-code 子代理",
       "tokenHash": "sha256:....",
       "tokenPrefix": "rescue-ext-ext-8f3a.ab12",
-      "tier": "readonly|execute|propose",
+      "tier": "diagnose|execute（旧 propose/readonly 兼容）",
       "workspace": "/data/rescue/ext-ws/ext-8f3a",
       "workspaceRoots": ["/data", "/home/x/projects"],
       "rateLimitPerMin": 20,
@@ -132,17 +132,26 @@ RescueSession (外部会话) + ExternalSessionPolicy (固定硬策略)
 `/api/rescue-ext/admin/*` 与监视 `GET /api/rescue-ext/tasks` 不在该集合内，仍要求会话 + 开发者
 提权。无效、吊销、经转发或非回环的请求不会获得标记，仍被守卫或 servlet 拒绝。
 
+### 4.6 会话可见与逐次审批
+外部 `submit` 不再进入「提案审批」状态，也不等待整句提示词批准；它直接创建（或按 `sessionKey` 复用）一个正常
+Rescue 会话，标题为 `外部调用·label·requestId`（requestId 过长时截断），出现在 Rescue 会话列表。服务端拼接
+「外部无头调用 · 不可信来源」信封后作为用户消息发送。会话可见、可打开，正文/工具轨迹/结果都在这里；外部 API
+同时返回 `sessionId` 与最终 `answer`/`outcome`。
+
+`execute`（旧 `propose` 同义）外部会话固定 ASK：读操作自动执行，写操作/危险工具在会话中生成正常审批卡，由操作员
+在网页批准或拒绝，外部调用方不能代替审批。会话的 SQL/工具/scope 授权仍由操作员在会话里明确授予；未授权的面板
+工具会被正常 scope 门拒绝。旧的隐藏 `/api/rescue-ext/admin/proposals/*` 入口和前端提案卡已移除。
+
 ## 5. ExternalSessionPolicy（外部会话固定硬策略，独立于 mode）
 对标记为 `external=true` 的会话，在 `PermissionGate.decide` 之外叠加：
 1. 模式锁定：会话 mode 强制 `ASK`（不可 yolo / 不可 auto_edit 危险命令放行），HTTP `/mode`/`plan-mode`/`subagent-model` 变更对外部会话 403。
-2. 工具禁用（策略层直接 ToolException）：
-   - `Agent`（子代理派发）— 防套娃扇出；
-   - `SshSession`（出站 SSH/SFTP）— 防横向移动；
-   - `root_file`、`pkg`（变更动作）、`panel_instance_action`、`panel_mc_action`、`panel_transcode_action`、`panel_runtime_manage`（变更）、`transcode_manage`、`transcode_inspect`（如含敏感）— 防宿主/实例越权；
-   - `elevate`、`agent-auth`、`panel-token`（HTTP 层）；
-   - `present`（对外交付）— 外部结果走 API 返回，不走交付卡片。
-3. 预算拦截：`maxToolCalls`/`maxWallSeconds` 超限 → 服务端 cancel 该回合，标记 `budget_exhausted`，回收已产生的部分结果。
-4. 危险命令：仍走 `PermissionGate`（含本轮已加固的 Windows/裸部署护栏）硬阻断；触发即计入 `guardActions` 并 `blocked_by_guard`。
+2. 档位语义：
+   - `diagnose`：只读诊断白名单（`DIAGNOSE_ALLOWED_TOOLS`），无 Bash/文件读写；`panel_runtime_manage` 仅 list/resolve。
+   - `execute`（旧 `propose` 同义）：固定禁用 `Agent`（子代理不继承外部会话策略，防绕过）与 `SshSession`（出站 SSH/SFTP），其余工具交给正常 `PermissionGate` 的 ASK 审批与现有 scope 门；`elevate`/`agent-auth`/`panel-token`/`mode`/`plan-mode`/`subagent-model` 在 HTTP 层一律 403。
+   - 旧 `readonly`：继续按只读兼容（禁写类工具与 Bash）。
+3. 会话审批：`execute` 外部会话的所有写操作/危险工具在可见会话中生成审批卡，由操作员逐次批准；外部调用方不能审批。
+4. 预算拦截：`maxToolCalls`/`maxWallSeconds` 超限 → 服务端 cancel 该回合，标记 `budget_exhausted`，回收已产生的部分结果。
+5. 危险命令：仍走 `PermissionGate`（含 Windows/裸部署护栏）硬阻断；触发即计入 `guardActions` 并 `blocked_by_guard`。
 
 ## 6. 系统提示词与来源注入（不破坏 prompt cache）
 - `RescueService` 的静态 `SYSTEM_PROMPT` **不变**。
@@ -162,7 +171,7 @@ RescueSession (外部会话) + ExternalSessionPolicy (固定硬策略)
 | # | 模块 | 文件（新建/修改） | 说明 |
 |---|---|---|---|
 | A | Token 存储与签发 | `src/main/java/.../web/rescue/ext/ExternalTokenStore.java` | 纯 Java，不依赖 Jetty；JSON 文件（0600），签发/校验（哈希）/吊销/脱敏列出/限速窗口/并发计数钩子。含单测。 |
-| B | ExternalSessionPolicy + 外部会话标记 | `rescue/src/main/java/org/hdsl/rescue/core/ExternalSessionPolicy.java`（或面板侧 ext 包）+ `RescueService` 会话标记/工具过滤钩子 | 固定策略 + 预算计数 + guardActions 收集；禁用 Agent/SSH/越权工具/HTTP 提权；单测。 |
+| B | ExternalSessionPolicy + 外部会话标记 | `rescue/src/main/java/org/hdsl/rescue/core/ExternalSessionPolicy.java`（或面板侧 ext 包）+ `RescueService` 会话标记/工具过滤钩子 | 档位语义 + 预算计数 + guardActions 收集；`diagnose` 只读白名单；`execute` 走正常 ASK 审批、固定禁 Agent/SSH；单测。 |
 | C | 任务调度器 | `src/main/java/.../web/rescue/ext/ExternalTaskScheduler.java` | 幂等 requestId、并发/频率、写目录互斥锁、会话创建/锁定、来源前缀拼接、调用 sendMessage、回收 answer+outcome+trace/thinking。单测（mock RescueService/AgentLoop 边界）。 |
 | D | HTTP Servlet + 回环过滤 + 接线 | `src/main/java/.../web/rescue/ext/RescueExtApiServlet.java` + `HdslServer` 挂载 + 回环判定复用 `ClientAddresses` | `/api/rescue-ext/submit`、`/tasks/{id}`、`/tasks/{id}/cancel`；admin 端点（浏览器+开发者密码）。回环/转发头过滤单测。 |
 | E | 前端「外部接入」控制台 | `web/src/rescue/RescueExternalPanel.tsx`（+ rescue.css/workbench.css 小改）| token 管理（签发一次明文、列表、吊销）、任务实时监视（轮询 tasks）、熔断按钮、接入示例（curl/Python，含回环自签证书说明）。前端 typecheck 通过。 |
@@ -178,15 +187,16 @@ RescueSession (外部会话) + ExternalSessionPolicy (固定硬策略)
 ## 8. 验收标准（审查 checklist）
 1. 仅回环：`ClientAddresses` 判定 + 转发头拒绝单测通过（反代伪装回环被拒绝）。
 2. Token：哈希落盘、明文只返回一次、吊销立即 cancel 名下任务、熔断按钮吊销全部。
-3. 外部策略：Agent/SSH/提权工具调用被拒；`/mode`/`elevate`/`agent-auth` 对外部会话 403；yolo 无法切换。
+3. 外部策略：`diagnose` 只读白名单；`execute`（旧 propose 同义）走正常 ASK 审批，固定拒 Agent/SshSession；`/mode`/`elevate`/`agent-auth` 对外部会话 403；yolo 无法切换。
 4. 幂等与并发：同 requestId 重放返回同 taskId 不重复执行；同写目录同时只有一个写任务，其余 `queued`。
 5. 预算：`maxToolCalls`/`maxWallSeconds` 超限标记 `budget_exhausted` 并返回部分结果。
 6. 返回分层：默认只有 `answer`+`outcome`（含 modifiedFiles、guardActions）；`trace`/`thinking` 需显式 include，且有上限（thinking ≤4000 字符/段、≤10 段；trace ≤50 条），标记 truncated。
 7. 来源注入：外部 prompt 前缀来源信封存在；历史消息带 `origin=external_headless`；静态 SYSTEM_PROMPT 未被修改。
 8. 回归：`rescue` 模块全部测试通过（含本特性新增单测），不破坏既有 435 个测试；前端 `npm run typecheck` 通过。
 9. 真机验证：在 SSH Windows 机器上跑一次 `submit`（只读档）拿到结构化结果，确认回环限制与中文输出正常。
+10. 可见会话：`submit` 立即创建正常 Rescue 会话（标题含外部 label/requestId），会话列表可见；`execute` 外部会话的写操作/危险工具在会话里出现审批卡，由操作员批准/拒绝，外部调用方不能代批。
 
 ## 9. 已知限制（诚实清单，写进文档）
-- **Windows 无 uid 隔离**：外部 execute 档的 Bash 与面板同用户身份运行，可读到该用户可读且不在硬阻断名单内的文件（含部分实例数据）。**默认建议只发 readonly 档**；execute 档仅在隔离 workdir 内使用，并接受这一现实。
-- **网络外发无法完全拦截**：外部会话的 Bash（curl/python）出站网络无法靠静态命令过滤完全封死，只能限制工具面与目录；对出站敏感环境请只用 readonly 或配合本机防火墙。
+- **Windows 无 uid 隔离**：外部 execute 档的 Bash 与面板同用户身份运行，可读到该用户可读且不在硬阻断名单内的文件（含部分实例数据）。**默认建议只发 diagnose 档**；execute 档仅在隔离 workdir 内使用，并接受这一现实。
+- **网络外发无法完全拦截**：外部会话的 Bash（curl/python）出站网络无法靠静态命令过滤完全封死，只能限制工具面与目录；对出站敏感环境请只用 diagnose 或配合本机防火墙。
 - **不防外部调用方本身被提示注入骗**：外部品牌 Agent 若被其环境里的恶意内容带偏，反复提交危险 prompt，Rescue 侧护栏会逐次拦截并计入 `guardActions`，但人类仍需靠监视页签与熔断兜底。

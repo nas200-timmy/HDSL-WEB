@@ -24,9 +24,10 @@ import java.util.Set;
 /// 而是叠加一层与 permission mode 无关、不可被会话内工具或 prompt 修改的固定硬策略：
 ///
 /// - **模式锁定**：强制 `ASK`，拒绝一切模式切换（防外部脚本把会话切成 yolo/auto_edit）。
-/// - **工具禁用**：禁子代理（防套娃放大烧额度）、出站 SSH（防横向移动）、宿主/root 变更、
-///   实例/运行时/转码变更以及交付卡片工具（外部结果只走 API 返回）。只读面板巡检工具保留，
-///   便于外部只读档做诊断。
+/// - **档位语义**：`diagnose` 只读白名单；`execute`（以及旧 `propose` 同义）把能力交给
+///   正常会话审批：读操作自动执行，写操作/危险工具走 PermissionGate 的审批卡与硬阻断；
+///   外部会话只固定 ASK、固定禁用子代理与出站 SSH，其余工具/scope 门与人类会话一致。
+///   日志、文件、实例、转码等面板工具必须由操作员在可见会话中批准相应动作/scope。
 /// - **HTTP 提权 action 名单**：`elevate`/`agent-auth`/`panel-token` 等由 HTTP 层物理 403，
 ///   工具层不执行 HTTP，这里仅提供统一名单供调用方复用，避免两处名单漂移。
 /// - **预算与护栏留痕**：限制工具调用次数与墙钟时间，防止死循环烧模型额度；被护栏或本策略
@@ -77,16 +78,30 @@ public final class ExternalSessionPolicy {
             "panel_runtime_manage" // 下方仍按 RuntimePolicy 二次限制只读 action
     );
 
+    /// 会话审批档（execute；旧 propose 同义）仍固定禁用的工具：
+    /// 子代理不继承外部会话策略、SSH 是横向移动面，即使有 scope 也不由外部票直接放开。
+    private static final Set<String> SESSION_APPROVAL_DISABLED_TOOLS = Set.of("Agent", "SshSession");
+
     /// 按档位做前置硬策略（接入真实工具执行链路：PermissionGate 钩子调用）。
+    ///
+    /// `diagnose` 仍是只读白名单；`execute`（以及旧 `propose`）现在走**会话审批**：
+    /// 不再维护一套独立黑名单，工具是否可执行由正常 PermissionGate 的 ASK 审批、
+    /// 硬阻断与 scope 门决定；外部会话只固定 ASK、固定禁用子代理与出站 SSH。
+    /// 旧的 `readonly` 保持只读兼容。
     /// @return null 允许；非 null 为拒绝原因（外部会话直接掐死该工具调用）。
     public static @Nullable String checkToolCallForTier(@Nullable String tier,
                                                         @Nullable String toolName,
                                                         @Nullable JsonObject args) {
         String t = tier == null ? TIER_READONLY : tier.trim().toLowerCase(Locale.ROOT);
         switch (t) {
-            case TIER_PROPOSE -> {
-                return "外部提案档（propose）禁止直接执行任何工具：" + (toolName == null ? "" : toolName)
-                        + "（提案须由人工在网页批准后方可执行）";
+            case TIER_PROPOSE, TIER_EXECUTE -> {
+                if (toolName == null || toolName.isBlank()) {
+                    return "外部会话策略拒绝：工具名为空";
+                }
+                if (SESSION_APPROVAL_DISABLED_TOOLS.contains(toolName)) {
+                    return "外部会话固定策略禁用工具 " + toolName + "（子代理/出站 SSH 不开放给外部票）";
+                }
+                return null;
             }
             case TIER_DIAGNOSE -> {
                 if (toolName == null || !DIAGNOSE_ALLOWED_TOOLS.contains(toolName)) {
@@ -98,7 +113,7 @@ public final class ExternalSessionPolicy {
                 return null;
             }
             default -> {
-                // readonly / execute（兼容旧 token）：沿用外部固定黑名单策略；readonly 额外禁写类文件工具与 shell。
+                // readonly（兼容旧 token）：沿用外部固定黑名单策略并额外禁写类文件工具与 shell。
                 String base = checkToolCall(toolName, args);
                 if (base != null) return base;
                 if ((TIER_READONLY.equals(t)) && isWriteLikeTool(toolName)) {

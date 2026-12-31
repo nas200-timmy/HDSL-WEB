@@ -14,13 +14,6 @@ type TokenRow = {
   lastUsedAt?: string;
 };
 
-type TaskRow = {
-  taskId: string;
-  status: string;
-  stopReason?: string;
-  summary?: string;
-};
-
 async function extFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const run = () => fetch(path, {
     credentials: "same-origin",
@@ -58,14 +51,13 @@ async function copyText(text: string): Promise<boolean> {
 
 function tierLabel(tier: string): string {
   if (tier === "diagnose") return "环境检查";
-  if (tier === "propose") return "提案审批";
+  if (tier === "propose") return "会话审批（旧提案）";
   if (tier === "readonly") return "只读(旧)";
-  return "受限执行";
+  return "会话审批";
 }
 
 export default function RescueExternalCard() {
   const [tokens, setTokens] = useState<TokenRow[]>([]);
-  const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [tier, setTier] = useState("diagnose");
   const [minting, setMinting] = useState(false);
@@ -74,12 +66,8 @@ export default function RescueExternalCard() {
 
   const refresh = useCallback(async () => {
     try {
-      const [t, s] = await Promise.all([
-        extFetch<{ tokens?: TokenRow[] }>("/api/rescue-ext/admin/tokens"),
-        extFetch<{ tasks?: TaskRow[] }>("/api/rescue-ext/tasks"),
-      ]);
+      const t = await extFetch<{ tokens?: TokenRow[] }>("/api/rescue-ext/admin/tokens");
       setTokens(t.tokens ?? []);
-      setTasks(s.tasks ?? []);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "读取外部票状态失败");
@@ -88,7 +76,6 @@ export default function RescueExternalCard() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const pendingProposals = tasks.filter((t) => t.status === "propose_pending");
   const activeTokens = tokens.filter((t) => !t.revoked);
 
   /// 与面板原有「把票交给 agent」一致：拼一段完整的话（地址、token、怎么调、能干什么、红线），
@@ -113,7 +100,7 @@ export default function RescueExternalCard() {
       "规则：",
       "1. 本票仅本机回环（127.0.0.1）可用，禁止带 X-Forwarded-For 头。自签 HTTPS 请忽略证书校验。",
       "2. 只能使用本票档位允许的工具；派生子代理、SSH 出站、提权、改权限模式都会被面板直接拒绝。",
-      "3. 若你提交的是 propose（提案审批）档，返回 status=propose_pending 后不会立即执行，需等面板操作员在网页批准。",
+      "3. 外部调用会在面板的 Rescue 会话列表里新建一个可见会话；写操作/危险工具需要在会话里由操作员批准，批准前该工具不会执行。",
       "4. 重复重试必须带同一个 requestId，不要换 requestId 重跑同一个写操作。",
     ];
     return lines.join("\n");
@@ -151,17 +138,6 @@ export default function RescueExternalCard() {
     }
   };
 
-  const reviewProposal = async (taskId: string, approve: boolean) => {
-    try {
-      await extFetch(`/api/rescue-ext/admin/proposals/${encodeURIComponent(taskId)}/${approve ? "approve" : "reject"}`,
-        jsonPost(approve ? {} : { reason: "操作员拒绝" }));
-      toast("success", approve ? "已批准提案，开始执行" : "已拒绝提案");
-      await refresh();
-    } catch (e) {
-      toast("error", e instanceof Error ? e.message : "操作失败");
-    }
-  };
-
   const doRevokeAll = async () => {
     try {
       await extFetch("/api/rescue-ext/admin/revoke-all", jsonPost());
@@ -184,8 +160,9 @@ export default function RescueExternalCard() {
         </span>
       </div>
       <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
-        给本机品牌 Agent / 子代理用的独立外部票：默认「环境检查」档只能调用面板「应急 Agent」的<b>只读诊断工具</b>（诊断实例、看面板日志、JVM 与网络探测），
-        与面板其它 agent 票完全隔离。一键生成后把自动拼好的提示词粘给品牌 Agent 就行，不需要自己处理 token。
+        给本机品牌 Agent / 子代理用的独立外部票：默认「环境检查」档只能调用面板「应急 Agent」的<b>只读诊断工具</b>（诊断实例、看面板日志、JVM 与网络探测）；
+        也可以选「会话审批」档，提交后直接生成一个可见的 Rescue 会话，写操作由操作员在会话里逐次批准。与面板其它 agent 票完全隔离。
+        一键生成后把自动拼好的提示词粘给品牌 Agent 就行，不需要自己处理 token。
       </p>
 
       {error && <div className="form-error" style={{ margin: "4px 8px 0" }}>{error}</div>}
@@ -199,7 +176,7 @@ export default function RescueExternalCard() {
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <select className="input" style={{ maxWidth: 230 }} value={tier} disabled={minting} onChange={(e) => setTier(e.target.value)}>
               <option value="diagnose">环境检查（只读诊断工具，推荐）</option>
-              <option value="propose">提案审批（人工批准后执行）</option>
+              <option value="execute">会话审批（写操作在会话里逐次批准）</option>
             </select>
             <button className="btn btn-raised ripple-host" disabled={minting} onClick={() => void mintForAgent()}>
               {minting ? "生成中…" : "生成外部票并复制给 agent"}
@@ -233,21 +210,6 @@ export default function RescueExternalCard() {
           )}
         </span>
       </div>
-
-      {pendingProposals.length > 0 && (
-        <div className="comp-row" style={{ alignItems: "flex-start" }}>
-          <span className="comp-label" style={{ paddingTop: 2 }}>待审批提案</span>
-          <span className="comp-value" style={{ display: "grid", gap: 6 }}>
-            {pendingProposals.map((p) => (
-              <div key={p.taskId} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, flexWrap: "wrap" }}>
-                <span style={{ flex: 1, minWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.summary || p.taskId}</span>
-                <button className="btn btn-outline ripple-host" onClick={() => void reviewProposal(p.taskId, false)}>拒绝</button>
-                <button className="btn btn-raised ripple-host" onClick={() => void reviewProposal(p.taskId, true)}>批准执行</button>
-              </div>
-            ))}
-          </span>
-        </div>
-      )}
 
       <div className="comp-row" style={{ borderBottom: "none" }}>
         <span className="comp-label">当前外部票</span>

@@ -146,11 +146,18 @@ class ExternalSessionPolicyTest {
     }
 
     @Test
-    void proposeTierNeverExecutesToolsDirectlyAndLegacyReadonlyForbidsWrites() {
-        for (String tool : List.of("Bash", "Write", "Read", "panel_instance_action", "panel_status")) {
-            assertNotNull(ExternalSessionPolicy.checkToolCallForTier("propose", tool, json("{}")),
-                    "propose must not execute directly: " + tool);
+    void executeAndLegacyProposeUseNormalSessionApprovalExceptSubagentAndSsh() {
+        for (String tool : List.of("Bash", "Write", "Edit", "Read", "panel_instance_action",
+                "present", "root_file", "pkg", "transcode_manage")) {
+            assertNull(ExternalSessionPolicy.checkToolCallForTier("execute", tool, json("{}")), tool);
+            assertNull(ExternalSessionPolicy.checkToolCallForTier("propose", tool, json("{}")),
+                    "legacy propose is now a session-approval alias: " + tool);
         }
+        assertNotNull(ExternalSessionPolicy.checkToolCallForTier("execute", "Agent", json("{}")));
+        assertNotNull(ExternalSessionPolicy.checkToolCallForTier("execute", "SshSession", json("{}")));
+        assertNotNull(ExternalSessionPolicy.checkToolCallForTier("propose", "Agent", json("{}")));
+
+        // readonly legacy still blocks writes and shell.
         assertNotNull(ExternalSessionPolicy.checkToolCallForTier("readonly", "Bash", json("{}")));
         assertNotNull(ExternalSessionPolicy.checkToolCallForTier("readonly", "Write", json("{}")));
         assertNull(ExternalSessionPolicy.checkToolCallForTier("readonly", "Read", json("{}")));

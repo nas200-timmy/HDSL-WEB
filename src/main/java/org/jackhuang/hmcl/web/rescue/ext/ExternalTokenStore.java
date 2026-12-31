@@ -131,6 +131,14 @@ public class ExternalTokenStore {
             }
             throw new IllegalArgumentException("未知的外部 token 档位: " + value);
         }
+
+        /// The tier whose permission semantics apply. `propose` is a legacy
+        /// wire value for the session-approval path (`execute`): the old
+        /// whole-prompt proposal stage was removed, and existing tokens keep
+        /// working without being reissued. New UI no longer offers `propose`.
+        public Tier effective() {
+            return this == PROPOSE ? EXECUTE : this;
+        }
     }
 
     /**
