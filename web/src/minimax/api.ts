@@ -1,0 +1,244 @@
+import { withBase } from "../base";
+import { isElevationRequired, requestDeveloperPassword } from "../elevation";
+
+export class MinimaxApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = "MinimaxApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function buildQuery(query?: Record<string, string | number | boolean | undefined>): string {
+  if (!query) return "";
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    if (v === undefined || v === "") continue;
+    params.set(k, String(v));
+  }
+  const s = params.toString();
+  return s ? `?${s}` : "";
+}
+
+async function parseErrorResponse(res: Response): Promise<MinimaxApiError> {
+  let text = "";
+  try {
+    text = await res.text();
+  } catch {
+    text = "";
+  }
+  let message = text || res.statusText || `HTTP ${res.status}`;
+  let code: string | undefined;
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === "object") {
+      const errVal = (data as Record<string, unknown>).error;
+      const msgVal = (data as Record<string, unknown>).message;
+      if (typeof errVal === "string") message = errVal;
+      else if (errVal && typeof errVal === "object" && typeof (errVal as Record<string, unknown>).message === "string") {
+        message = String((errVal as Record<string, unknown>).message);
+      }
+      if (typeof msgVal === "string" && errVal === undefined) message = msgVal;
+      if (typeof (data as Record<string, unknown>).code === "string") {
+        code = (data as Record<string, unknown>).code as string;
+      }
+    }
+  } catch {
+    // 非 JSON 错误体直接用原文。
+  }
+  if (res.status === 403 && message.includes("developer_elevation_required")) {
+    message = `developer_elevation_required: ${message}`;
+  }
+  if (code && message !== code && !message.startsWith(code)) {
+    // 保留中文可读信息，不重复拼 code。
+  }
+  return new MinimaxApiError(res.status, message, code);
+}
+
+export interface MinimaxApi {
+  status: () => Promise<Record<string, unknown>>;
+  start: (region?: string) => Promise<Record<string, unknown>>;
+  stop: () => Promise<Record<string, unknown>>;
+  restart: (region?: string) => Promise<Record<string, unknown>>;
+  logs: (tail?: number) => Promise<{ lines?: string[] }>;
+  control: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  get: <T = unknown>(path: string, query?: Record<string, string | number | boolean | undefined>) => Promise<T>;
+  post: <T = unknown>(path: string, body?: unknown) => Promise<T>;
+  put: <T = unknown>(path: string, body?: unknown) => Promise<T>;
+  patch: <T = unknown>(path: string, body?: unknown) => Promise<T>;
+  del: <T = unknown>(path: string) => Promise<T>;
+  streamSse: (
+    method: "GET" | "POST",
+    path: string,
+    body: unknown,
+    query: Record<string, string | number | boolean | undefined> | undefined,
+    signal: AbortSignal,
+    onData: (rawData: string) => void,
+  ) => Promise<void>;
+}
+
+export function createMinimaxApi(instanceId: string): MinimaxApi {
+  const encId = encodeURIComponent(instanceId);
+  const root = withBase(`/api/minimax/${encId}`);
+
+  async function rawFetch(url: string, init: RequestInit): Promise<Response> {
+    return fetch(url, { credentials: "same-origin", ...init });
+  }
+
+  async function requestOnce<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await rawFetch(path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) throw await parseErrorResponse(res);
+    const text = await res.text();
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    try {
+      return await requestOnce<T>(method, path, body);
+    } catch (e) {
+      if (isElevationRequired(e) && (await requestDeveloperPassword())) {
+        return await requestOnce<T>(method, path, body);
+      }
+      throw e;
+    }
+  }
+
+  function httpUrl(upstreamPath: string, query?: Record<string, string | number | boolean | undefined>): string {
+    return `${root}/http${upstreamPath}${buildQuery(query)}`;
+  }
+
+  async function upstreamOnce<T>(
+    method: string,
+    upstreamPath: string,
+    body?: unknown,
+    query?: Record<string, string | number | boolean | undefined>,
+  ): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await rawFetch(httpUrl(upstreamPath, query), {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) throw await parseErrorResponse(res);
+    const text = await res.text();
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  async function upstream<T>(
+    method: string,
+    upstreamPath: string,
+    body?: unknown,
+    query?: Record<string, string | number | boolean | undefined>,
+  ): Promise<T> {
+    try {
+      return await upstreamOnce<T>(method, upstreamPath, body, query);
+    } catch (e) {
+      if (isElevationRequired(e) && (await requestDeveloperPassword())) {
+        return await upstreamOnce<T>(method, upstreamPath, body, query);
+      }
+      throw e;
+    }
+  }
+
+  async function streamSse(
+    method: "GET" | "POST",
+    path: string,
+    body: unknown,
+    query: Record<string, string | number | boolean | undefined> | undefined,
+    signal: AbortSignal,
+    onData: (rawData: string) => void,
+  ): Promise<void> {
+    const attempt = async (): Promise<Response> => {
+      const headers: Record<string, string> = { Accept: "text/event-stream" };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const res = await rawFetch(httpUrl(path, query), {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal,
+      });
+      if (!res.ok) throw await parseErrorResponse(res);
+      return res;
+    };
+    let res: Response;
+    try {
+      res = await attempt();
+    } catch (e) {
+      if (!signal.aborted && isElevationRequired(e) && (await requestDeveloperPassword())) {
+        res = await attempt();
+      } else {
+        throw e;
+      }
+    }
+    const reader = res.body?.getReader();
+    if (!reader) return;
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() ?? "";
+        for (const block of blocks) {
+          const lines = block.split(/\r?\n/);
+          const dataLines: string[] = [];
+          for (const line of lines) {
+            if (line.startsWith("data:")) {
+              let v = line.slice(5);
+              if (v.startsWith(" ")) v = v.slice(1);
+              dataLines.push(v);
+            }
+          }
+          if (dataLines.length > 0) onData(dataLines.join("\n"));
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const tailLines = buffer.split(/\r?\n/);
+        const dataLines = tailLines
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).replace(/^ /, ""));
+        if (dataLines.length > 0) onData(dataLines.join("\n"));
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // 已结束时 cancel 可能抛错，忽略。
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // 忽略重复释放。
+      }
+    }
+  }
+
+  return {
+    status: () => request("GET", `${root}/status`),
+    start: (region) => request("POST", `${root}/start`, region ? { region } : {}),
+    stop: () => request("POST", `${root}/stop`, {}),
+    restart: (region) => request("POST", `${root}/restart`, region ? { region } : {}),
+    logs: (tail = 200) => request("GET", `${root}/logs?tail=${encodeURIComponent(String(tail))}`),
+    control: (method, params) => request("POST", `${root}/control`, { method, params: params ?? {} }),
+    get: (path, query) => upstream("GET", path, undefined, query),
+    post: (path, body) => upstream("POST", path, body ?? {}, undefined),
+    put: (path, body) => upstream("PUT", path, body ?? {}),
+    patch: (path, body) => upstream("PATCH", path, body ?? {}),
+    del: (path) => upstream("DELETE", path),
+    streamSse,
+  };
+}

@@ -525,9 +525,25 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new ModelsApiServlet()), "/api/models/*");
         context.addServlet(new ServletHolder(new ZcodeApiServlet(config, terminals, terminalTickets,
                 authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/zcode/*");
-        context.addServlet(new ServletHolder(new BrandApiServlet(
+        BrandApiServlet brandApiServlet = new BrandApiServlet(
                 config, taskService, terminals, terminalTickets,
-                authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/brands/*");
+                authService, developerAuth, developerElevation, tlsActive, emergencyStop);
+        context.addServlet(new ServletHolder(brandApiServlet), "/api/brands/*");
+        // MiniMax Code 网页工作台：前端在面板 SPA（web/src/minimax/），后端桥接
+        // 到实例内 `mcode app-server --stdio` 子进程；不占用独立 Web 端口。
+        org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager minimaxWebManager =
+                new org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager(
+                        config, emergencyStop, brandApiServlet::closeInstanceTerminal);
+        brandApiServlet.setMiniMaxWeb(minimaxWebManager);
+        context.addServlet(new ServletHolder(
+                new org.jackhuang.hmcl.web.minimax.MiniMaxWebApiServlet(minimaxWebManager, emergencyStop)),
+                "/api/minimax/*");
+        context.addEventListener(new jakarta.servlet.ServletContextListener() {
+            @Override
+            public void contextDestroyed(jakarta.servlet.ServletContextEvent event) {
+                minimaxWebManager.closeAll();
+            }
+        });
         // ComfyUI 安装时的树形组件清单（docs/image-instance.md）：清单来自
         // src/main/resources/comfy/components.json，plan 只解析、install 写回实例 home。
         context.addServlet(new ServletHolder(

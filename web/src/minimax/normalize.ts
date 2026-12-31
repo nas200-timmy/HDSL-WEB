@@ -1,0 +1,290 @@
+import type {
+  AccountState,
+  MessageItem,
+  MessageUsage,
+  ModelInfo,
+  PermissionItem,
+  QuestionItem,
+  QuestionOption,
+  QuestionStep,
+  SessionItem,
+  ToolCallItem,
+} from "./types.ts";
+
+export type Dict = Record<string, unknown>;
+
+export function rec(v: unknown): Dict {
+  return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : {};
+}
+
+export function str(v: unknown, fallback = ""): string {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  return fallback;
+}
+
+export function num(v: unknown, fallback = 0): number {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  return fallback;
+}
+
+export function bool(v: unknown, fallback = false): boolean {
+  if (typeof v === "boolean") return v;
+  if (v === 1 || v === "1" || v === "true") return true;
+  if (v === 0 || v === "0" || v === "false") return false;
+  return fallback;
+}
+
+export function first(o: Dict, ...keys: string[]): unknown {
+  for (const k of keys) {
+    const v = o[k];
+    if (v !== undefined && v !== null) return v;
+  }
+  return undefined;
+}
+
+function strList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.map((x) => str(x)).filter((x) => x.length > 0);
+}
+
+export function normalizeModel(raw: unknown): ModelInfo {
+  const o = rec(raw);
+  const tc = rec(first(o, "thinking_config", "thinkingConfig"));
+  const modalities = rec(o.modalities);
+  const inputs = strList(modalities.input);
+  return {
+    providerId: str(first(o, "provider_id", "providerId")),
+    modelId: str(first(o, "model_id", "modelId")),
+    displayName: str(first(o, "display_name", "displayName"), str(first(o, "model_id", "modelId"))),
+    providerName: str(first(o, "provider_name", "providerName"), str(first(o, "provider_id", "providerId"))),
+    providerKind: str(first(o, "provider_kind", "providerKind")),
+    selected: bool(o.selected),
+    variant: str(o.variant),
+    supportedVariants: strList(first(o, "supported_variants", "supportedVariants")),
+    effortOptions: strList(first(o, "effort_options", "effortOptions")),
+    thinkingMode: str(first(tc, "mode"), ""),
+    contextLimit: num(first(o, "context_limit", "contextLimit")),
+    maxOutputTokens: num(first(o, "max_output_tokens", "maxOutputTokens")),
+    imageInput: inputs.includes("image") || bool(first(o, "attachment")),
+    enabled: bool(o.enabled, true),
+  };
+}
+
+export function normalizeSession(raw: unknown): SessionItem {
+  const o = rec(raw);
+  const st = rec(o.status);
+  const caps = rec(first(o, "conversation_capabilities", "conversationCapabilities"));
+  const statusType = num(first(st, "status_type", "statusType"), -1);
+  return {
+    sessionId: str(first(o, "session_id", "sessionId")),
+    agentName: str(first(o, "agent_name", "agentName"), "mavis"),
+    title: str(o.title),
+    workspaceDir: str(first(o, "workspace_dir", "workspaceDir")),
+    archived: bool(o.archived),
+    createdAt: num(first(o, "created_at", "createdAt")),
+    updatedAt: num(first(o, "updated_at", "updatedAt")),
+    lastActiveAt: num(first(o, "last_active_at", "lastActiveAt"), num(first(o, "updated_at", "updatedAt"))),
+    running: statusType === 1,
+    pinned: bool(first(o, "pinned", "is_pinned", "isPinned")),
+    statusType,
+    interactionMode: num(first(o, "interaction_mode", "interactionMode")),
+    effectiveModel: str(first(o, "effective_model", "effectiveModel")),
+    effectiveModelVariant: str(first(o, "effective_model_variant", "effectiveModelVariant")),
+    canFork: bool(caps.fork, true),
+    canRewind: bool(caps.rewind, true),
+  };
+}
+
+export function normalizeToolCall(raw: unknown): ToolCallItem {
+  const o = rec(raw);
+  return {
+    id: str(first(o, "tool_call_id", "toolCallId")),
+    name: str(first(o, "tool_name", "toolName"), "tool"),
+    status: num(first(o, "tool_call_status", "toolCallStatus"), 1),
+    args: str(first(o, "tool_call_args", "toolCallArgs")),
+    result: str(first(o, "tool_call_result_data", "toolCallResultData")),
+    durationMs: num(first(o, "tool_call_duration_ms", "toolCallDurationMs")) || undefined,
+    parentId: str(first(o, "parent_tool_call_id", "parentToolCallId")) || undefined,
+  };
+}
+
+export function normalizeMessage(raw: unknown): MessageItem {
+  const o = rec(raw);
+  let contextUsed: number | undefined;
+  let contextWindow: number | undefined;
+  const ctxDirect = rec(first(o, "context_usage", "contextUsage"));
+  if (Object.keys(ctxDirect).length > 0) {
+    contextUsed = num(first(ctxDirect, "used_tokens", "usedTokens")) || undefined;
+    contextWindow = num(first(ctxDirect, "context_window_tokens", "contextWindowTokens")) || undefined;
+  }
+  const rawJson = str(first(o, "raw_json", "rawJson"));
+  if ((!contextUsed || !contextWindow) && rawJson) {
+    try {
+      const parsed = rec(JSON.parse(rawJson));
+      const cu = rec(first(parsed, "context_usage", "contextUsage"));
+      if (!contextUsed) contextUsed = num(first(cu, "used_tokens", "usedTokens")) || undefined;
+      if (!contextWindow) contextWindow = num(first(cu, "context_window_tokens", "contextWindowTokens")) || undefined;
+    } catch {
+      // raw_json 不是合法 JSON 时忽略，不阻塞消息显示。
+    }
+  }
+  const u = rec(o.usage);
+  let usage: MessageUsage | undefined;
+  if (Object.keys(u).length > 0) {
+    usage = {
+      totalTokens: num(first(u, "total_tokens", "totalTokens")) || undefined,
+      contextWindow: num(first(u, "context_window", "contextWindow")) || undefined,
+      inputTokens: num(first(u, "input_tokens", "inputTokens")) || undefined,
+      outputTokens: num(first(u, "output_tokens", "outputTokens")) || undefined,
+    };
+  }
+  if (!contextWindow && usage?.contextWindow) contextWindow = usage.contextWindow;
+  const actions = rec(o.actions);
+  const toolsRaw = first(o, "tool_calls", "toolCalls");
+  const toolCalls = Array.isArray(toolsRaw) ? toolsRaw.map(normalizeToolCall) : [];
+  const rawText = str(first(o, "msg_content", "msgContent"));
+  const deliverables: string[] = [];
+  let text = rawText;
+  const blockRe = /<deliver-assets>([\s\S]*?)<\/deliver-assets>/g;
+  let bm: RegExpExecArray | null;
+  while ((bm = blockRe.exec(rawText)) !== null) {
+    const inner = bm[1];
+    const tagRe = /<media\b([^>]*)>/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tagRe.exec(inner)) !== null) {
+      const attrs = tm[1];
+      const cap = /caption\s*=\s*"([^"]*)"/.exec(attrs)?.[1] ?? "";
+      const src = /src\s*=\s*"([^"]*)"/.exec(attrs)?.[1] ?? "";
+      const name = cap || src.split("/").pop() || src;
+      if (name) deliverables.push(name);
+    }
+  }
+  if (deliverables.length > 0 || rawText.includes("<deliver-assets>")) {
+    text = rawText.replace(/<deliver-assets>[\s\S]*?<\/deliver-assets>/g, "").trim();
+  }
+  return {
+    id: str(first(o, "msg_id", "msgId")),
+    role: str(o.role, "assistant"),
+    text,
+    thinking: str(first(o, "thinking_content", "thinkingContent")),
+    thinkingMs: num(first(o, "thinking_duration_ms", "thinkingDurationMs")) || undefined,
+    timestamp: num(o.timestamp),
+    toolCalls,
+    kind: str(o.kind) || undefined,
+    finishReason: str(first(o, "finish_reason", "finishReason")) || undefined,
+    turnId: str(first(o, "turn_id", "turnId")) || undefined,
+    usage,
+    contextUsed,
+    contextWindow,
+    deliverables,
+    canFork: bool(actions.fork),
+    canRewind: bool(actions.rewind),
+  };
+}
+
+export function normalizePermission(raw: unknown): PermissionItem {
+  const o = rec(raw);
+  return {
+    requestId: str(first(o, "request_id", "requestId")),
+    toolName: str(first(o, "tool_name", "toolName"), "工具"),
+    description: str(first(o, "tool_description", "toolDescription")),
+    input: str(first(o, "tool_input", "toolInput")),
+    reason: str(o.reason),
+    ruleContents: strList(first(o, "rule_contents", "ruleContents")),
+    sessionId: str(first(o, "session_id", "sessionId")),
+    agentName: str(first(o, "agent_name", "agentName"), "mavis"),
+    allowAlways: bool(first(o, "allow_always_supported", "allowAlwaysSupported"), true),
+    createdAt: num(first(o, "created_at", "createdAt")),
+  };
+}
+
+function normalizeOption(raw: unknown): QuestionOption {
+  const o = rec(raw);
+  return {
+    id: str(o.id),
+    label: str(o.label),
+    description: str(o.description),
+    recommended: bool(o.recommended),
+  };
+}
+
+function normalizeStep(raw: unknown, index: number): QuestionStep {
+  const o = rec(raw);
+  const rawMode = first(o, "selection_mode", "selectionMode");
+  const selectionMode = rawMode === 1 || rawMode === "multiple" || rawMode === "Multiple" ? 1 : 0;
+  const opts = first(o, "options");
+  return {
+    id: str(o.id, `step_${index}`),
+    header: str(o.header),
+    question: str(o.question, str(o.header, "请选择")),
+    description: str(o.description),
+    selectionMode,
+    allowOther: bool(first(o, "allow_other", "allowOther")),
+    otherPlaceholder: str(first(o, "other_placeholder", "otherPlaceholder"), "输入自定义回答…"),
+    required: bool(o.required, true),
+    options: Array.isArray(opts) ? opts.map(normalizeOption) : [],
+  };
+}
+
+export function normalizeQuestionnaire(raw: unknown): QuestionItem {
+  const o = rec(raw);
+  const requester = rec(o.requester);
+  const mp = rec(first(o, "mode_payload", "modePayload"));
+  const pr = rec(first(mp, "plan_review", "planReview"));
+  const pres = rec(o.presentation);
+  const stepsRaw = o.steps;
+  return {
+    id: str(o.id),
+    schemaVersion: num(first(o, "schema_version", "schemaVersion"), 2),
+    title: str(o.title, "需要你确认"),
+    agentName: str(first(requester, "agent_name", "agentName"), "mavis"),
+    sessionId: str(first(requester, "session_id", "sessionId")),
+    mode: str(o.mode),
+    planMarkdown: str(pr.markdown),
+    planPath: str(pr.path),
+    steps: Array.isArray(stepsRaw) ? stepsRaw.map((s, i) => normalizeStep(s, i)) : [],
+    presentation: {
+      replaceComposer: bool(pres.replaceComposer, false),
+      showProgress: bool(pres.showProgress, true),
+      allowBackNavigation: bool(pres.allowBackNavigation, true),
+    },
+    expiresAt: num(first(o, "expires_at", "expiresAt")),
+  };
+}
+
+export function normalizeAccount(raw: unknown): AccountState {
+  const o = rec(raw);
+  const plRaw = first(o, "pending_login", "pendingLogin");
+  const pl = plRaw ? rec(plRaw) : null;
+  const fRaw = o.failure;
+  const f = fRaw ? rec(fRaw) : null;
+  return {
+    state: str(o.state, "unknown"),
+    generation: num(o.generation),
+    region: str(o.region) || undefined,
+    buildEnv: str(first(o, "build_env", "buildEnv")) || undefined,
+    pendingLogin: pl
+      ? {
+          loginId: str(pl.loginId ?? pl.login_id),
+          userCode: str(pl.userCode ?? pl.user_code),
+          expiresAtMs: num(pl.expiresAtMs ?? pl.expires_at_ms),
+          verificationUri: str(pl.verificationUri ?? pl.verification_uri),
+          verificationUriComplete: str(pl.verificationUriComplete ?? pl.verification_uri_complete) || undefined,
+        }
+      : undefined,
+    failure: f
+      ? {
+          code: str(f.code),
+          message: str(f.message),
+          retryable: bool(f.retryable),
+        }
+      : undefined,
+  };
+}
+
+export function isAccountLoggedIn(a: AccountState | null): boolean {
+  if (!a) return false;
+  return !["login_required", "unauthenticated", "logged_out"].includes(a.state) && !a.pendingLogin;
+}

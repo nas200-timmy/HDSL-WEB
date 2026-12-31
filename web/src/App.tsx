@@ -57,6 +57,7 @@ function preloadedRoute<K extends string>(load: () => Promise<Record<string, any
 
 const chatRoute = preloadedRoute(() => import("./pages/ChatPage"), "ChatPage");
 const rescueRoute = preloadedRoute(() => import("./rescue/RescueWorkbench"), "RescueWorkbench");
+const minimaxRoute = preloadedRoute(() => import("./minimax/MinimaxWorkbench"), "MinimaxWorkbench");
 const studioRoute = preloadedRoute(() => import("./studio/StudioPage"), "StudioPage");
 const studioCreateRoute = preloadedRoute(() => import("./studio/pages/CreatePage"), "default");
 const studioAssetsRoute = preloadedRoute(() => import("./studio/pages/AssetsPage"), "default");
@@ -67,6 +68,7 @@ const studioLogsRoute = preloadedRoute(() => import("./studio/pages/LogsPage"), 
 
 const ChatPageRoute = chatRoute.Component;
 const RescueWorkbenchRoute = rescueRoute.Component;
+const MinimaxWorkbenchRoute = minimaxRoute.Component;
 const StudioPageRoute = studioRoute.Component;
 const StudioCreateRoute = studioCreateRoute.Component;
 const StudioAssetsRoute = studioAssetsRoute.Component;
@@ -409,6 +411,7 @@ export default function App() {
           </Route>
           {/* 应急 Agent 独立整页工作台：不套面板 Decorator/壁纸，自己一套极简布局。 */}
           <Route path="/rescue" element={<RescueWorkbenchRoute />} />
+          <Route path="/minimax/:instanceId" element={<MinimaxWorkbenchRoute />} />
           <Route path="/rescue/chat" element={<Navigate to="/rescue" replace />} />
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />

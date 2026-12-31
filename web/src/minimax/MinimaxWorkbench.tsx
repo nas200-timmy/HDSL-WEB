@@ -1,0 +1,1198 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useParams } from "react-router-dom";
+import { QRCodeSVG } from "@rc-component/qrcode";
+import {
+  ArrowBackIcon,
+  CloseIcon,
+  DockToRightIcon,
+  MenuIcon,
+  PowerIcon,
+  SettingsIcon,
+  TerminalIcon,
+} from "../components/icons";
+import { ConfirmDialog, Dialog } from "../components/Dialog";
+import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
+import { withBase } from "../base";
+import { toast } from "../store";
+import type { MinimaxApi } from "./api";
+import { createMinimaxApi } from "./api";
+import {
+  bool,
+  isAccountLoggedIn,
+  normalizeAccount,
+  normalizeMessage,
+  normalizeModel,
+  normalizePermission,
+  normalizeQuestionnaire,
+  normalizeSession,
+  rec,
+  str,
+} from "./normalize";
+import {
+  applyCompleteMessage,
+  applyStreamChunk,
+  interpretSseData,
+  mergeServerMessages,
+} from "./timeline";
+import type {
+  AccountState,
+  MessageItem,
+  ModelInfo,
+  PermissionItem,
+  QuestionItem,
+  SessionItem,
+  MinimaxServerStatus,
+} from "./types";
+import { useMinimaxTheme } from "./theme";
+import { MinimaxSidebar } from "./MinimaxSidebar";
+import { MinimaxTimeline } from "./MinimaxTimeline";
+import { MinimaxComposer, type ComposerSendPayload } from "./MinimaxComposer";
+import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
+import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
+import { IconBtn, shortWorkspace } from "./MinimaxUi";
+import "./minimax.css";
+
+type Phase = "loading" | "starting" | "ready" | "stopped" | "error";
+
+const PERMISSION_LABELS: Record<string, string> = {
+  default: "逐次确认",
+  auto: "智能授权",
+  bypassPermissions: "完全自动",
+};
+
+function asMinimaxStatus(raw: unknown): MinimaxServerStatus {
+  const o = rec(raw);
+  return {
+    running: bool(o.running),
+    ready: bool(o.ready),
+    version: str(o.version),
+    workspace: str(o.workspace),
+    region: str(o.region, "cn"),
+    pid: Number(o.pid || 0),
+    startedAt: Number(o.startedAt || 0),
+    activeStreams: Number(o.activeStreams || 0),
+  };
+}
+
+function listFrom(raw: unknown, keys: string[]): Record<string, unknown>[] {
+  if (Array.isArray(raw)) return raw.map(rec);
+  const o = rec(raw);
+  for (const k of keys) {
+    if (Array.isArray(o[k])) return (o[k] as unknown[]).map(rec);
+  }
+  return [];
+}
+
+export function MinimaxWorkbench() {
+  const { instanceId = "" } = useParams<{ instanceId: string }>();
+  const api: MinimaxApi = useMemo(() => createMinimaxApi(instanceId), [instanceId]);
+  const theme = useMinimaxTheme();
+
+  const [instanceName, setInstanceName] = useState("MiniMax Code");
+  const [phase, setPhase] = useState<Phase>("loading");
+  const [serverStatus, setServerStatus] = useState<MinimaxServerStatus | null>(null);
+  const [startError, setStartError] = useState("");
+  const [account, setAccount] = useState<AccountState | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [draftWorkspace, setDraftWorkspace] = useState("");
+  const [runningIds, setRunningIds] = useState<Record<string, boolean>>({});
+  const runningIdsRef = useRef<Record<string, boolean>>({});
+  const [cache, setCache] = useState<Record<string, MessageItem[]>>({});
+  const cacheRef = useRef<Record<string, MessageItem[]>>({});
+  const [permissions, setPermissions] = useState<PermissionItem[]>([]);
+  const [questions, setQuestions] = useState<QuestionItem[]>([]);
+  const [permissionMode, setPermissionMode] = useState("auto");
+  const [permissionOptions, setPermissionOptions] = useState([
+    { value: "auto", label: "智能授权" },
+    { value: "default", label: "逐次确认" },
+    { value: "bypassPermissions", label: "完全自动" },
+  ]);
+  const [composerText, setComposerText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [rightOpen, setRightOpen] = useState(false);
+  const [rightTab, setRightTab] = useState<RightTab>("files");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
+  const [confirmTerminal, setConfirmTerminal] = useState(false);
+  const [rewindTarget, setRewindTarget] = useState<MessageItem | null>(null);
+  const [noticeBannerClosed, setNoticeBannerClosed] = useState(false);
+  const [loginRegion, setLoginRegion] = useState("cn");
+  const [loginStarting, setLoginStarting] = useState(false);
+  const [loginPrompt, setLoginPrompt] = useState<{
+    url: string;
+    userCode: string;
+    loginId: string;
+    expiresAtMs: number;
+  } | null>(null);
+  const [loginError, setLoginError] = useState("");
+
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeSessionId;
+  const promptControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const mountedRef = useRef(true);
+  const autoStartedRef = useRef(false);
+  const eventAbortRef = useRef<AbortController | null>(null);
+  const sessionsTimerRef = useRef<number | null>(null);
+
+  const markRunning = useCallback((sid: string, value: boolean) => {
+    runningIdsRef.current = { ...runningIdsRef.current, [sid]: value };
+    setRunningIds(runningIdsRef.current);
+  }, []);
+
+  const updateCache = useCallback((sid: string, fn: (items: MessageItem[]) => MessageItem[]) => {
+    const prev = cacheRef.current[sid] ?? [];
+    const next = fn(prev);
+    cacheRef.current = { ...cacheRef.current, [sid]: next };
+    setCache(cacheRef.current);
+  }, []);
+
+  const normalizeStatusAndCache = useCallback((raw: unknown) => {
+    const s = asMinimaxStatus(raw);
+    setServerStatus(s);
+    setDraftWorkspace((prev) => prev || s.workspace);
+    return s;
+  }, []);
+
+  const loadModels = useCallback(async () => {
+    try {
+      const r = await api.get("/minimax-desktop/api/v1/models/list");
+      const list = listFrom(r, ["models"]).map(normalizeModel).filter((m) => m.modelId);
+      if (mountedRef.current) setModels(list);
+    } catch {
+      // 运行时未就绪或模型服务暂不可用时保留旧列表。
+    }
+  }, [api]);
+
+  const loadAccount = useCallback(async (): Promise<AccountState | null> => {
+    try {
+      const r = await api.control("account/read");
+      const a = normalizeAccount(r);
+      if (mountedRef.current) setAccount(a);
+      return a;
+    } catch {
+      return null;
+    }
+  }, [api]);
+
+  const loadSessions = useCallback(async () => {
+    if (!mountedRef.current) return;
+    setLoadingSessions(true);
+    try {
+      const r = await api.get("/minimax-desktop/api/v1/agent/mavis/session", { limit: 100, include_archived: true });
+      const list = listFrom(r, ["sessions", "items"]).map(normalizeSession).filter((s) => s.sessionId);
+      if (mountedRef.current) {
+        setSessions(list);
+        const nextRunning: Record<string, boolean> = { ...runningIdsRef.current };
+        for (const s of list) {
+          if (s.running) nextRunning[s.sessionId] = true;
+        }
+        runningIdsRef.current = nextRunning;
+        setRunningIds(nextRunning);
+      }
+    } catch {
+      // 后端尚未就绪时静默等待启动完成。
+    } finally {
+      if (mountedRef.current) setLoadingSessions(false);
+    }
+  }, [api]);
+
+  const loadMessages = useCallback(async (sid: string, forceAuthoritative = false) => {
+    try {
+      const r = await api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`, { limit: 200 });
+      const serverItems = listFrom(r, ["messages"]).map(normalizeMessage).filter((m) => m.id);
+      if (!mountedRef.current) return;
+      updateCache(sid, (live) => mergeServerMessages(serverItems, live, forceAuthoritative ? false : Boolean(runningIdsRef.current[sid])));
+    } catch {
+      // 会话刚被删除或运行时重启中时忽略本次刷新失败。
+    }
+  }, [api, updateCache]);
+
+  const loadPermissions = useCallback(async () => {
+    try {
+      // V2 权限服务原生接口：列出 approvalService 的真实待审批队列（无 camel/snake 漂移）。
+      const r = await api.get("/mavis/api/permission/requests");
+      const list = listFrom(r, ["requests"]).map(normalizePermission).filter((p) => p.requestId);
+      if (mountedRef.current) setPermissions(list);
+    } catch {
+      // 忽略瞬时错误，由下一次事件或轮询纠正。
+    }
+  }, [api]);
+
+  const handleQuestionnaireEvent = useCallback((type: string, p: Record<string, unknown>) => {
+    const reqId = str(p.requestId ?? p.request_id);
+    if (type === "questionnaire.ask") {
+      const req = rec(p.request);
+      if (reqId) {
+        const item = normalizeQuestionnaire({
+          ...req,
+          id: reqId,
+          schema_version: req.schema_version ?? req.schemaVersion ?? 2,
+          requester: {
+            ...rec(req.requester),
+            agent_name: str(p.agentName) || str(rec(req.requester).agentName) || str(rec(req.requester).agent_name) || "mavis",
+            session_id: str(p.sessionId) || str(rec(req.requester).sessionId) || str(rec(req.requester).session_id),
+          },
+        });
+        setQuestions((prev) => [...prev.filter((q) => q.id !== item.id), item]);
+      }
+      return;
+    }
+    if (type === "questionnaire.dismiss" || type === "questionnaire.superseded") {
+      if (reqId) setQuestions((prev) => prev.filter((q) => q.id !== reqId));
+      return;
+    }
+    if (type === "questionnaire.state") {
+      const st = str(p.status).toLowerCase();
+      const statusNum = typeof p.status === "number" ? p.status : -1;
+      if ((statusNum >= 1) || (st && !["pending", "open"].includes(st))) {
+        if (reqId) setQuestions((prev) => prev.filter((q) => q.id !== reqId));
+      }
+    }
+  }, []);
+
+  const loadPermissionOptions = useCallback(async () => {
+    try {
+      const [m, opts] = await Promise.all([
+        api.get("/minimax-desktop/api/v1/permission/mode"),
+        api.get("/mavis/api/config/permission-mode-options").catch(() => ({})),
+      ]);
+      const mode = str(rec(m).mode, "auto");
+      const rawOpts = listFrom(opts, ["options"]);
+      const mapped = rawOpts.map((o) => {
+        const value = str(o.value, "auto");
+        return { value, label: PERMISSION_LABELS[value] ?? str(o.label_i18n ?? o.label, value) };
+      }).filter((o) => o.value);
+      if (mountedRef.current) {
+        setPermissionMode(mode);
+        if (mapped.length > 0) setPermissionOptions(mapped);
+      }
+    } catch {
+      // 使用默认权限选项。
+    }
+  }, [api]);
+
+  const bootstrapAfterStart = useCallback(() => {
+    void loadAccount();
+    void loadModels();
+    void loadSessions();
+    void loadPermissionOptions();
+    void loadPermissions();
+  }, [loadAccount, loadModels, loadSessions, loadPermissionOptions, loadPermissions]);
+
+  const startRuntime = useCallback(async (region?: string) => {
+    setStartError("");
+    setPhase("starting");
+    try {
+      const s = normalizeStatusAndCache(await api.start(region));
+      if (!s.running) throw new Error("后端进程未能保持运行，请查看日志");
+      setPhase("ready");
+      bootstrapAfterStart();
+    } catch (e) {
+      const msg = (e as Error).message || String(e);
+      setStartError(msg);
+      setPhase("error");
+      throw e;
+    }
+  }, [api, bootstrapAfterStart, normalizeStatusAndCache]);
+
+  // 初次挂载：探测后端进程，未运行则自动拉起。StrictMode 下通过 ref 与后端幂等锁防双开。
+  useEffect(() => {
+    mountedRef.current = true;
+    autoStartedRef.current = false;
+    void (async () => {
+      try {
+        const s = normalizeStatusAndCache(await api.status());
+        if (s.running) {
+          setPhase("ready");
+          bootstrapAfterStart();
+        } else if (!autoStartedRef.current) {
+          autoStartedRef.current = true;
+          try {
+            await startRuntime(s.region);
+          } catch {
+            // startError 已写入界面。
+          }
+        }
+      } catch (e) {
+        setStartError((e as Error).message);
+        setPhase("error");
+      }
+    })();
+    return () => {
+      mountedRef.current = false;
+      phaseRef.current = "stopped";
+      eventAbortRef.current?.abort();
+      promptControllersRef.current.forEach((c) => c.abort());
+      promptControllersRef.current.clear();
+      if (sessionsTimerRef.current) window.clearTimeout(sessionsTimerRef.current);
+    };
+    // 仅随实例切换初始化一次。
+  }, [instanceId]);
+
+  // 获取实例显示名称（面板品牌实例列表）。
+  useEffect(() => {
+    void fetch(withBase("/api/brands/minimax/instances"), { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const list = Array.isArray(data) ? data : listFrom(data, ["instances"]);
+        const found = list.map(rec).find((i) => str(i.id) === instanceId);
+        if (found && mountedRef.current) setInstanceName(str(found.name, "MiniMax Code"));
+      })
+      .catch(() => {});
+  }, [instanceId]);
+
+  // 切换会话时加载该会话的消息；草稿态清空输入区（草稿保留在组件内）。
+  useEffect(() => {
+    if (activeSessionId) void loadMessages(activeSessionId);
+  }, [activeSessionId, loadMessages]);
+
+  // 全局事件流（带重连与退避）+ 6 秒兜底轮询。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const controller = new AbortController();
+    eventAbortRef.current = controller;
+    const scope = `hdsl-mm-${Math.random().toString(36).slice(2, 10)}`;
+
+    const handleEvent = (type: string, p: Record<string, unknown>) => {
+      const sid = str(p.session_id ?? p.sessionId);
+      switch (type) {
+        case "session.start":
+          if (sid) markRunning(sid, true);
+          break;
+        case "session.finish":
+        case "session.abort":
+        case "session.error": {
+          if (sid) {
+            markRunning(sid, false);
+            window.setTimeout(() => {
+              void loadMessages(sid, true);
+              if (type === "session.error") void loadPermissions();
+            }, 250);
+          }
+          if (type === "session.error") {
+            const errMsg = str(p.error, "模型调用出错");
+            if (errMsg) toast("error", errMsg.slice(0, 240));
+          }
+          scheduleSessionsReload();
+          break;
+        }
+        case "permission.ask":
+        case "permission.resolved":
+          void loadPermissions();
+          break;
+        case "questionnaire.ask":
+        case "questionnaire.state":
+        case "questionnaire.dismiss":
+        case "questionnaire.superseded":
+          handleQuestionnaireEvent(type, p);
+          break;
+        case "session.created":
+        case "session.deleted":
+        case "session.title_updated":
+        case "session.pinned_updated":
+        case "session.visibility_updated":
+        case "session.workspace_updated":
+        case "session.interaction_mode.changed":
+        case "sidebar.changed":
+          scheduleSessionsReload();
+          break;
+        case "session.model_updated":
+          scheduleSessionsReload();
+          void loadModels();
+          break;
+        default:
+          break;
+      }
+    };
+
+    const scheduleSessionsReload = () => {
+      if (sessionsTimerRef.current) window.clearTimeout(sessionsTimerRef.current);
+      sessionsTimerRef.current = window.setTimeout(() => { void loadSessions(); }, 400);
+    };
+
+    const handleRaw = (raw: string) => {
+      let frame: Record<string, unknown>;
+      try {
+        frame = rec(JSON.parse(raw));
+      } catch {
+        return;
+      }
+      if (frame.kind === "heartbeat") return;
+      const pj = frame.payload_json ?? frame.payloadJson;
+      let payload: Record<string, unknown> = {};
+      if (typeof pj === "string") {
+        try {
+          payload = rec(JSON.parse(pj));
+        } catch {
+          return;
+        }
+      } else if (pj && typeof pj === "object") {
+        payload = rec(pj);
+      } else {
+        payload = rec(frame.payload);
+      }
+      const type = str(frame.type);
+      if (type) handleEvent(type, payload);
+    };
+
+    void (async () => {
+      let backoff = 1200;
+      while (!controller.signal.aborted) {
+        try {
+          await api.streamSse(
+            "GET",
+            "/minimax-desktop/api/v1/events",
+            undefined,
+            { _mavis_stream_scope: scope },
+            controller.signal,
+            handleRaw,
+          );
+          backoff = 1200;
+        } catch (e) {
+          if (controller.signal.aborted) break;
+          if ((e as Error).name === "AbortError") break;
+        }
+        if (controller.signal.aborted) break;
+        await new Promise((r) => window.setTimeout(r, backoff));
+        backoff = Math.min(10000, backoff * 1.6);
+      }
+    })();
+
+    const pollTimer = window.setInterval(() => {
+      if (controller.signal.aborted) return;
+      void (async () => {
+        try {
+          const s = normalizeStatusAndCache(await api.status());
+          if (!s.running) {
+            setPhase("stopped");
+            return;
+          }
+        } catch {
+          return;
+        }
+        void loadAccount();
+        void loadPermissions();
+        const active = activeIdRef.current;
+        if (active && runningIdsRef.current[active]) {
+          void loadMessages(active);
+        }
+      })();
+    }, 2500);
+
+    return () => {
+      controller.abort();
+      if (eventAbortRef.current === controller) eventAbortRef.current = null;
+      window.clearInterval(pollTimer);
+    };
+  }, [phase, api, loadAccount, loadModels, loadPermissions, loadSessions, loadMessages, markRunning, normalizeStatusAndCache, handleQuestionnaireEvent]);
+
+
+  // 选中会话后同步当前选中模型标记。
+  const currentModel = useMemo(() => {
+    return models.find((m) => m.selected) ?? models.find((m) => m.enabled) ?? models[0] ?? null;
+  }, [models]);
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.sessionId === activeSessionId) ?? null,
+    [sessions, activeSessionId],
+  );
+  const messages = activeSessionId ? cache[activeSessionId] ?? [] : [];
+  const isRunning = activeSessionId ? Boolean(runningIds[activeSessionId]) : false;
+
+  const contextInfo = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.contextUsed && (m.contextWindow || currentModel?.contextLimit)) {
+        return { used: m.contextUsed, total: m.contextWindow || currentModel?.contextLimit };
+      }
+      if (m.usage?.inputTokens && (m.usage.contextWindow || currentModel?.contextLimit)) {
+        return { used: m.usage.inputTokens, total: m.usage.contextWindow || currentModel?.contextLimit };
+      }
+    }
+    return { used: undefined as number | undefined, total: currentModel?.contextLimit || undefined };
+  }, [messages, currentModel]);
+
+  const modelSelectionBody = useCallback((): Record<string, unknown> | undefined => {
+    if (!currentModel) return undefined;
+    const body: Record<string, unknown> = {
+      provider_id: currentModel.providerId,
+      model_id: currentModel.modelId,
+    };
+    if (currentModel.variant) body.variant = currentModel.variant;
+    return body;
+  }, [currentModel]);
+
+  const attachmentsToUpstream = (p: ComposerSendPayload): Record<string, unknown>[] | undefined => {
+    if (p.attachments.length === 0) return undefined;
+    return p.attachments.map((a) => ({
+      meta: { file_name: a.fileName, mime_type: a.mimeType, size_bytes: a.size, attachment_type: "image" },
+      local: { data_url: a.dataUrl },
+    }));
+  };
+
+  const runPromptStream = useCallback((sid: string, body: Record<string, unknown>) => {
+    if (promptControllersRef.current.has(sid)) {
+      // 已有流在跑时改为排队，不重复起两个并发的 SendMessage。
+      const content = str(body.content);
+      void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/queue`, {
+        content,
+        model: body.model,
+        attachments: body.attachments,
+      }).then(() => toast("info", "当前回合尚未结束，已加入队列")).catch((e: Error) => toast("error", e.message));
+      return;
+    }
+    const controller = new AbortController();
+    promptControllersRef.current.set(sid, controller);
+    markRunning(sid, true);
+
+    void (async () => {
+      try {
+        await api.streamSse(
+          "POST",
+          `/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`,
+          body,
+          { _mavis_stream_scope: `turn-${Date.now()}` },
+          controller.signal,
+          (raw) => {
+            const action = interpretSseData(raw);
+            if (action.kind === "chunk") {
+              updateCache(sid, (items) => applyStreamChunk(items, action.chunk));
+            } else if (action.kind === "complete") {
+              updateCache(sid, (items) => applyCompleteMessage(items, action.message));
+            } else if (action.kind === "status" && !action.running) {
+              markRunning(sid, false);
+            } else if (action.kind === "done") {
+              markRunning(sid, false);
+            }
+          },
+        );
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          toast("error", (e as Error).message || "消息发送失败");
+        }
+      } finally {
+        if (promptControllersRef.current.get(sid) === controller) {
+          promptControllersRef.current.delete(sid);
+          markRunning(sid, false);
+          void loadMessages(sid, true);
+          void loadSessions();
+          void loadModels();
+          void loadPermissions();
+        }
+      }
+    })();
+  }, [api, loadMessages, loadModels, loadPermissions, loadSessions, markRunning, updateCache]);
+
+  const ensureServerReady = useCallback(async () => {
+    if (phaseRef.current === "ready") return true;
+    await startRuntime();
+    return true;
+  }, [startRuntime]);
+
+  const handleSend = async (p: ComposerSendPayload) => {
+    setSending(true);
+    try {
+      await ensureServerReady();
+      let sid = activeSessionId;
+      if (!sid) {
+        const ws = (draftWorkspace || serverStatus?.workspace || "").trim();
+        if (!ws) {
+          toast("error", "请先填写工作目录");
+          return;
+        }
+        const created = rec(await api.post("/minimax-desktop/api/v1/agent/mavis/session", {
+          workspace_dir: ws,
+          title: (p.text.trim() || "新任务").slice(0, 40),
+          permission_mode: permissionMode,
+        }));
+        sid = str(created.session_id ?? created.sessionId ?? rec(created.session).session_id);
+        if (!sid) throw new Error("创建会话未返回 session_id");
+        setActiveSessionId(sid);
+        void loadSessions();
+      }
+      const body: Record<string, unknown> = {
+        content: p.text,
+        permission_mode: permissionMode,
+      };
+      const model = modelSelectionBody();
+      if (model) body.model = model;
+      const attachments = attachmentsToUpstream(p);
+      if (attachments) body.attachments = attachments;
+      runPromptStream(sid, body);
+    } catch (e) {
+      toast("error", (e as Error).message || "发送失败");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleQueue = async (p: ComposerSendPayload) => {
+    if (!activeSessionId) return;
+    try {
+      await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/queue`, {
+        content: p.text,
+        model: modelSelectionBody(),
+        attachments: attachmentsToUpstream(p),
+      });
+      toast("info", "已加入执行队列");
+    } catch (e) {
+      toast("error", (e as Error).message);
+    }
+  };
+
+  const handleSteer = async (p: ComposerSendPayload) => {
+    if (!activeSessionId) return;
+    try {
+      const q = await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/queue`, {
+        content: p.text,
+        model: modelSelectionBody(),
+        attachments: attachmentsToUpstream(p),
+      });
+      const itemId = str(rec(q).item_id ?? rec(q).itemId);
+      if (itemId) {
+        await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/steer`, { queue_item_id: itemId });
+        toast("info", "已插话给当前任务");
+      } else {
+        toast("info", "已加入队列");
+      }
+    } catch (e) {
+      toast("error", (e as Error).message);
+    }
+  };
+
+  const handleStop = () => {
+    if (!activeSessionId) return;
+    const sid = activeSessionId;
+    void (async () => {
+      try {
+        await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/abort`, {});
+        // 本地同时断开该会话的 SendMessage 消费流（服务端回合状态仍由 abort 接口终止）。
+        promptControllersRef.current.get(sid)?.abort();
+        markRunning(sid, false);
+        window.setTimeout(() => void loadMessages(sid, true), 300);
+        toast("info", "已发送停止指令");
+      } catch (e) {
+        toast("error", (e as Error).message);
+      }
+    })();
+  };
+
+  const handleCompress = () => {
+    if (!activeSessionId) {
+      toast("info", "请先进入一个已有会话再压缩上下文");
+      return;
+    }
+    void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/compress`, {})
+      .then(() => toast("info", "已开始压缩上下文"))
+      .catch((e: Error) => toast("error", e.message));
+  };
+
+  const handleSelectModel = async (m: ModelInfo, extra?: Record<string, unknown>) => {
+    try {
+      await ensureServerReady();
+      const body: Record<string, unknown> = {
+        provider_id: m.providerId,
+        model_id: m.modelId,
+        replace_selection: true,
+      };
+      if (activeSessionId) body.session_id = activeSessionId;
+      if (extra) Object.assign(body, extra);
+      else if (m.variant) body.variant = m.variant;
+      await api.post("/minimax-desktop/api/v1/models/select", body);
+      await loadModels();
+    } catch (e) {
+      toast("error", "切换模型失败：" + (e as Error).message);
+      throw e;
+    }
+  };
+
+  const handlePermissionMode = async (mode: string) => {
+    const prev = permissionMode;
+    setPermissionMode(mode);
+    try {
+      await api.put("/minimax-desktop/api/v1/permission/mode", { mode });
+    } catch (e) {
+      setPermissionMode(prev);
+      toast("error", "权限模式切换失败：" + (e as Error).message);
+    }
+  };
+
+  // ---------------- 会话侧栏操作 ----------------
+
+  const handleRename = async (s: SessionItem, title: string) => {
+    await api.patch(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}`, { title });
+    void loadSessions();
+  };
+
+  const handleDelete = async (s: SessionItem) => {
+    await api.del(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}`);
+    promptControllersRef.current.get(s.sessionId)?.abort();
+    if (activeSessionId === s.sessionId) setActiveSessionId(null);
+    setSessions((prev) => prev.filter((x) => x.sessionId !== s.sessionId));
+    toast("info", "会话已删除");
+  };
+
+  const handleArchive = async (s: SessionItem, archived: boolean) => {
+    try {
+      await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}/archive`, { archived });
+      void loadSessions();
+      if (archived && activeSessionId === s.sessionId) setActiveSessionId(null);
+    } catch (e) {
+      toast("error", (e as Error).message);
+    }
+  };
+
+  const handlePin = async (s: SessionItem) => {
+    try {
+      await api.post("/minimax-desktop/api/v1/pin/session", { session_id: s.sessionId, pinned: !s.pinned });
+      setSessions((prev) => prev.map((x) => (x.sessionId === s.sessionId ? { ...x, pinned: !s.pinned } : x)));
+    } catch (e) {
+      toast("error", (e as Error).message);
+    }
+  };
+
+  const handleForkSession = async (s: SessionItem) => {
+    try {
+      const r = rec(await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}/fork`, {}));
+      const newId = str(r.session_id ?? r.sessionId ?? rec(r.session).session_id);
+      await loadSessions();
+      if (newId) setActiveSessionId(newId);
+      toast("success", "已创建分叉会话");
+    } catch (e) {
+      toast("error", "分叉失败：" + (e as Error).message);
+    }
+  };
+
+  const handleForkMessage = (m: MessageItem) => {
+    if (!activeSessionId) return;
+    void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/fork`, { assistant_message_id: m.id })
+      .then(async (raw) => {
+        const r = rec(raw);
+        const newId = str(r.session_id ?? r.sessionId ?? rec(r.session).session_id);
+        await loadSessions();
+        if (newId) setActiveSessionId(newId);
+        toast("success", "已从该回复分叉新会话");
+      })
+      .catch((e: Error) => toast("error", "分叉失败：" + e.message));
+  };
+
+  const handleRewindConfirm = () => {
+    if (!activeSessionId || !rewindTarget) return;
+    void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/rewind`, {
+      user_message_id: rewindTarget.id,
+      rewind_turn_diff: false,
+    }).then(() => {
+      toast("info", "对话已回退到该消息前（工作区文件未改动）");
+      setRewindTarget(null);
+      markRunning(activeSessionId, false);
+      void loadMessages(activeSessionId, true);
+    }).catch((e: Error) => toast("error", "回退失败：" + e.message));
+  };
+
+  // ---------------- 审批与问卷 ----------------
+
+  const handlePermissionReply = async (p: PermissionItem, reply: 0 | 1 | 2): Promise<boolean> => {
+    try {
+      const decision = reply === 0 ? "allowOnce" : reply === 1 ? "allowAlways" : "deny";
+      const r = rec(await api.post("/mavis/api/permission/batch-reply", {
+        decision,
+        requestIds: [p.requestId],
+      }));
+      const processed = Array.isArray(r.processed) ? r.processed.map(String) : [];
+      if (!processed.includes(p.requestId)) {
+        toast("info", "该审批请求已处理或已失效");
+        void loadPermissions();
+        return false;
+      }
+      setPermissions((prev) => prev.filter((x) => x.requestId !== p.requestId));
+      return true;
+    } catch (e) {
+      toast("error", "权限回复失败：" + (e as Error).message);
+      return false;
+    }
+  };
+
+  const handleQuestionReply = async (q: QuestionItem, answers: Array<Record<string, unknown>>): Promise<boolean> => {
+    try {
+      const agentName = encodeURIComponent(q.agentName || "mavis");
+      const r = await api.post(
+        `/minimax-desktop/api/v1/agent/${agentName}/questionnaire/${encodeURIComponent(q.id)}/reply`,
+        { schema_version: q.schemaVersion, answers, submitted_at: Date.now() },
+      );
+      if (rec(r).ok === false) return false;
+      setQuestions((prev) => prev.filter((x) => x.id !== q.id));
+      return true;
+    } catch (e) {
+      toast("error", "提交回答失败：" + (e as Error).message);
+      return false;
+    }
+  };
+
+  const handleQuestionDismiss = async (q: QuestionItem) => {
+    try {
+      const agentName = encodeURIComponent(q.agentName || "mavis");
+      await api.post(`/minimax-desktop/api/v1/agent/${agentName}/questionnaire/${encodeURIComponent(q.id)}/dismiss`, {});
+      setQuestions((prev) => prev.filter((x) => x.id !== q.id));
+    } catch (e) {
+      toast("error", "关闭问卷失败：" + (e as Error).message);
+    }
+  };
+
+  // ---------------- 登录与账号 ----------------
+
+  const loggedIn = isAccountLoggedIn(account);
+
+  const openLoginModal = () => {
+    setLoginRegion(serverStatus?.region || "cn");
+    setLoginPrompt(account?.pendingLogin
+      ? {
+          url: account.pendingLogin.verificationUriComplete || account.pendingLogin.verificationUri,
+          userCode: account.pendingLogin.userCode,
+          loginId: account.pendingLogin.loginId,
+          expiresAtMs: account.pendingLogin.expiresAtMs,
+        }
+      : null);
+    setLoginError("");
+    setLoginModalOpen(true);
+  };
+
+  const startLoginFlow = async () => {
+    setLoginStarting(true);
+    setLoginError("");
+    try {
+      if ((serverStatus?.region || "cn") !== loginRegion) {
+        const st = await api.restart(loginRegion);
+        normalizeStatusAndCache(st);
+      }
+      const r = rec(await api.control("account/login/start", { region: loginRegion }));
+      const loginId = str(r.login_id ?? r.loginId ?? rec(r.pending_login).login_id);
+      const userCode = str(r.user_code ?? r.userCode);
+      const url = str(r.verification_uri_complete ?? r.verificationUriComplete ?? r.verification_uri ?? r.verificationUri);
+      const expiresAtMs = Number(r.expires_at_ms ?? r.expiresAtMs ?? (Date.now() + 300_000));
+      if (r.state === "authorizing" && url) {
+        setLoginPrompt({ url, userCode, loginId, expiresAtMs });
+        window.open(url, "_blank", "noopener,noreferrer");
+      } else {
+        await loadAccount();
+        if (isAccountLoggedIn(normalizeAccount(r))) setLoginModalOpen(false);
+        else setLoginError("登录服务未返回授权链接，请查看运行时日志。");
+      }
+      await loadAccount();
+    } catch (e) {
+      setLoginError((e as Error).message || "启动登录失败");
+    } finally {
+      setLoginStarting(false);
+    }
+  };
+
+  // 登录弹窗打开且处于授权中时轮询账号状态，登录成功自动关闭弹窗并刷新模型。
+  useEffect(() => {
+    if (!loginModalOpen) return;
+    const t = window.setInterval(() => {
+      void loadAccount().then((a) => {
+        if (a && isAccountLoggedIn(a)) {
+          setLoginModalOpen(false);
+          setLoginPrompt(null);
+          void loadModels();
+          void loadSessions();
+          toast("success", "MiniMax 账号登录成功");
+        }
+      });
+    }, 2000);
+    return () => window.clearInterval(t);
+  }, [loginModalOpen, loadAccount, loadModels, loadSessions]);
+
+  const handleLogout = async () => {
+    try {
+      await api.control("account/logout");
+      await loadAccount();
+      await loadModels();
+      toast("info", "已退出 MiniMax 账号");
+    } catch (e) {
+      toast("error", (e as Error).message);
+    }
+  };
+
+  const openSettings = (tab: SettingsTab) => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+
+  const closeTerminalWindow = () => {
+    setTerminalTarget(null);
+    // PTY 与网页运行时不共存：TUI 打开时后端已停掉 app-server，这里自动恢复网页运行时。
+    if (phaseRef.current !== "loading") {
+      void api.status().then((raw) => {
+        const s = asMinimaxStatus(raw);
+        if (s.running) {
+          setPhase("ready");
+          normalizeStatusAndCache(s);
+        } else {
+          toast("info", "终端已关闭，正在恢复网页运行时…");
+          void startRuntime().catch(() => {});
+        }
+      }).catch(() => {});
+    }
+  };
+
+  const title = activeSession ? (activeSession.title || "未命名任务") : "新任务";
+  const workspaceLabel = activeSession?.workspaceDir || draftWorkspace || serverStatus?.workspace || "";
+
+  return (
+    <div className={theme.classes} style={theme.rootStyle} data-rw-theme={theme.isDark ? "dark" : "light"}>
+      {(theme.appearance.wallpaper) && <div className="mm-wallpaper-scrim" />}
+      <div className="mm-layout">
+        {mobileSidebarOpen && <div className="mm-side-scrim" onClick={() => setMobileSidebarOpen(false)} />}
+
+        <MinimaxSidebar
+          instanceName={instanceName}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          runningIds={runningIds}
+          account={account}
+          loadingSessions={loadingSessions}
+          mobileOpen={mobileSidebarOpen}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
+          onSelect={(sid) => { setActiveSessionId(sid); setMobileSidebarOpen(false); }}
+          onNewTask={() => { setActiveSessionId(null); setComposerText(""); setMobileSidebarOpen(false); }}
+          onRename={handleRename}
+          onDelete={handleDelete}
+          onArchive={handleArchive}
+          onTogglePin={handlePin}
+          onFork={handleForkSession}
+          onOpenProviders={() => openSettings("providers")}
+          onOpenSettings={() => openSettings("runtime")}
+          onOpenAppearance={() => openSettings("appearance")}
+          onLoginClick={openLoginModal}
+          onLogout={() => void handleLogout}
+          onRefresh={() => { void loadSessions(); void loadModels(); void loadAccount(); }}
+        />
+
+        <main className="mm-main-card">
+          <header className="mm-topbar">
+            <div className="mm-topbar-left">
+              <span className="mm-mobile-only">
+                <IconBtn title="会话列表" onClick={() => setMobileSidebarOpen(true)}><MenuIcon size={19} /></IconBtn>
+              </span>
+              <IconBtn
+                title="返回实例列表"
+                onClick={() => { window.location.href = withBase("/instances?view=tui&brand=minimax"); }}
+              >
+                <ArrowBackIcon size={19} />
+              </IconBtn>
+              <div className="mm-crumb">
+                <div className="mm-crumb-title">
+                  <span className="mm-crumb-title-text">{title}</span>
+                  {isRunning && <span className="mm-top-running-pill">运行中</span>}
+                </div>
+                {workspaceLabel && <div className="mm-crumb-sub" title={workspaceLabel}>{shortWorkspace(workspaceLabel)}</div>}
+              </div>
+            </div>
+            <div className="mm-topbar-actions">
+              <button
+                type="button"
+                className="mm-top-btn"
+                title="打开终端 TUI（会暂停网页后端进程）"
+                onClick={() => setConfirmTerminal(true)}
+              >
+                <TerminalIcon size={16} />
+                <span className="mm-top-btn-text">终端</span>
+              </button>
+              <IconBtn title="进程状态与刷新" onClick={() => openSettings("runtime")}>
+                <PowerIcon size={18} />
+              </IconBtn>
+              <IconBtn title="外观与运行时设置" onClick={() => openSettings("appearance")}>
+                <SettingsIcon size={18} />
+              </IconBtn>
+              <IconBtn title="变更、任务与目标面板" onClick={() => setRightOpen((v) => !v)} active={rightOpen}>
+                <DockToRightIcon size={18} />
+              </IconBtn>
+            </div>
+          </header>
+
+          {(phase === "starting" || phase === "loading") && (
+            <div className="mm-state-banner">
+              <span className="mm-spinner" />
+              <span>{phase === "loading" ? "正在连接 MiniMax 工作台…" : "正在启动 MiniMax 运行时（首次启动可能需要几秒）…"}</span>
+            </div>
+          )}
+
+          {(phase === "stopped" || phase === "error") && (
+            <div className="mm-state-banner error">
+              <span className="mm-state-error-text">
+                {phase === "error" ? `运行时启动失败：${startError}` : "后端运行时已停止（空闲超时或被手动停止）。"}
+              </span>
+              <button type="button" className="btn btn-raised mm-small-btn" onClick={() => void startRuntime().catch(() => {})}>
+                重新启动
+              </button>
+            </div>
+          )}
+
+          {!loggedIn && !noticeBannerClosed && phase === "ready" && (
+            <div className="mm-account-notice">
+              <span className="mm-account-notice-text">
+                尚未登录 MiniMax 账号：可登录使用 Token Plan，也可直接配置自定义 API 模型（BYOK）开始任务。
+              </span>
+              <button type="button" className="mm-link-btn" onClick={openLoginModal}>登录账号</button>
+              <button type="button" className="mm-link-btn" onClick={() => openSettings("providers")}>配置模型</button>
+              <button type="button" className="mm-inline-x" onClick={() => setNoticeBannerClosed(true)} title="收起提示">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          )}
+
+          <MinimaxTimeline
+            resetKey={activeSessionId ?? "__draft__"}
+            messages={messages}
+            running={isRunning}
+            sessionTitle={activeSession?.title ?? ""}
+            workspace={activeSession?.workspaceDir ?? draftWorkspace}
+            isDraft={!activeSessionId}
+            draftWorkspace={draftWorkspace}
+            defaultWorkspace={serverStatus?.workspace || ""}
+            onDraftWorkspaceChange={setDraftWorkspace}
+            onPickSuggestion={(t) => {
+              setComposerText(t);
+              window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".mm-textarea")?.focus(), 50);
+            }}
+            onForkMessage={handleForkMessage}
+            onRewindMessage={(m) => setRewindTarget(m)}
+          />
+
+          {(permissions.length > 0 || questions.length > 0) && (
+            <div className="mm-docks-anchor">
+              <PermissionDock permissions={permissions} onReply={handlePermissionReply} />
+              <QuestionnaireDock questions={questions} onReply={handleQuestionReply} onDismiss={handleQuestionDismiss} />
+            </div>
+          )}
+
+          <MinimaxComposer
+            running={isRunning}
+            sending={sending}
+            models={models}
+            currentModel={currentModel}
+            permissionMode={permissionMode}
+            permissionOptions={permissionOptions}
+            onPermissionModeChange={(m) => void handlePermissionMode(m)}
+            onSelectModel={handleSelectModel}
+            contextUsed={contextInfo.used}
+            contextWindow={contextInfo.total}
+            text={composerText}
+            onTextChange={setComposerText}
+            onSend={handleSend}
+            onQueue={handleQueue}
+            onSteer={handleSteer}
+            onStop={handleStop}
+            onCompress={handleCompress}
+          />
+        </main>
+
+        <MinimaxRightDrawer
+        open={rightOpen}
+        tab={rightTab}
+        onTabChange={(t) => { setRightTab(t); setRightOpen(true); }}
+        onClose={() => setRightOpen(false)}
+        api={api}
+        sessionId={activeSessionId}
+      />
+      </div>
+
+      <MinimaxSettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+        api={api}
+        status={serverStatus}
+        isDark={theme.isDark}
+        onRegionChange={async (region) => {
+          try {
+            const st = await api.restart(region);
+            normalizeStatusAndCache(st);
+            setPhase("ready");
+            bootstrapAfterStart();
+            toast("success", "已切换区服并重启运行时");
+          } catch (e) {
+            toast("error", (e as Error).message);
+          }
+        }}
+        onRestartServer={async () => {
+          try {
+            await startRuntime();
+            toast("success", "后端运行时已重启");
+          } catch {
+            // startRuntime 已设置错误提示。
+          }
+        }}
+        onStopServer={async () => {
+          await api.stop();
+          setPhase("stopped");
+          setServerStatus((prev) => (prev ? { ...prev, running: false, ready: false, pid: 0 } : prev));
+          toast("info", "后端运行时已停止");
+        }}
+        onModelsChanged={loadModels}
+      />
+
+      <Dialog open={loginModalOpen} title="登录 MiniMax 账号" onClose={() => setLoginModalOpen(false)}>
+        <div className="mm-login-body">
+          <p className="mm-dialog-note">使用 MiniMax 国内版或国际版账号授权登录（支持 Token Plan 额度）。授权在官方页面完成，面板不接触你的密码。</p>
+          <div className="mm-field-label">账号区服</div>
+          <div className="mm-btn-row">
+            <button type="button" className={`btn ${loginRegion === "cn" ? "btn-raised" : "btn-outline"}`} onClick={() => setLoginRegion("cn")}>国内版</button>
+            <button type="button" className={`btn ${loginRegion === "global" ? "btn-raised" : "btn-outline"}`} onClick={() => setLoginRegion("global")}>国际版</button>
+          </div>
+
+          {loginPrompt ? (
+            <div className="mm-login-qr-wrap">
+              <div className="mm-login-qr">
+                <QRCodeSVG value={loginPrompt.url} size={190} level="M" marginSize={2} />
+              </div>
+              <div className="mm-muted-text" style={{ textAlign: "center" }}>用浏览器/手机扫码，或点击下方按钮打开授权页</div>
+              {loginPrompt.userCode && <div className="mm-user-code">授权码：{loginPrompt.userCode}</div>}
+              <a className="btn btn-raised mm-login-open-link" href={loginPrompt.url} target="_blank" rel="noopener noreferrer">打开官方授权页</a>
+            </div>
+          ) : (
+            <button type="button" className="btn btn-raised mm-login-start-btn" disabled={loginStarting} onClick={() => void startLoginFlow()}>
+              {loginStarting ? "正在请求授权…" : "开始授权登录"}
+            </button>
+          )}
+          {loginError && <div className="mm-error-inline">{loginError}</div>}
+        </div>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmTerminal}
+        title="切换到终端 TUI"
+        message="终端 TUI 与网页工作台共用同一份 MiniMax 数据目录，同时运行可能互相覆盖会话状态。打开终端会停止网页后端进程；关闭终端窗口后工作台会自动恢复运行。确定打开吗？"
+        confirmLabel="打开终端"
+        onConfirm={() => {
+          setConfirmTerminal(false);
+          promptControllersRef.current.forEach((c) => c.abort());
+          promptControllersRef.current.clear();
+          eventAbortRef.current?.abort();
+          setTerminalTarget({ kind: "brand", brand: "minimax", id: instanceId, name: instanceName });
+        }}
+        onCancel={() => setConfirmTerminal(false)}
+      />
+
+      <TerminalWindow target={terminalTarget} onClose={closeTerminalWindow} />
+
+      <ConfirmDialog
+        open={rewindTarget !== null}
+        title="回退对话历史"
+        message="将把会话回退到这条消息发送之前，之后的对话消息会被移除。默认不改动工作区文件，也不会强制中断其他正在运行的任务。确定回退吗？"
+        confirmLabel="确认回退"
+        danger
+        onConfirm={handleRewindConfirm}
+        onCancel={() => setRewindTarget(null)}
+      />
+    </div>
+  );
+}

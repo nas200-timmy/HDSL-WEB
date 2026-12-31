@@ -2,6 +2,8 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+- **MiniMax Code 新增自带网页工作台（摆脱纯 TUI 限制）**：MiniMax 实例卡新增「工作台」入口，进入面板 SPA 路由 `/minimax/:instanceId`（前端随主包构建并打进 jar `/web/`，统一遵守面板 Chrome 109 / FF 115 / Win7 入口兼容底线）。后端在面板内按实例拉起官方 MIT npm 包自带的 `mcode app-server --stdio` 子进程（经 `Privileges.agentProcessBuilder` 降权为 agent 用户，关闭 stdin 或停止实例即自动回收进程树，不额外暴露监听端口），以 `desktopService/transport` 帧隧道承载 HTTP 请求与流式 SSE。界面复用 Rescue 的 Monet 种子色/磨砂半透明/壁纸与外观设置面板，支持流式对话、思考折叠、工具卡、真实权限审批（V2 `/mavis/api/permission/batch-reply`）、`ask_user` 结构化问卷（全局事件驱动）、运行中插话/排队/停止、模型与思考强度切换、BYOK 模型供应商管理、变更/后台任务/Goal 侧栏及 OAuth 设备码登录（cn/global 区服可切换）；TUI 终端仍保留为逃生通道并与网页运行时互斥切换，避免同一 `.minimax` 数据目录双写。
+
 - **修复强制思考模型正文被 4K 预算截断 / 空正文 `empty_response`**：`ChatCapabilities.resolve` 此前遇到 `source="probe"` 的能力行直接整行返回，行里固化的旧 `maxOutput=4096`（早期模型未入内置表时的 unknown 兜底值）会永久盖住内置表后来补上的官方上限（如 `k3.2-flash` 的 131,072）。现在 `probe` 行只采信实测的 `vision/files/tools` 开关与 `reasoning_mode_json` 思考声明，`maxContext`/`maxOutput` 改由 vendor 预设 → 内置表 → 目录链路提供；只有三者都不认识的冷门模型才用行里的值。旧数据库里的脏行无需手工清理即自动失效，实测视觉开关仍保留生效。
 - **非手动思考模型输出下限防呆**：非 `manual` 来源且 `reasoning=true` 的能力，`maxOutput < 16,384` 时统一抬到 16,384，避免思考把预算吃光；`manual` 手动覆盖仍原样生效。
 - **内置表输出上限按各厂商官方文档校准**：DeepSeek 现行型号（`deepseek-flash` / `v4-pro`）最大输出改为官方 384K（393,216，默认发送预算仍受 128K 防呆封顶）、GLM-4.6/4.7 与 GLM-5.1 升到官方 128K、GLM-4.5 升为官方 96K、GLM-4.6V 升为 32K（4.5V 保持官方 16K）、`qwen4-max` 修正为官方思考上限 256K（非思考 128K）、`qwen3.7` 系升为 128K、补 `qwen-flash` 32K / `qwen3-max` 64K、Kimi K2.5–K2.7 升为 256K、豆包 1.8/1.6 升为 64K（1.6-flash/vision 保持 32K）、MiniMax M4 上限 256K / M3 与 M3.1-Flash 上限 512K（默认请求仍发官方推荐 128K）、阶跃 3.5/3.7-flash 升为实测 64K、Grok 4 系收敛到官方 30,000 防超上限 400、补 Claude 3.7 思考与 64K 输出、Claude Sonnet 4 64K 与 Claude 4.6+ 128K 输出。

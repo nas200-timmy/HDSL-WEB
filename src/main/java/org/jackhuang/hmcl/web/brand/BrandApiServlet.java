@@ -100,6 +100,7 @@ public final class BrandApiServlet extends HttpServlet {
     private final java.util.function.BooleanSupplier tlsActive;
     private final InstanceTerminal instanceTerminal;
     private final BrandPolicy policy;
+    private volatile org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager miniMaxWeb;
     private final Map<Brand, PathRef> brands = new EnumMap<>(Brand.class);
 
     private record PathRef(Path root, BrandInstanceManager manager) {
@@ -181,6 +182,26 @@ public final class BrandApiServlet extends HttpServlet {
                 LOG.warning("Could not migrate Studio instance " + instance.id() + " from "
                         + instance.version() + ": " + e.getMessage());
             }
+        }
+    }
+
+    /// Binds the MiniMax web workbench process manager so terminal opens, web
+    /// stops and instance lifecycle actions keep the two modes from sharing one
+    /// `.minimax` data directory at the same time.
+    public void setMiniMaxWeb(@Nullable org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager manager) {
+        this.miniMaxWeb = manager;
+    }
+
+    /// Closes the instance PTY terminal when its web runtime starts; used by the
+    /// MiniMax web process manager to honour non-coexistence on one HOME.
+    public boolean closeInstanceTerminal(String brandId, String instanceId) {
+        return instanceTerminal.close(brandId, instanceId);
+    }
+
+    private void stopMiniMaxWeb(String instanceId) {
+        org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager manager = miniMaxWeb;
+        if (manager != null) {
+            manager.stopQuietly(instanceId);
         }
     }
 
@@ -1143,6 +1164,7 @@ public final class BrandApiServlet extends HttpServlet {
             // A TUI instance has no web process to stop; the terminal is what
             // holds the old release. Close it before the version record moves.
             instanceTerminal.close(brand.id(), id);
+            stopMiniMaxWeb(id);
         }
         if (touchesVersion && instance.versionLockedOrDefault()) {
             String requested = stringField(body, "version");
@@ -1275,6 +1297,7 @@ public final class BrandApiServlet extends HttpServlet {
             return;
         }
         instanceTerminal.close(brand.id(), id);
+        stopMiniMaxWeb(id);
         ref.manager().delete(id);
         BrandAccounts.forget(id);
         policy.reconcile(brand, ref.manager().list().stream().map(BrandInstance::id).toList());
@@ -1477,6 +1500,7 @@ public final class BrandApiServlet extends HttpServlet {
         // would be a lie the next browser tab could still see.
         instanceTerminal.close(brand.id(), id);
         BrandRuntime.stop(id);
+        stopMiniMaxWeb(id);
         AuditLog.log(AuditLog.Channel.WEB, "brand.instance.stop", brand.id() + "/" + id,
                 AuthFilter.selfDirected(request, brand.id(), id) ? "self_stop" : "success",
                 actorOf(request), request.getRemoteAddr());
@@ -1621,7 +1645,10 @@ public final class BrandApiServlet extends HttpServlet {
             JsonObject body = instanceTerminal.open(request, id,
                     brand.terminalCoexistsWithWeb()
                             ? () -> { }
-                            : () -> BrandRuntime.stop(id),
+                            : () -> {
+                                BrandRuntime.stop(id);
+                                stopMiniMaxWeb(id);
+                            },
                     resume -> BrandAccounts.attach(brand, instance,
                             tui.target(packageDir, ref.manager().homeDirectory(instance),
                                     ref.manager().workspaceDirectory(instance), id, resume),

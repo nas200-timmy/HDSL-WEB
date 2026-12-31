@@ -200,8 +200,8 @@ public final class DeveloperGuardFilter implements Filter {
         if (DeveloperGuardScope.alwaysAllowed(path)) {
             return false;
         }
-        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
-            // The rescue agent and the native Pi desktop page are the same
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path) || isMiniMaxPage(path)) {
+            // The rescue agent, native Pi page and MiniMax workbench are the same
             // browser surface as `/i/<id>/`, so even the basic PROXY scope
             // gates them behind the developer password.
             return scope.coversProxy();
@@ -209,10 +209,10 @@ public final class DeveloperGuardFilter implements Filter {
         if (!path.startsWith("/api/")) {
             return false;
         }
-        // Both surfaces drive an agent that can run shell commands and write
+        // These surfaces drive an agent that can run shell commands and write
         // files; PROXY and above must lock their whole API, not only the panel
         // instance lifecycle routes.
-        if (isRescueApi(path) || isPiNativeApi(path)) {
+        if (isRescueApi(path) || isPiNativeApi(path) || isMiniMaxApi(path)) {
             return scope.coversProxy();
         }
         if (scope.coversAllApi()) {
@@ -232,6 +232,14 @@ public final class DeveloperGuardFilter implements Filter {
         return path.equals("/pi") || path.startsWith("/pi/");
     }
 
+    private static boolean isMiniMaxPage(String path) {
+        return path.equals("/minimax") || path.startsWith("/minimax/");
+    }
+
+    private static boolean isMiniMaxApi(String path) {
+        return path.equals("/api/minimax") || path.startsWith("/api/minimax/");
+    }
+
     /// Every `/api/rescue*` request, including reads and the SSE stream.
     private static boolean isRescueApi(String path) {
         return path.equals("/api/rescue") || path.startsWith("/api/rescue/");
@@ -248,7 +256,7 @@ public final class DeveloperGuardFilter implements Filter {
     /// developer routes stay open — the status has to be readable, and the
     /// release button has to reach the server.
     static boolean blockedByEmergency(String path, String method) {
-        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path) || isMiniMaxPage(path)) {
             return true;
         }
         if (!path.startsWith("/api/")) {

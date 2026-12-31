@@ -2733,6 +2733,19 @@ function InstancesCard({
                       {running ? <CloseIcon size={18} /> : <RocketLaunchIcon size={18} />}
                       <span className="action-label">{running ? I18N["dsh.stop"] : I18N["dsh.brand.start"]}</span>
                     </button>
+                    {brand === "minimax" && (
+                      <button
+                        type="button"
+                        className="btn btn-raised"
+                        style={{ height: 28, padding: "0 10px", whiteSpace: "nowrap", flex: "none", fontSize: 12 }}
+                        aria-label="工作台"
+                        title="打开 MiniMax 网页工作台（面板自带磨砂界面，支持流式对话、权限审批、问卷与模型管理）"
+                        disabled={installing || disabled}
+                        onClick={() => { window.location.href = withBase(`/minimax/${inst.id}`); }}
+                      >
+                        工作台
+                      </button>
+                    )}
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: brandTerminal ? undefined : "none" }}

@@ -816,6 +816,29 @@ Studio / ComfyUI / Infinite Canvas / MoeKoe Music 另归「媒体 / 艺术实例
 启动接口对 TUI 品牌回 `409 tui_only`；Go 客户端按 `/api/brands/capabilities` 的 `kind`
 隐藏启动/停止，只留终端。网页端同样按这个能力位渲染，不靠品牌 id 硬编码。
 
+### MiniMax 网页工作台（`/minimax/:id`）
+
+MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`），但从 MiniMax 0.8.9 起官方 MIT npm 包自带
+`mcode app-server` 子命令，面板因此给 MiniMax 实例卡提供「工作台」入口：
+
+- **前端**：源码在 `web/src/minimax/`，作为面板主 SPA 的独立整页路由 `/minimax/:instanceId` 构建进
+  `web/dist` → jar `/web/`。外观直接复用 Rescue 的 `useRescueAppearance` 与 `RescueAppearancePanel`
+  （Monet 种子色、壁纸、磨砂模糊与气泡浓度），浏览器兼容与面板其它页面同一底线（Chrome 109 / FF 115，进 `/plain` 规则不变）。
+- **后端桥**：`MiniMaxAppServerManager`（`/api/minimax/*` → `MiniMaxWebApiServlet`）按实例用
+  `Privileges.agentProcessBuilder` 启动 `node cli.js app-server --stdio --data-dir <home>/.minimax ...`。
+  外层是换行 JSON-RPC，业务走 `desktopService/transport` 帧隧道（`streamWindow` 流控逐块回 `stream-credit`）。
+  用 `--stdio` 的好处是没有监听端口、父进程退出/关 stdin 时子进程自动以退出码 0 退出，显式停止再经
+  `ProcessTree.terminate` 清整棵树。`/api/minimax` 对机器 token 走 `AgentScopes.forbidden` 硬封闭，仅浏览器会话可用，
+  并按 Rescue/Pi 同标准接入开发者提权 `PROXY` 档位与紧急停机冻结。
+- **互斥与联动**：与 PTY TUI 共用 `<home>/.minimax`，两者不并发运行。启动工作台会关闭该实例 PTY；
+  在面板打开 PTY、删除实例、切换实例版本或点击实例停止时都会停掉网页 `app-server`；终端弹窗关闭后工作台会自动恢复拉起。
+  进程空闲 30 分钟且无活动流时由回收器自动停止。
+- **权限与问卷**：权限待办读 V2 原生 `/mavis/api/permission/requests`、回复走 `/mavis/api/permission/batch-reply`
+  （`decision: allowOnce/allowAlways/deny`）；注意 `default` 模式下 `ls`/`touch` 等静态策略会快速放行或改写 mavis-trash，
+  只有真正命中策略 `ask` 的命令（如 `node -e`、工作区外读取）才会弹审批卡，这是上游设计。问卷不依赖 0.8.9 未挂好的
+  `/questionnaire/pending` REST 路由，改由全局 SSE 事件流 `/minimax-desktop/api/v1/events` 的 `questionnaire.ask` 驱动，
+  提交时 `schema_version` 必须为 2。
+
 ### 极限环境的两个边界（2026-11-27）
 
 - **MiniMax 预编译需要 GLIBCXX_3.4.29**：面板的运行时闭包是 Debian 11 / gcc10（上限 3.4.28），

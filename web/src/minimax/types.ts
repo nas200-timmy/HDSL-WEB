@@ -1,0 +1,161 @@
+// MiniMax Code 工作台内部模型：全部由 normalize.ts 从上游 snake_case wire 数据归一化得到。
+
+export interface MinimaxServerStatus {
+  running: boolean;
+  ready: boolean;
+  version: string;
+  workspace: string;
+  region: string;
+  pid: number;
+  startedAt: number;
+  activeStreams: number;
+}
+
+export interface ModelInfo {
+  providerId: string;
+  modelId: string;
+  displayName: string;
+  providerName: string;
+  providerKind: string;
+  selected: boolean;
+  variant: string;
+  supportedVariants: string[];
+  effortOptions: string[];
+  thinkingMode: string;
+  contextLimit: number;
+  maxOutputTokens: number;
+  imageInput: boolean;
+  enabled: boolean;
+}
+
+export interface SessionItem {
+  sessionId: string;
+  agentName: string;
+  title: string;
+  workspaceDir: string;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastActiveAt: number;
+  running: boolean;
+  pinned: boolean;
+  statusType: number;
+  interactionMode: number;
+  effectiveModel: string;
+  effectiveModelVariant: string;
+  canFork: boolean;
+  canRewind: boolean;
+}
+
+export interface ToolCallItem {
+  id: string;
+  name: string;
+  status: number;
+  args: string;
+  result: string;
+  durationMs?: number;
+  parentId?: string;
+}
+
+export interface MessageUsage {
+  totalTokens?: number;
+  contextWindow?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+export interface MessageItem {
+  id: string;
+  role: string;
+  text: string;
+  thinking: string;
+  thinkingMs?: number;
+  timestamp: number;
+  toolCalls: ToolCallItem[];
+  kind?: string;
+  finishReason?: string;
+  turnId?: string;
+  usage?: MessageUsage;
+  contextUsed?: number;
+  contextWindow?: number;
+  deliverables: string[];
+  canFork: boolean;
+  canRewind: boolean;
+}
+
+export interface PermissionItem {
+  requestId: string;
+  toolName: string;
+  description: string;
+  input: string;
+  reason: string;
+  ruleContents: string[];
+  sessionId: string;
+  agentName: string;
+  allowAlways: boolean;
+  createdAt: number;
+}
+
+export interface QuestionOption {
+  id: string;
+  label: string;
+  description: string;
+  recommended: boolean;
+}
+
+export interface QuestionStep {
+  id: string;
+  header: string;
+  question: string;
+  description: string;
+  selectionMode: number; // 0 单选，1 多选
+  allowOther: boolean;
+  otherPlaceholder: string;
+  required: boolean;
+  options: QuestionOption[];
+}
+
+export interface QuestionItem {
+  id: string;
+  schemaVersion: number;
+  title: string;
+  agentName: string;
+  sessionId: string;
+  mode: string;
+  planMarkdown: string;
+  planPath: string;
+  steps: QuestionStep[];
+  presentation: {
+    replaceComposer: boolean;
+    showProgress: boolean;
+    allowBackNavigation: boolean;
+  };
+  expiresAt: number;
+}
+
+export interface AccountState {
+  state: string;
+  generation: number;
+  region?: string;
+  buildEnv?: string;
+  pendingLogin?: {
+    loginId: string;
+    userCode: string;
+    expiresAtMs: number;
+    verificationUri: string;
+    verificationUriComplete?: string;
+  };
+  failure?: {
+    code: string;
+    message: string;
+    retryable: boolean;
+  };
+}
+
+export interface ModelProviderItem {
+  id: string;
+  name: string;
+  kind: string;
+  baseUrl: string;
+  raw: Record<string, unknown>;
+}
