@@ -2321,17 +2321,6 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 [data-rw-theme="dark"] .studio-diff-line.del { background: rgb(239 68 68 / 18%); color: #fca5a5; }
 [data-rw-theme="dark"] .studio-diff-line.del .studio-diff-mark { color: #f87171; }
 
-/* 纸质护眼主题：柔和纸卡阴影、低对比暖边框、输入区同纸色（Chrome 109 兼容，无 color-mix） */
-.rw-root[data-rw-palette="paper"] .studio-timeline-text,
-.rw-root[data-rw-palette="paper"] .chat-bubble {
-  border-color: var(--monet-outline-variant);
-  box-shadow: 0 1px 2px rgba(80, 62, 35, 0.06);
-}
-.rw-root[data-rw-palette="paper"][data-rw-theme="dark"] .studio-timeline-text,
-.rw-root[data-rw-palette="paper"][data-rw-theme="dark"] .chat-bubble {
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-}
-
 /* 思考过程：无边框小标题行 + 左侧竖线纯文本正文（不再单独铺白色胶囊/圆角底块） */
 .rw-root .studio-think-head {
   padding: 2px 4px;

@@ -2,8 +2,7 @@ import { useSyncExternalStore } from "react";
 
 /*
  * Rescue 工作台外观偏好（存 localStorage，仅当前浏览器设备生效，与壁纸库一致）。
- * 默认项严格等于「当前原版外观」：RESCUE_SEED 靛蓝 + 跟随面板深浅色 + 无壁纸 + 无磨砂，
- * 任何时候点「恢复默认外观」都能一键回到原样。
+ * 默认「跟随面板」种子色（palette="panel"），任何时候点「恢复默认外观」一键回到默认。
  */
 
 export type RescuePaletteId =
@@ -13,10 +12,7 @@ export type RescuePaletteId =
   | "pine"
   | "amber"
   | "graphite"
-  | "custom"
-  | "rose"
-  | "paper"
-  | "oled";
+  | "custom";
 
 export type RescueModePref = "panel" | "light" | "dark";
 
@@ -56,7 +52,6 @@ export interface PalettePresetMeta {
   desc: string;
   seed: string; // "panel" 时表示动态读取面板种子
   swatch: [string, string, string];
-  oled?: boolean;
 }
 
 export const RESCUE_PALETTE_PRESETS: PalettePresetMeta[] = [
@@ -100,7 +95,7 @@ export function normalizeAppearance(raw: unknown): RescueAppearance {
   const customSeed = typeof o.customSeed === "string" && /^#[0-9A-Fa-f]{6}$/.test(o.customSeed.trim())
     ? o.customSeed.trim().toUpperCase() : "#0B57D0";
   const mode = o.mode === "light" || o.mode === "dark" ? o.mode : "panel";
-  const wallpaper = typeof o.wallpaper === "boolean" ? o.wallpaper : false;
+  const wallpaper = typeof o.wallpaper === "boolean" ? o.wallpaper : DEFAULT_RESCUE_APPEARANCE.wallpaper;
   const frost = typeof o.frost === "boolean" ? o.frost : false;
   const wallpaperOpacity = clampWallpaperOpacity(typeof o.wallpaperOpacity === "number"
     ? o.wallpaperOpacity : DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity);
@@ -226,67 +221,13 @@ export function ensureContrastVars(vars: Record<string, string>): void {
   }
 }
 
-/** 给定已解析的调色板变量与当前模式/壁纸参数，叠加 OLED 纯黑覆盖与气泡/蒙版 rgba 色值。 */
+/** 给定已解析的调色板变量与当前模式/壁纸参数，叠加对比度保护与气泡/蒙版 rgba 色值。 */
 export function decorateResolvedVars(
   a: RescueAppearance,
   isDark: boolean,
   baseVars: Record<string, string>,
 ): ResolvedRescueStyle {
-  const meta = presetById(a.palette, a.customSeed);
   const vars: Record<string, string> = { ...baseVars };
-  if (meta.oled && isDark) {
-    // OLED 纯黑：背景层纯黑、前景纯白高对比，保留主题色 accent 不刺眼。
-    vars["--monet-surface"] = "#000000";
-    vars["--monet-background"] = "#000000";
-    vars["--monet-surface-container-lowest"] = "#050505";
-    vars["--monet-surface-container-low"] = "#0B0B10";
-    vars["--monet-surface-container"] = "#121218";
-    vars["--monet-surface-container-high"] = "#1B1B24";
-    vars["--monet-surface-container-highest"] = "#262633";
-    vars["--monet-on-surface"] = "#F5F5FA";
-    vars["--monet-outline-variant"] = "#3A3A52";
-  } else if (a.palette === "paper") {
-    // 纸质护眼：浅色米白羊皮纸+暖墨字；深色暖炭纸（夜读灯色，不走冷蓝黑）。
-    if (!isDark) {
-      Object.assign(vars, {
-        "--monet-surface": "#F4F1EA",
-        "--monet-background": "#F4F1EA",
-        "--monet-surface-container-lowest": "#FCFBF7",
-        "--monet-surface-container-low": "#F9F6F0",
-        "--monet-surface-container": "#F1EDE4",
-        "--monet-surface-container-high": "#EAE5DA",
-        "--monet-surface-container-highest": "#E2DCCD",
-        "--monet-on-surface": "#2D2A26",
-        "--monet-on-background": "#2D2A26",
-        "--monet-on-surface-variant": "#6B645A",
-        "--monet-outline-variant": "#DED7C9",
-        "--monet-outline": "#BDB3A0",
-        "--monet-primary": "#8C5B3F",
-        "--monet-on-primary": "#FFFFFF",
-        "--monet-primary-container": "#EFE3D2",
-        "--monet-on-primary-container": "#3B2A1E",
-      });
-    } else {
-      Object.assign(vars, {
-        "--monet-surface": "#24211C",
-        "--monet-background": "#24211C",
-        "--monet-surface-container-lowest": "#2C2923",
-        "--monet-surface-container-low": "#312E27",
-        "--monet-surface-container": "#38352D",
-        "--monet-surface-container-high": "#423E35",
-        "--monet-surface-container-highest": "#4D493F",
-        "--monet-on-surface": "#E8E2D6",
-        "--monet-on-background": "#E8E2D6",
-        "--monet-on-surface-variant": "#B0A797",
-        "--monet-outline-variant": "#3F3B32",
-        "--monet-outline": "#6E6658",
-        "--monet-primary": "#D4A373",
-        "--monet-on-primary": "#2B1D0E",
-        "--monet-primary-container": "#4A3A28",
-        "--monet-on-primary-container": "#F3E3CE",
-      });
-    }
-  }
   ensureContrastVars(vars);
   const surfaceHex = vars["--monet-surface"] || (isDark ? "#121318" : "#F7F8FC");
   const bubbleBase = vars["--monet-surface-container-lowest"] || surfaceHex;
