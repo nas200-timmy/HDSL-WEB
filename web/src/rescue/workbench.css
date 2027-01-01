@@ -3867,31 +3867,37 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .rw-secret-copy:hover { color: var(--monet-primary); }
 
 .rw-root .rescue-composer-input-wrap { position: relative; }
-.rw-root .rescue-composer-input.is-secret-masked {
+.rw-root textarea.chat-input.rescue-composer-input.is-secret-masked {
   color: transparent !important;
-  caret-color: var(--monet-primary);
+  -webkit-text-fill-color: transparent !important;
+  caret-color: var(--monet-primary) !important;
 }
-.rw-root .rescue-composer-input.is-secret-masked::placeholder { color: transparent !important; }
-.rw-root .rescue-composer-input.is-secret-masked::selection { background: transparent; }
-.rw-root .rescue-input-secret-overlay {
+.rw-root textarea.chat-input.rescue-composer-input.is-secret-masked::selection {
+  background: rgba(120, 120, 120, 0.25) !important;
+}
+.rw-root .rescue-composer-input-wrap .rescue-input-secret-overlay {
   position: absolute;
-  inset: 0;
+  left: 0;
+  top: 0;
   pointer-events: none;
   box-sizing: border-box;
-  padding: 8px 6px 10px;
-  font-family: inherit;
-  font-size: 14px;
-  line-height: 1.6;
+  margin: 0;
+  border: 0;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   overflow: hidden;
-  color: var(--monet-on-surface);
+  color: var(--monet-on-surface) !important;
   background: transparent;
   border-radius: 0;
+  z-index: 2;
 }
-.rw-root .rw-input-secret-blur {
-  filter: blur(6px);
-  user-select: none;
+.rw-root .rescue-input-secret-overlay .rw-input-secret-blur {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  background-color: color-mix(in srgb, var(--monet-on-surface) 28%, var(--monet-surface-container-lowest)) !important;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 .rw-root .rw-input-secret-bar {
   display: flex;

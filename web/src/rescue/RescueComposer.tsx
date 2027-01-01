@@ -6,7 +6,7 @@
  * 父组件需要读取/回填文本（发送、撤回回填）时通过 ref 的 imperative handle 同步访问。
  */
 import {
-  forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
+  forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
 } from "react";
 import { ArrowForwardIcon } from "../components/icons";
 import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS } from "../pages/chat/attachmentLimits";
@@ -74,15 +74,16 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
   const overlayRef = useRef<HTMLDivElement>(null);
   const [secretRevealed, setSecretRevealed] = useState(false);
   const draftHasSecret = useMemo(() => hasSecret(draft), [draft]);
+  const isMasking = draftHasSecret && !secretRevealed;
   const secretOverlay = useMemo(() => {
-    if (!draftHasSecret || secretRevealed) return null;
+    if (!isMasking) return null;
     const matches = findSecrets(draft);
     if (matches.length === 0) return null;
     const nodes: React.ReactNode[] = [];
     let cursor = 0;
     matches.forEach((m, i) => {
       if (m.start > cursor) nodes.push(draft.slice(cursor, m.start));
-      // 用毛玻璃模糊原文（不改变字符数/宽度，光标与换行位置 100% 对齐，截图录屏不可读）
+      // 保留原字符参与排版（宽度 100% 一致），文字设为透明并由不透明色块盖死：既不露字形也不漏像素
       nodes.push(
         <span key={i} className="rw-input-secret-blur">
           {m.value}
@@ -92,7 +93,36 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
     });
     if (cursor < draft.length) nodes.push(draft.slice(cursor));
     return nodes;
-  }, [draft, draftHasSecret, secretRevealed]);
+  }, [draft, isMasking]);
+
+  // 把 overlay 的字体、内边距、尺寸与滚动位置强制同步为真实 textarea 的计算样式，
+  // 彻底避免 CSS 优先级覆盖导致的 padding/font-size 不一致与重影。
+  useLayoutEffect(() => {
+    if (!isMasking) return;
+    const sync = () => {
+      const ta = textareaRef.current;
+      const ov = overlayRef.current;
+      if (!ta || !ov) return;
+      const cs = window.getComputedStyle(ta);
+      ov.style.fontFamily = cs.fontFamily;
+      ov.style.fontSize = cs.fontSize;
+      ov.style.fontWeight = cs.fontWeight;
+      ov.style.fontStyle = cs.fontStyle;
+      ov.style.lineHeight = cs.lineHeight;
+      ov.style.letterSpacing = cs.letterSpacing;
+      ov.style.wordSpacing = cs.wordSpacing;
+      ov.style.padding = cs.padding;
+      ov.style.textIndent = cs.textIndent;
+      ov.style.tabSize = cs.tabSize;
+      ov.style.width = ta.clientWidth + "px";
+      ov.style.height = ta.clientHeight + "px";
+      ov.scrollTop = ta.scrollTop;
+      ov.scrollLeft = ta.scrollLeft;
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [draft, isMasking]);
   const composingRef = useRef(false);
   const lastEscAtRef = useRef(0);
 
