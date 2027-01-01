@@ -138,6 +138,15 @@ function extractPinnedIds(raw: unknown): string[] {
   return out;
 }
 
+/// 工作台默认由实例页在新标签页打开：优先直接关闭本标签回到原面板页；
+/// 浏览器拦截关闭（如直接输入 URL / 书签打开）时再回退到当前标签跳回实例列表。
+function backToPanelOrClose(): void {
+  window.close();
+  window.setTimeout(() => {
+    window.location.href = withBase("/instances?view=tui&brand=minimax");
+  }, 150);
+}
+
 function listFrom(raw: unknown, keys: string[]): Record<string, unknown>[] {
   if (Array.isArray(raw)) return raw.map(rec);
   const o = rec(raw);
@@ -1322,7 +1331,7 @@ export function MinimaxWorkbench() {
           onLoginClick={openLoginModal}
           onLogout={() => { void handleLogout(); }}
           onRefresh={() => { void loadSessions(); void loadModels(); void loadAccount(); }}
-          onBackToPanel={() => { window.location.href = withBase("/instances?view=tui&brand=minimax"); }}
+          onBackToPanel={backToPanelOrClose}
         />
 
         <main className={`mm-main-card${!activeSessionId && messages.length === 0 ? " is-home" : ""}`}>
@@ -1340,7 +1349,7 @@ export function MinimaxWorkbench() {
               )}
               <IconBtn
                 title="返回实例列表"
-                onClick={() => { window.location.href = withBase("/instances?view=tui&brand=minimax"); }}
+                onClick={backToPanelOrClose}
               >
                 <IconArrowLeft size={18} />
               </IconBtn>

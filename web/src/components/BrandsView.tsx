@@ -2739,9 +2739,9 @@ function InstancesCard({
                         className="btn btn-raised"
                         style={{ height: 28, padding: "0 10px", whiteSpace: "nowrap", flex: "none", fontSize: 12 }}
                         aria-label="工作台"
-                        title="打开 MiniMax 网页工作台（面板自带磨砂界面，支持流式对话、权限审批、问卷与模型管理）"
+                        title="在新标签页打开 MiniMax 网页工作台（面板自带磨砂界面，支持流式对话、权限审批、问卷与模型管理）"
                         disabled={installing || disabled}
-                        onClick={() => { window.location.href = withBase(`/minimax/${inst.id}`); }}
+                        onClick={() => { window.open(withBase(`/minimax/${inst.id}`), "_blank", "noopener"); }}
                       >
                         工作台
                       </button>

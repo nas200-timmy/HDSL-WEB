@@ -2,6 +2,8 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+- **MiniMax 工作台改为独立浏览器标签页打开**：实例页（`BrandsView`）MiniMax「工作台」按钮原先 `window.location.href` 把面板原地跳到 `/minimax/:id`，现与其他实例版本的「打开」一致改为 `window.open(withBase(...), "_blank", "noopener")` 新标签页打开，原面板页停留不动。工作台内左上角「返回实例列表」与侧栏 `onBackToPanel` 改为优先 `window.close()` 关闭当前工作台标签回到原面板标签，浏览器拦截关闭（直接输入 URL / 书签进入）时在 150ms 后回退跳转到 `/instances?view=tui&brand=minimax`。
+
 - **MiniMax 工作台时间线：修复流式刷新冲掉展开状态与滚动乱跳/锁不住**：此前 `turnModel` 活动分组 React `key` 拼了 `chunks.length` 和 `snapshot.length`，每 2.5s 轮询合并或追加工具/正文都会换 key，导致 `ActivityGroup`/`ToolRow` 被卸载重建、用户展开的卡片自动收起；同时底部吸附只看最后一条消息的正文/思考长度与工具数量（工具参数/结果增长不触发跟随，攒到下一条又猛跳到底），且 `onScroll` 把布局高度变化、程序滚动、原生锚定位移都当作用户滚动重设 `stickRef`，用户滚轮上翻或点开卡片后常被拽回底部。现修复：1) 分组 key 改为只依赖组内首个条目的稳定 key、工具行 entry key 改为消息与下标定位（不随工具 id 回填变化），`expandSeq` 批量展开改为提交前同步状态（无晚一帧闪烁）。2) 新增纯函数模块 `scrollFollow.ts`：用户 `wheel`（向上立即解除吸附）/触摸/键盘/滚动条拖拽才参与 `stickRef` 更新，程序滚动与内容高度变化不改变吸附状态；只有用户回到距底 ≤24px 或点「回到底部」才恢复吸附。3) 所有思考/工具/分组/全展开头按钮点击经 `preserveAnchor` 在 `useLayoutEffect` 绘制前补偿 `scrollTop`，使按钮屏幕位置不动（实测 `topDelta=0`），并解除跟随让位于阅读；配合 `ResizeObserver` 在吸附态处理图片/异步内容撑高，`.mm-timeline` 设 `overflow-anchor: none` 防止浏览器原生滚动锚定叠加干扰。已用真实 Chromium + React 测试页验证展开不丢、滚动锁定与恢复，补 `minimaxScrollFollow.test.ts` 与 `minimaxTurnModel.test.ts` 稳定性用例，顺手清理 `package.json` 指向已删测试的 `test:interleaved` 脚本。
 
 - **聊天排查留底落库与 DeepSeek 官方搜索前置校验修复**：
