@@ -171,12 +171,19 @@ public final class ChatTurnManager {
         return tokens;
     }
 
-    /// 本轮搜索服务商：显式传入优先，否则跟随聊天设置。开了搜索就要求服务商已知且有 key。
-    private String validatedProvider(@Nullable String requested, boolean search)
-            throws ChatException {
+    private boolean isDeepseekSession(ChatStore.Session session) throws SQLException {
+        ChatStore.Assistant assistant = store.assistant(session.assistantId());
+        return assistant != null
+                && ChatEndpoints.DEEPSEEK_ANTHROPIC.equals(assistant.protocol());
+    }
+
+    /// 本轮搜索服务商：显式传入优先，否则跟随聊天设置。普通搜索要求服务商已知且有 key；
+    /// DeepSeek 官方预设走服务端 deepseek_web_search，不依赖面板搜索服务商的 key。
+    private String validatedProvider(@Nullable String requested, boolean search,
+                                     boolean deepseekServerSearch) throws ChatException {
         String provider = requested == null || requested.isBlank()
                 ? settings.searchProvider() : requested.trim();
-        if (search) {
+        if (search && !deepseekServerSearch) {
             if (!ChatSearchService.isKnownProvider(provider)) {
                 throw new ChatException(400, "search_provider_unknown",
                         "unknown search provider: " + provider);
@@ -214,7 +221,7 @@ public final class ChatTurnManager {
                         @Nullable String searchProvider)
             throws ChatException, SQLException, IOException {
         ChatStore.Session session = requireSession(sessionId);
-        String provider = validatedProvider(searchProvider, search);
+        String provider = validatedProvider(searchProvider, search, isDeepseekSession(session));
         String key = requestId == null || requestId.isBlank() ? null : sessionId + "|" + requestId;
         if (key != null) {
             RecentTurn previous = recent.get(key);
@@ -336,7 +343,7 @@ public final class ChatTurnManager {
         ChatStore.Session session = requireSession(sessionId);
         boolean searchEnabled = search != null
                 ? search : searchSessions.getOrDefault(sessionId, false);
-        String provider = validatedProvider(searchProvider, searchEnabled);
+        String provider = validatedProvider(searchProvider, searchEnabled, isDeepseekSession(session));
         String key = requestId == null || requestId.isBlank() ? null : sessionId + "|" + requestId;
         if (key != null) {
             RecentTurn previous = recent.get(key);
@@ -1706,6 +1713,7 @@ public final class ChatTurnManager {
             if (turn.finished || turn.cancelled) {
                 return;
             }
+            turn.rawText.append(delta);
             turn.acc.appendText(delta);
             flush(turn, false);
             snapshot(turn);
@@ -1720,6 +1728,7 @@ public final class ChatTurnManager {
             if (turn.finished || turn.cancelled) {
                 return;
             }
+            turn.rawReasoning.append(delta);
             turn.acc.appendReasoning(delta);
             flush(turn, false);
             snapshot(turn);
@@ -1800,6 +1809,7 @@ public final class ChatTurnManager {
                 store.updateMessage(turn.messageId, finalText, finalReasoning,
                         status, usageJson(turn), false);
                 store.updateParts(turn.messageId, PartsPipeline.toJson(finalParts).toString());
+                store.updateRawTrace(turn.messageId, rawTraceJson(turn, status, reason));
                 persistDeepseek(turn);
                 if (turn.generatedTitle != null) {
                     store.setTitleIfAuto(turn.sessionId, turn.generatedTitle);
@@ -1905,6 +1915,37 @@ public final class ChatTurnManager {
         turn.lastFlush = now;
     }
 
+    private static final int RAW_TRACE_LIMIT = 500_000;
+
+    private String rawTraceJson(ActiveTurn turn, String status, @Nullable String reason) {
+        String rawText;
+        String rawReasoning;
+        synchronized (turn.lock) {
+            rawText = turn.rawText.toString();
+            rawReasoning = turn.rawReasoning.toString();
+        }
+        JsonObject trace = new JsonObject();
+        trace.addProperty("version", 1);
+        trace.addProperty("storedAt", System.currentTimeMillis());
+        trace.addProperty("model", turn.resolved.model());
+        trace.addProperty("protocol", turn.resolved.protocol().id());
+        trace.addProperty("account", turn.resolved.account());
+        trace.addProperty("status", status);
+        trace.addProperty("finishReason", turn.finishReason == null ? "" : turn.finishReason);
+        trace.addProperty("finishDetail", reason == null ? "" : reason);
+        trace.addProperty("rawTextLength", rawText.length());
+        trace.addProperty("rawReasoningLength", rawReasoning.length());
+        trace.addProperty("rawText", capRawTrace(rawText));
+        trace.addProperty("rawReasoning", capRawTrace(rawReasoning));
+        return trace.toString();
+    }
+
+    private static String capRawTrace(String text) {
+        if (text.length() <= RAW_TRACE_LIMIT) return text;
+        return text.substring(0, RAW_TRACE_LIMIT)
+                + "\n...[raw_trace 截断，原始长度 " + text.length() + "]";
+    }
+
     private void snapshot(ActiveTurn turn) {
         long now = System.currentTimeMillis();
         if (now - turn.lastSnapshot < 1000) {
@@ -1916,6 +1957,7 @@ public final class ChatTurnManager {
             store.updateMessage(turn.messageId, PartsPipeline.derivedText(view), PartsPipeline.derivedReasoning(view),
                     "streaming", null, false);
             store.updateParts(turn.messageId, PartsPipeline.toJson(view).toString());
+            store.updateRawTrace(turn.messageId, rawTraceJson(turn, "streaming", null));
         } catch (SQLException e) {
             org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
                     "Could not snapshot chat message " + turn.messageId, e);
@@ -2144,6 +2186,8 @@ public final class ChatTurnManager {
         final int attemptNo;
         final Object lock = new Object();
         final TurnPartsBuilder acc = new TurnPartsBuilder();
+        final StringBuilder rawText = new StringBuilder();
+        final StringBuilder rawReasoning = new StringBuilder();
         volatile boolean finished;
         volatile boolean cancelled;
         volatile InputStream upstream;

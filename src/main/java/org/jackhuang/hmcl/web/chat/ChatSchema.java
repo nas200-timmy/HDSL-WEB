@@ -124,6 +124,7 @@ final class ChatSchema {
         // Apply incremental columns that older H2 files may lack (idempotent).
         addColumnIfMissing(h2, "chat_session", "reasoning_level", "TEXT");
         addColumnIfMissing(h2, "chat_message", "parts_json", "TEXT");
+        addColumnIfMissing(h2, "chat_message", "raw_trace_json", "TEXT");
         addColumnIfMissing(h2, "chat_assistant", "preset", "TEXT");
         addColumnIfMissing(h2, "chat_assistant", "protocol", "TEXT");
         addColumnIfMissing(h2, "chat_session", "title_auto", "BIGINT NOT NULL DEFAULT 1");

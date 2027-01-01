@@ -1024,7 +1024,9 @@ POST   /api/chat/sessions               // body 带 assistantId
 - 流式解析：`server_tool_use`、`web_search_tool_result`、`web_fetch_tool_result`、
   `citations_delta`、`signature_delta`、`message_delta.title`。
 - 搜索完全走官方服务端工具，不读 `ChatSettings.searchProvider/searchKeys`，也不跑
-  `ChatSearchService` 的预搜索或客户端 `search_web` / `scrape_web`。
+  `ChatSearchService` 的预搜索或客户端 `search_web` / `scrape_web`。开启搜索时只要求账户是
+  DeepSeek 账户，不校验博查等面板搜索服务商 key（`validatedProvider` 对 `deepseek-anthropic`
+  预设豁免服务商 key 检查，`send` 与 `regenerate` 一致）。
 - 扩展字段返回 400 时降级一次：去掉搜索和标题重试，不静默换供应商。
 
 ### 21.3 展示与存储
@@ -1033,6 +1035,16 @@ POST   /api/chat/sessions               // body 带 assistantId
   `chat_message.blocks_json/sources_json/latest_reminder`、
   `chat_attachment.remote_file_id/remote_file_purpose/remote_uploaded_at`。
 - `blocks_json` 保留服务端原生块，历史只回传正文与带签名的 `read_link`；搜索/思考不回传。
+
+- **排查留底列 `chat_message.raw_trace_json`**：助手回合结束与流式周期快照时写入，只落库供 SQL 直查，
+  **不下发前端 `messageJson`、不进模型上下文、不随普通导出展示**，保证界面干净。JSON 字段：
+  `version`、`storedAt`、`model`、`protocol`、`account`、`status`、`finishReason`、`finishDetail`、
+  `rawTextLength`、`rawReasoningLength`、`rawText`（上游 `text_delta` 原样拼接，未经任何清洗，含模型
+  写出的 `<invoke>`/`<mm:think>` 与后端追加引用角标之前的原文）、`rawReasoning`；单字段上限 50 万字符，
+  超出截断并注明。排查模型“原始到底吐了什么”时对比 `raw_trace_json.rawText` 与 `content` 即可。
+- **旧格式 `parts_json` 读取归一化**：历史已写入旧格式（`tool_calls` 段与缺 `name` 的 `tool` 结果段分离）
+  的消息，`ChatService.messageJson` 下发前经 `PartsPipeline.normalizeStored` 把 `name`/`arguments`
+  按 `id` 合并进对应 `tool` 段（无配对结果的调用补 error 工具段），纯读取转换不改库，界面工具卡正常显示名称与查询词。
 - `sources_json` 存展示用的来源与 `read_link` 轮次，`ChatService.messageJson()` 映射成现有的
   `sources` / `tools` 字段，前端复用现有来源 chips。
 - 正文引用按 chat-demo 的 `[citation:N]` 标记追加；`Markdown.tsx` 用来源数组换成链接。

@@ -16,7 +16,9 @@ import com.google.gson.JsonParser;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -122,6 +124,116 @@ final class PartsPipeline {
         JsonArray arr = new JsonArray();
         for (ChatPart p : parts) arr.add(p.toJson());
         return arr;
+    }
+
+    /// 读取时把旧格式 parts（tool_calls 与无名 tool 结果段分离）归一化为现行自包含段，
+    /// 不改写库、不影响新格式；旧 tool 段按 id 补回 name/arguments/status，避免前端显示无名工具卡。
+    static JsonArray normalizeStored(JsonArray arr) {
+        Map<String, JsonObject> callById = new HashMap<>();
+        Map<String, JsonObject> toolById = new HashMap<>();
+        boolean legacy = false;
+        for (JsonElement el : arr) {
+            if (!el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            String type = str(o, "type");
+            if ("tool_calls".equals(type)) {
+                legacy = true;
+                JsonElement calls = o.get("calls");
+                if (calls != null && calls.isJsonArray()) {
+                    for (JsonElement c : calls.getAsJsonArray()) {
+                        if (c.isJsonObject()) {
+                            String id = str(c.getAsJsonObject(), "id");
+                            if (!id.isEmpty()) callById.putIfAbsent(id, c.getAsJsonObject());
+                        }
+                    }
+                }
+            } else if ("tool".equals(type)) {
+                JsonObject tool = o;
+                String id = str(tool, "id");
+                if (!id.isEmpty()) toolById.putIfAbsent(id, tool);
+                if (str(tool, "name").isEmpty()) legacy = true;
+            } else if (!"thinking".equals(type) && !"text".equals(type) && !"notice".equals(type)) {
+                legacy = true;
+            }
+        }
+        if (!legacy) return arr.deepCopy();
+
+        JsonArray out = new JsonArray();
+        for (JsonElement el : arr) {
+            if (!el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            String type = str(o, "type");
+            switch (type) {
+                case "tool_calls" -> {
+                    JsonElement calls = o.get("calls");
+                    if (calls != null && calls.isJsonArray()) {
+                        for (JsonElement c : calls.getAsJsonArray()) {
+                            if (!c.isJsonObject()) continue;
+                            JsonObject call = c.getAsJsonObject();
+                            String id = str(call, "id");
+                            if (!id.isEmpty() && toolById.containsKey(id)) continue;
+                            JsonObject tool = new JsonObject();
+                            tool.addProperty("type", "tool");
+                            tool.addProperty("id", id.isEmpty() ? "legacy-call-" + (out.size() + 1) : id);
+                            tool.addProperty("name", str(call, "name"));
+                            tool.addProperty("arguments", str(call, "arguments"));
+                            tool.addProperty("content", "");
+                            tool.addProperty("status", "error");
+                            out.add(tool);
+                        }
+                    }
+                }
+                case "tool" -> {
+                    JsonObject tool = new JsonObject();
+                    tool.addProperty("type", "tool");
+                    String id = str(o, "id");
+                    if (!id.isEmpty()) tool.addProperty("id", id);
+                    String name = str(o, "name");
+                    String arguments = str(o, "arguments");
+                    JsonObject call = id.isEmpty() ? null : callById.get(id);
+                    if (name.isEmpty() && call != null) {
+                        name = str(call, "name");
+                        if (arguments.isEmpty()) arguments = str(call, "arguments");
+                    }
+                    tool.addProperty("name", name);
+                    tool.addProperty("arguments", arguments);
+                    tool.addProperty("content", str(o, "content"));
+                    String status = o.has("status") && o.get("status").isJsonPrimitive()
+                            ? o.get("status").getAsString() : "done";
+                    tool.addProperty("status", status);
+                    if (o.has("hits") && o.get("hits").isJsonPrimitive()) {
+                        try {
+                            tool.addProperty("hits", o.get("hits").getAsInt());
+                        } catch (RuntimeException ignored) { }
+                    }
+                    if (o.has("sources") && o.get("sources").isJsonArray()) {
+                        tool.add("sources", o.getAsJsonArray("sources").deepCopy());
+                    }
+                    if (o.has("durationMs") && o.get("durationMs").isJsonPrimitive()) {
+                        tool.add("durationMs", o.get("durationMs"));
+                    }
+                    out.add(tool);
+                }
+                case "thinking", "text", "notice" -> {
+                    JsonObject clean = new JsonObject();
+                    clean.addProperty("type", type);
+                    if (!str(o, "id").isEmpty()) clean.addProperty("id", str(o, "id"));
+                    clean.addProperty("text", str(o, "text"));
+                    if (o.has("durationMs") && o.get("durationMs").isJsonPrimitive()) {
+                        clean.add("durationMs", o.get("durationMs"));
+                    } else if (o.has("startedAt") && o.has("endedAt")
+                            && o.get("startedAt").isJsonPrimitive() && o.get("endedAt").isJsonPrimitive()) {
+                        try {
+                            long dur = Math.max(0, o.get("endedAt").getAsLong() - o.get("startedAt").getAsLong());
+                            clean.addProperty("durationMs", dur);
+                        } catch (RuntimeException ignored) { }
+                    }
+                    out.add(clean);
+                }
+                default -> { }
+            }
+        }
+        return out;
     }
 
     static List<ChatPart> fromJsonString(@Nullable String json) {

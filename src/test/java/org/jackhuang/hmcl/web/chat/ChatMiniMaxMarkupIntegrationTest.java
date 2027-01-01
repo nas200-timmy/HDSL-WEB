@@ -117,6 +117,16 @@ class ChatMiniMaxMarkupIntegrationTest {
                 }
             }
             assertTrue(hasNotice, "伪工具调用应被替换为简洁提示段");
+            assertFalse(lastVariant.has("rawTrace") || lastVariant.has("rawTraceJson"),
+                    "排查留底字段不得下发前端");
+            String rawTraceJson = rawTraceFromDb(dataDir, lastVariant.get("id").getAsString());
+            assertNotNull(rawTraceJson, "数据库必须保留未清洗原文供排查");
+            JsonObject trace = JsonParser.parseString(rawTraceJson).getAsJsonObject();
+            String expectedRaw = "<mm:think>准备查看内容</mm:think>好的，我先整理一下。"
+                    + "<invoke name=\"shell_command\"><command>ls</command></invoke>\n</content>";
+            assertEquals(expectedRaw, trace.get("rawText").getAsString(),
+                    "raw_trace 里的 rawText 必须是上游 delta 原样拼接，不做任何清洗");
+            assertTrue(trace.get("rawTextLength").getAsInt() > stored.length());
 
             // 关键：伪工具不再触发任何回灌或伪造 user 消息，上游只收到一轮请求
             assertEquals(1, calls.get(), "伪工具文本不得触发执行或伪 user 回灌");
@@ -135,6 +145,18 @@ class ChatMiniMaxMarkupIntegrationTest {
         } finally {
             SettingsManager.settings().getAccounts().removeIf(a -> "mm-leak-fake".equals(a.key()));
             provider.stop(0);
+        }
+    }
+
+    private static String rawTraceFromDb(Path dataDir, String messageId) throws Exception {
+        String url = ChatSchema.h2Url(dataDir.resolve("chat").resolve("chat"));
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(url, "sa", "");
+             java.sql.PreparedStatement st = c.prepareStatement(
+                     "SELECT raw_trace_json FROM chat_message WHERE id=?")) {
+            st.setString(1, messageId);
+            try (java.sql.ResultSet rs = st.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
         }
     }
 

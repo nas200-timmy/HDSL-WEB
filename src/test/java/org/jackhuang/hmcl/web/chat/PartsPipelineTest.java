@@ -115,4 +115,37 @@ class PartsPipelineTest {
         assertEquals("干净的旧正文", PartsPipeline.derivedText(parts));
         assertEquals("旧思考", PartsPipeline.derivedReasoning(parts));
     }
+
+    @Test
+    void normalizeStoredMergesLegacyToolCallsIntoSelfContainedTools() {
+        com.google.gson.JsonArray legacy = com.google.gson.JsonParser.parseString("""
+                [
+                  {"type":"thinking","text":"先搜一下","startedAt":1000,"endedAt":1450},
+                  {"type":"tool_calls","calls":[{"id":"c1","name":"search_web","arguments":"{\\"query\\":\\"深搜\\"}"}]},
+                  {"type":"tool","id":"c1","content":"{\\"items\\":[{\\"url\\":\\"https://a.example\\",\\"title\\":\\"A\\"}]}","hits":1},
+                  {"type":"tool_calls","calls":[{"id":"c-missing","name":"scrape_web","arguments":"{\\"url\\":\\"https://b.example\\"}"}]},
+                  {"type":"text","text":"最终结论"}
+                ]""").getAsJsonArray();
+
+        com.google.gson.JsonArray normalized = PartsPipeline.normalizeStored(legacy);
+        List<String> types = new ArrayList<>();
+        for (var el : normalized) types.add(el.getAsJsonObject().get("type").getAsString());
+        assertEquals(List.of("thinking", "tool", "tool", "text"), types);
+        assertEquals(450L, normalized.get(0).getAsJsonObject().get("durationMs").getAsLong());
+
+        com.google.gson.JsonObject firstTool = normalized.get(1).getAsJsonObject();
+        assertEquals("search_web", firstTool.get("name").getAsString());
+        assertEquals("{\"query\":\"深搜\"}", firstTool.get("arguments").getAsString());
+        assertEquals("done", firstTool.get("status").getAsString());
+        assertEquals(1, firstTool.get("hits").getAsInt());
+
+        com.google.gson.JsonObject unpaired = normalized.get(2).getAsJsonObject();
+        assertEquals("c-missing", unpaired.get("id").getAsString());
+        assertEquals("scrape_web", unpaired.get("name").getAsString());
+
+        // 新格式原样保留（深拷贝等价）
+        com.google.gson.JsonArray modern = PartsPipeline.toJson(List.of(
+                ChatPart.text("t1", "正文"), ChatPart.notice("n1", "hint", "提示")));
+        assertEquals(modern.toString(), PartsPipeline.normalizeStored(modern).toString());
+    }
 }

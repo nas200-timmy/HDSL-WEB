@@ -1267,7 +1267,7 @@ public final class ChatService {
             if (parts != null && !parts.isBlank()) {
                 JsonElement parsed = JsonParser.parseString(parts);
                 if (parsed.isJsonArray()) {
-                    json.add("parts", parsed);
+                    json.add("parts", PartsPipeline.normalizeStored(parsed.getAsJsonArray()));
                 } else {
                     json.add("parts", PartsPipeline.toJson(PartsPipeline.fromLegacy(message.content(), message.reasoning())));
                 }

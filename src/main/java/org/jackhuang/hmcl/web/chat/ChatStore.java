@@ -1261,7 +1261,7 @@ public final class ChatStore implements AutoCloseable {
         }
     }
 
-    /// 这一轮的完整工具链路（text / tool_calls / tool）。只在用户打开「保留检索记录」时写。
+    /// 助手回合的结构化 parts（thinking / text / tool / notice），每条助手消息都会写入。
     public synchronized void updateParts(String messageId, @Nullable String partsJson)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
@@ -1278,6 +1278,27 @@ public final class ChatStore implements AutoCloseable {
             statement.setString(1, messageId);
             try (ResultSet rs = statement.executeQuery()) {
                 return rs.next() ? rs.getString("parts_json") : null;
+            }
+        }
+    }
+
+    /// 排查留底：上游未清洗原始流文本与元数据，仅落库供 SQL 直查，不下发前端也不进模型上下文。
+    public synchronized void updateRawTrace(String messageId, @Nullable String rawTraceJson)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE chat_message SET raw_trace_json=? WHERE id=?")) {
+            statement.setString(1, rawTraceJson);
+            statement.setString(2, messageId);
+            statement.executeUpdate();
+        }
+    }
+
+    public synchronized @Nullable String rawTrace(String messageId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT raw_trace_json FROM chat_message WHERE id=?")) {
+            statement.setString(1, messageId);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() ? rs.getString("raw_trace_json") : null;
             }
         }
     }
