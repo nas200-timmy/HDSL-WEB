@@ -60,3 +60,13 @@ test("目录短名与时间格式稳定", () => {
   assert.equal(formatSidebarTime(new Date(2026, 11, 31, 20, 0).getTime(), noon), "昨天");
   assert.equal(formatSidebarTime(new Date(2026, 11, 20).getTime(), noon), "12-20");
 });
+
+test("同名工作区目录在侧栏分组里自动带上父目录区分", () => {
+  const s = buildSidebarSections([
+    sess("1", { workspaceDir: "/data/proj-a/workspace" }),
+    sess("2", { workspaceDir: "/data/proj-b/workspace" }),
+    sess("3", { workspaceDir: "/data/unique-dir" }),
+  ], "");
+  const labels = s.projects.map((g) => g.label).sort();
+  assert.deepEqual(labels, ["proj-a/workspace", "proj-b/workspace", "unique-dir"]);
+});

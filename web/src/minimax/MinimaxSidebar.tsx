@@ -3,6 +3,7 @@ import type { AccountState, SessionItem } from "./types";
 import { isAccountLoggedIn } from "./normalize";
 import { MmModal } from "./MinimaxUi";
 import { buildSidebarSections, formatSidebarTime } from "./sidebarModel";
+import { UserAvatarImage } from "./DefaultAvatars";
 import {
   IconArchive,
   IconArrowLeft,
@@ -212,7 +213,7 @@ export function MinimaxSidebar(props: Props) {
         role="button"
         tabIndex={0}
         className={`mm-side-item mm-session-row${isActive ? " active" : ""}${nested ? " nested" : ""}`}
-        title={`${s.title || "未命名任务"}${s.workspaceDir ? "\n" + s.workspaceDir : ""}`}
+        title={`${s.title || "未命名任务"}${ts ? "\n最近活跃 " + formatShortClock(ts) : ""}${s.workspaceDir ? "\n" + s.workspaceDir : ""}`}
         onClick={() => {
           setMenuState(null);
           props.onSelect(s.sessionId);
@@ -232,7 +233,6 @@ export function MinimaxSidebar(props: Props) {
         </span>
         <span className="mm-side-item-right" onClick={(e) => e.stopPropagation()}>
           {running && <span className="mm-row-spinner" title="运行中" />}
-          <span className="mm-side-item-time">{formatShortClock(ts)}</span>
           <span className="mm-side-item-hover-actions">
             <button
               type="button"
@@ -305,7 +305,7 @@ export function MinimaxSidebar(props: Props) {
           </button>
           <div className="mm-rail-spacer" />
           <button type="button" className="mm-rail-btn" title={loggedIn ? "账号与设置" : "登录账号"} onClick={() => (loggedIn ? setAccountMenuOpen((v) => !v) : props.onLoginClick())}>
-            <span className={`mm-rail-avatar${loggedIn ? " logged" : ""}`}><IconPerson size={14} /></span>
+            <span className={`mm-rail-avatar${loggedIn ? " logged" : ""}`}><UserAvatarImage size={24} /></span>
           </button>
           <button type="button" className="mm-rail-btn" title="外观与设置" onClick={props.onOpenAppearance}>
             <IconSettings size={17} />
@@ -329,9 +329,8 @@ export function MinimaxSidebar(props: Props) {
       ) : (
         <>
           <div className="mm-side-head">
-            <button type="button" className="mm-brand-home" title="回到新任务首页" onClick={() => props.onNewTask()}>
-              <MmLogoIcon size={21} className="mm-brand-mark" />
-              <span className="mm-brand-word">MiniMax Code</span>
+            <button type="button" className="mm-brand-icon-btn" title={`MiniMax Code · ${props.instanceName}（回到新任务首页）`} onClick={() => props.onNewTask()}>
+              <MmLogoIcon size={19} className="mm-brand-mark" />
             </button>
             <div className="mm-side-head-actions">
               <button type="button" className="mm-head-icon" title="搜索会话（Ctrl/⌘+K）" onClick={() => setSearchOpen(true)}>
@@ -486,8 +485,8 @@ export function MinimaxSidebar(props: Props) {
             <div className="mm-unofficial-note" title="本界面是第三方实现的前端，不是 MiniMax 官方客户端">MiniMax Code 非官方前端（第三方实现）</div>
             <div className="mm-account-bar">
               <button type="button" className="mm-account-trigger" onClick={() => setAccountMenuOpen((v) => !v)}>
-                <span className={`mm-avatar${loggedIn ? " logged" : ""}`}>
-                  <IconPerson size={15} />
+                <span className={`mm-avatar mm-avatar-img${loggedIn ? " logged" : ""}`}>
+                  <UserAvatarImage size={28} />
                   {loggedIn && <i className="mm-online-dot" />}
                 </span>
                 <span className="mm-account-info">

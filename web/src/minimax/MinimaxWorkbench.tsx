@@ -51,6 +51,7 @@ import { useMinimaxTheme } from "./theme";
 import { MinimaxSidebar } from "./MinimaxSidebar";
 import { MinimaxTimeline } from "./MinimaxTimeline";
 import { MinimaxComposer, type ComposerSendPayload } from "./MinimaxComposer";
+import { attachmentsToUpstreamPayload } from "./attachmentModel";
 import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
 import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
 import type { LastCompactionSummary } from "./ContextMeter";
@@ -659,13 +660,8 @@ export function MinimaxWorkbench() {
     return body;
   }, [currentModel]);
 
-  const attachmentsToUpstream = (p: ComposerSendPayload): Record<string, unknown>[] | undefined => {
-    if (p.attachments.length === 0) return undefined;
-    return p.attachments.map((a) => ({
-      meta: { file_name: a.fileName, mime_type: a.mimeType, size_bytes: a.size, attachment_type: "image" },
-      local: { data_url: a.dataUrl },
-    }));
-  };
+  const attachmentsToUpstream = (p: ComposerSendPayload): Record<string, unknown>[] | undefined =>
+    attachmentsToUpstreamPayload(p.attachments);
 
   const runPromptStream = useCallback((sid: string, body: Record<string, unknown>) => {
     if (promptControllersRef.current.has(sid)) {
@@ -748,7 +744,7 @@ export function MinimaxWorkbench() {
         void loadSessions();
       }
       const body: Record<string, unknown> = {
-        content: p.text,
+        content: p.text.trim() ? p.text : "请查看我上传的附件。",
         permission_mode: permissionMode,
       };
       const model = modelSelectionBody();
@@ -769,7 +765,7 @@ export function MinimaxWorkbench() {
     if (!activeSessionId) return;
     try {
       await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/queue`, {
-        content: p.text,
+        content: p.text.trim() ? p.text : "请查看我上传的附件。",
         model: modelSelectionBody(),
         attachments: attachmentsToUpstream(p),
       });
@@ -783,7 +779,7 @@ export function MinimaxWorkbench() {
     if (!activeSessionId) return;
     try {
       const q = await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/queue`, {
-        content: p.text,
+        content: p.text.trim() ? p.text : "请查看我上传的附件。",
         model: modelSelectionBody(),
         attachments: attachmentsToUpstream(p),
       });
@@ -1424,10 +1420,6 @@ export function MinimaxWorkbench() {
             sessionTitle={activeSession?.title ?? ""}
             workspace={activeSession?.workspaceDir ?? draftWorkspace}
             isDraft={!activeSessionId}
-            onPickSuggestion={(t) => {
-              setComposerText(t);
-              window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".mm-textarea")?.focus(), 50);
-            }}
             onForkMessage={handleForkMessage}
             onRewindMessage={(m) => setRewindTarget(m)}
           />
@@ -1467,6 +1459,12 @@ export function MinimaxWorkbench() {
             draftWorkspace={draftWorkspace}
             defaultWorkspace={serverStatus?.workspace || ""}
             onDraftWorkspaceChange={setDraftWorkspace}
+            onPickSuggestion={(t) => {
+              setComposerText(t);
+              window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".mm-textarea")?.focus(), 50);
+            }}
+            showSuggestions={!activeSessionId && messages.length === 0}
+            onStageFile={(fileName, mimeType, dataBase64) => api.stageAttachment({ fileName, mimeType, dataBase64 }).then((r) => ({ filePath: r.filePath }))}
           />
         </main>
 

@@ -34,6 +34,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -53,6 +54,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// - `POST .../{id}/stop` | `restart` — explicit lifecycle control
 /// - `GET  .../{id}/logs?tail=N` — stderr tail for diagnostics
 /// - `POST .../{id}/control` — whitelisted `account/*` JSON-RPC methods
+/// - `POST .../{id}/stage-attachment` — stages non-image attachment bytes into `.minimax/staged-attachments/`
 /// - `ANY  .../{id}/http/...` — tunneled HTTP (`desktopService/transport`) with
 ///   streaming SSE pass-through for `/events` and `SendMessage` streams.
 @NotNullByDefault
@@ -178,6 +180,13 @@ public final class MiniMaxWebApiServlet extends HttpServlet {
                     }
                     handleLinkPanelAccount(instanceId, request, response);
                 }
+                case "stage-attachment" -> {
+                    if (!"POST".equalsIgnoreCase(request.getMethod())) {
+                        Json.error(response, 405, "method not allowed");
+                        return;
+                    }
+                    handleStageAttachment(instanceId, request, response);
+                }
                 default -> Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
             }
         } catch (MiniMaxAppServerManager.MiniMaxException e) {
@@ -263,6 +272,40 @@ public final class MiniMaxWebApiServlet extends HttpServlet {
         } catch (IOException e) {
             String msg = e.getMessage() == null ? "同步面板账户失败" : e.getMessage();
             throw new MiniMaxAppServerManager.MiniMaxException(400, msg, e);
+        }
+    }
+
+    private void handleStageAttachment(String instanceId, HttpServletRequest request, HttpServletResponse response)
+            throws IOException, MiniMaxAppServerManager.MiniMaxException {
+        Path dataDir = manager.dataDirPath(instanceId);
+        byte[] body = readLimited(request.getInputStream(), MAX_REQUEST_BODY);
+        JsonObject json;
+        try {
+            JsonElement parsed = body.length == 0 ? new JsonObject() : JsonParser.parseString(
+                    new String(body, StandardCharsets.UTF_8));
+            if (!parsed.isJsonObject()) throw new IllegalArgumentException("请求体不是 JSON 对象");
+            json = parsed.getAsJsonObject();
+        } catch (Exception e) {
+            Json.error(response, 400, "请求体不是有效的 JSON");
+            return;
+        }
+        String fileName = json.get("fileName") instanceof com.google.gson.JsonPrimitive fn ? fn.getAsString() : null;
+        String mimeType = json.get("mimeType") instanceof com.google.gson.JsonPrimitive mt ? mt.getAsString() : null;
+        String dataBase64 = json.get("dataBase64") instanceof com.google.gson.JsonPrimitive db ? db.getAsString() : null;
+        try {
+            MiniMaxAttachmentStaging.StagedAttachment staged =
+                    MiniMaxAttachmentStaging.stage(dataDir, fileName, mimeType, dataBase64);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("filePath", staged.filePath());
+            out.put("fileName", staged.fileName());
+            out.put("mimeType", staged.mimeType());
+            out.put("size", staged.sizeBytes());
+            Json.write(response, out);
+        } catch (IllegalArgumentException e) {
+            Json.error(response, 400, e.getMessage() == null ? "附件参数无效" : e.getMessage());
+        } catch (IOException e) {
+            LOG.warning("Could not stage MiniMax attachment for " + instanceId + ": " + e.getMessage());
+            Json.error(response, 500, "暂存附件失败：" + (e.getMessage() == null ? "IO 错误" : e.getMessage()));
         }
     }
 

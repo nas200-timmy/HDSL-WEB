@@ -111,6 +111,31 @@ export function normalizeToolCall(raw: unknown): ToolCallItem {
   };
 }
 
+function normalizeMessageAttachments(raw: unknown): MessageItem["attachments"] {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: NonNullable<MessageItem["attachments"]> = [];
+  for (const item of raw) {
+    const a = rec(item);
+    const meta = rec(a.meta);
+    const local = rec(a.local);
+    const fileName = str(first(meta, "file_name", "fileName") ?? first(a, "file_name", "fileName")) || "附件";
+    const mimeType = str(first(meta, "mime_type", "mimeType") ?? first(a, "mime_type", "mimeType")) || "application/octet-stream";
+    const filePath = str(first(local, "file_path", "filePath") ?? first(a, "file_path", "filePath")) || undefined;
+    const dataUrlRaw = str(first(local, "data_url", "dataUrl") ?? first(a, "data_url", "preview_url")) || undefined;
+    const dataUrl = dataUrlRaw && dataUrlRaw.startsWith("data:image/") ? dataUrlRaw : undefined;
+    const sizeRaw = num(first(meta, "size_bytes", "sizeBytes") ?? first(a, "size_bytes", "file_size", "size"));
+    out.push({
+      fileName,
+      mimeType,
+      filePath,
+      sizeBytes: sizeRaw > 0 ? sizeRaw : undefined,
+      dataUrl,
+      isImage: mimeType.toLowerCase().startsWith("image/"),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function normalizeMessage(raw: unknown): MessageItem {
   const o = rec(raw);
   const cu = extractContextUsage(o);
@@ -171,6 +196,7 @@ export function normalizeMessage(raw: unknown): MessageItem {
     deliverables,
     canFork: bool(actions.fork),
     canRewind: bool(actions.rewind),
+    attachments: normalizeMessageAttachments(o.attachments),
   };
 }
 

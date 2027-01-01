@@ -112,7 +112,6 @@ export function ContextMeter(props: Props) {
             />
           )}
         </svg>
-        {pct !== null && <span className="mm-context-meter-pct">{pct}%</span>}
       </button>
 
       {open && (

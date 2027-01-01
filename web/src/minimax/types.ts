@@ -96,6 +96,16 @@ export interface MessageItem {
   deliverables: string[];
   canFork: boolean;
   canRewind: boolean;
+  attachments?: MessageAttachmentItem[];
+}
+
+export interface MessageAttachmentItem {
+  fileName: string;
+  mimeType: string;
+  filePath?: string;
+  sizeBytes?: number;
+  dataUrl?: string;
+  isImage: boolean;
 }
 
 export interface PermissionItem {

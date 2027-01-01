@@ -6,21 +6,23 @@ import { ContextMeter, type LastCompactionSummary } from "./ContextMeter";
 import { MinimaxModelPicker } from "./MinimaxModelPicker";
 import {
   IconArrowUp,
+  IconChevronRight,
   IconClose,
+  IconCode,
+  IconEdit,
+  IconFile,
   IconFolder,
-  IconImage,
+  IconGlobe,
+  IconLaptop,
   IconPlus,
   IconRefresh,
+  IconSliders,
   IconStopSquare,
+  IconWrench,
 } from "./MinimaxIcons";
 
-export interface PendingAttachment {
-  id: string;
-  fileName: string;
-  mimeType: string;
-  dataUrl: string;
-  size: number;
-}
+import { arrayBufferToBase64, attachmentTypeLabel, formatFileSize, guessMimeType, isImageMime, type PendingAttachment } from "./attachmentModel";
+export type { PendingAttachment } from "./attachmentModel";
 
 export interface ComposerSendPayload {
   text: string;
@@ -55,8 +57,20 @@ interface Props {
   draftWorkspace: string;
   defaultWorkspace: string;
   onDraftWorkspaceChange: (v: string) => void;
+  onPickSuggestion: (text: string) => void;
+  showSuggestions: boolean;
+  onStageFile: (fileName: string, mimeType: string, dataBase64: string) => Promise<{ filePath: string }>;
   placeholder?: string;
 }
+
+const HOME_SUGGESTIONS: { label: string; kind: string; text: string }[] = [
+  { label: "3D 网页", kind: "globe", text: "请帮我在当前工作目录实现一个精致的 3D 交互网页（如产品展示或创意视觉场景），直接创建可运行的页面文件并说明如何预览。" },
+  { label: "代码审查", kind: "code", text: "请审查当前工作区最近的代码改动和核心模块，找出潜在缺陷与风险点，给出可执行的修改建议。" },
+  { label: "修 Bug", kind: "wrench", text: "请排查当前工作区明显的报错或异常行为，定位根因并直接修复，运行相关测试验证。" },
+  { label: "写测试", kind: "file", text: "请为核心模块补充自动化测试用例，并运行测试确认全部通过。" },
+  { label: "写文档", kind: "edit", text: "请阅读当前项目的代码结构与 README，整理一份清晰的模块说明与上手文档写入工作区。" },
+  { label: "实用脚本", kind: "sliders", text: "请编写一个实用的本地小工具脚本（如批量整理文件或数据统计），说明用法并做一次安全试运行。" },
+];
 
 function ShieldIcon({ size = 13 }: { size?: number }) {
   return (
@@ -74,6 +88,7 @@ export function MinimaxComposer(props: Props) {
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const suggestScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -101,35 +116,72 @@ export function MinimaxComposer(props: Props) {
 
   const pickFiles = (files: FileList | File[]) => {
     const list = Array.from(files);
-    let added = 0;
+    if (list.length === 0) return;
     for (const file of list) {
-      if (!file.type.startsWith("image/")) {
-        toast("info", "当前仅支持附加图片文件；普通文件可在消息里用路径引用");
+      const mime = guessMimeType(file.name, file.type);
+      const img = isImageMime(mime, file.name);
+      if (file.size <= 0) {
+        toast("error", `文件「${file.name}」为空文件，无法上传`);
         continue;
       }
-      if (file.size > 8 * 1024 * 1024) {
+      if (img && file.size > 8 * 1024 * 1024) {
         toast("error", `图片 ${file.name} 超过 8MB 上限`);
         continue;
       }
-      if (attachments.length + added >= 6) {
-        toast("info", "单次最多附加 6 张图片");
-        break;
+      if (!img && file.size > 16 * 1024 * 1024) {
+        toast("error", `文件 ${file.name} 超过 16MB 上限`);
+        continue;
       }
-      added++;
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      if (img) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          if (!dataUrl) return;
+          setAttachments((prev) => {
+            if (prev.length >= 10 || prev.some((a) => a.fileName === file.name && a.size === file.size)) return prev;
+            return [...prev, { id, fileName: file.name, mimeType: mime, dataUrl, size: file.size }];
+          });
+        };
+        reader.readAsDataURL(file);
+        continue;
+      }
+
+      setAttachments((prev) => {
+        if (prev.length >= 10 || prev.some((a) => a.fileName === file.name && a.size === file.size)) {
+          toast("info", prev.length >= 10 ? "单次最多附加 10 个文件" : `「${file.name}」已在附件列表中`);
+          return prev;
+        }
+        return [...prev, { id, fileName: file.name, mimeType: mime, size: file.size, uploading: true }];
+      });
       const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = typeof reader.result === "string" ? reader.result : "";
-        if (!dataUrl) return;
-        setAttachments((prev) => {
-          if (prev.length >= 6 || prev.some((a) => a.fileName === file.name && a.size === file.size)) return prev;
-          return [...prev, { id: `${Date.now()}-${Math.random()}`, fileName: file.name, mimeType: file.type, dataUrl, size: file.size }];
-        });
+      reader.onerror = () => {
+        toast("error", `读取文件 ${file.name} 失败`);
+        setAttachments((prev) => prev.filter((a) => a.id !== id));
       };
-      reader.readAsDataURL(file);
+      reader.onload = () => {
+        const buf = reader.result instanceof ArrayBuffer ? reader.result : null;
+        if (!buf) return;
+        const dataBase64 = arrayBufferToBase64(buf);
+        props.onStageFile(file.name, mime, dataBase64)
+          .then((res) => {
+            setAttachments((prev) => prev.map((a) => (a.id === id ? { ...a, uploading: false, stagedPath: res.filePath } : a)));
+          })
+          .catch((e) => {
+            toast("error", `上传文件 ${file.name} 失败：` + (e as Error).message);
+            setAttachments((prev) => prev.filter((a) => a.id !== id));
+          });
+      };
+      reader.readAsArrayBuffer(file);
     }
   };
 
   const makePayload = (): ComposerSendPayload | null => {
+    if (attachments.some((a) => a.uploading)) {
+      toast("info", "文件正在上传，请稍候片刻再发送");
+      return null;
+    }
     const t = props.text.trim();
     if (!t && attachments.length === 0) return null;
     return { text: t, attachments };
@@ -185,24 +237,11 @@ export function MinimaxComposer(props: Props) {
   };
 
   const effortOptions = props.currentModel?.effortOptions ?? [];
+  const uploading = attachments.some((a) => a.uploading);
   const hasText = Boolean(props.text.trim()) || attachments.length > 0;
 
   return (
     <div className="mm-composer-outer">
-      {props.isDraft && (
-        <div className="mm-home-workspace">
-          <IconFolder size={13} />
-          <span className="mm-hw-label">工作目录</span>
-          <input
-            type="text"
-            value={props.draftWorkspace}
-            placeholder={props.defaultWorkspace ? `默认 ${props.defaultWorkspace}` : "输入工作目录绝对路径"}
-            title={props.draftWorkspace || props.defaultWorkspace}
-            onChange={(e) => props.onDraftWorkspaceChange(e.target.value)}
-          />
-        </div>
-      )}
-
       <div
         className={`mm-composer${dragOver ? " drag-over" : ""}`}
         onDragOver={(e) => {
@@ -220,14 +259,23 @@ export function MinimaxComposer(props: Props) {
           if (e.dataTransfer.files && e.dataTransfer.files.length > 0) pickFiles(e.dataTransfer.files);
         }}
       >
-        {dragOver && <div className="mm-drop-banner">松开鼠标添加图片附件</div>}
+        {dragOver && <div className="mm-drop-banner">松开鼠标添加文件或图片</div>}
         {attachments.length > 0 && (
           <div className="mm-attach-row">
             {attachments.map((a) => (
-              <div className="mm-attach-chip" key={a.id} title={a.fileName}>
-                <img src={a.dataUrl} alt={a.fileName} />
-                <span className="mm-attach-name">{a.fileName}</span>
-                <button type="button" onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))} aria-label="移除附件">
+              <div className={`mm-file-chip${a.uploading ? " uploading" : ""}`} key={a.id} title={`${a.fileName}（${formatFileSize(a.size)}）`}>
+                {a.dataUrl && isImageMime(a.mimeType, a.fileName) ? (
+                  <img className="mm-file-chip-thumb" src={a.dataUrl} alt={a.fileName} />
+                ) : (
+                  <span className="mm-file-chip-icon"><IconFile size={17} /></span>
+                )}
+                <span className="mm-file-chip-text">
+                  <span className="mm-file-chip-name">{a.fileName}</span>
+                  <span className="mm-file-chip-sub">
+                    {a.uploading ? <><span className="mm-row-spinner sm" /> 上传中…</> : `${attachmentTypeLabel(a.fileName)} · ${formatFileSize(a.size)}`}
+                  </span>
+                </span>
+                <button type="button" className="mm-file-chip-x" onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))} aria-label="移除附件" title="移除附件">
                   <IconClose size={12} />
                 </button>
               </div>
@@ -245,10 +293,13 @@ export function MinimaxComposer(props: Props) {
           onPaste={(e) => {
             const files = e.clipboardData?.files;
             if (files && files.length > 0) {
-              const imgs = Array.from(files).filter((f) => f.type.startsWith("image/"));
-              if (imgs.length > 0) {
+              const plain = e.clipboardData.getData("text/plain");
+              if (!plain || !plain.trim()) {
                 e.preventDefault();
-                pickFiles(imgs);
+                pickFiles(files);
+              } else {
+                const imgs = Array.from(files).filter((f) => isImageMime(f.type, f.name));
+                if (imgs.length > 0) pickFiles(imgs);
               }
             }
           }}
@@ -266,7 +317,7 @@ export function MinimaxComposer(props: Props) {
           <input
             ref={fileRef}
             type="file"
-            accept="image/*"
+            
             multiple
             style={{ display: "none" }}
             onChange={(e) => {
@@ -291,7 +342,7 @@ export function MinimaxComposer(props: Props) {
                   <div className="mm-pop-backdrop" onClick={() => setPlusOpen(false)} />
                   <div className="mm-plus-menu mm-pop-surface">
                     <button type="button" className="mm-am-item" onClick={() => { setPlusOpen(false); fileRef.current?.click(); }}>
-                      <IconImage size={14.5} /> 添加图片附件
+                      <IconFile size={14.5} /> 上传文件或图片
                     </button>
                     <button
                       type="button"
@@ -301,7 +352,7 @@ export function MinimaxComposer(props: Props) {
                     >
                       <IconRefresh size={14} /> 上下文占用与压缩…
                     </button>
-                    <div className="mm-plus-hint">支持直接粘贴或拖入图片</div>
+                    <div className="mm-plus-hint">支持任意文件（≤16MB）与图片（≤8MB），可拖入或粘贴</div>
                   </div>
                 </>
               )}
@@ -320,37 +371,6 @@ export function MinimaxComposer(props: Props) {
           <div className="mm-bar-spacer" />
 
           <div className="mm-cb-right">
-            <MinimaxModelPicker
-              models={props.models}
-              panelAccounts={props.panelAccounts}
-              currentModel={props.currentModel}
-              busy={modelBusy}
-              align="right"
-              onSelectRuntime={(m) => chooseModel(m, m.variant ? { variant: m.variant } : undefined)}
-              onSelectPanelModel={props.onSelectPanelModel}
-              onSyncAllPanelAccounts={props.onSyncAllPanelAccounts}
-              onOpenProviders={props.onOpenProviders}
-            />
-
-            {effortOptions.length > 0 && (
-              <PillDropdown
-                className="mm-effort-dropdown"
-                value={effortOptions.includes(selectedEffort) ? selectedEffort : effortOptions[0]}
-                options={effortOptions.map((opt) => ({ value: opt, label: effortLabel(opt) }))}
-                title="思考强度"
-                align="right"
-                onChange={(val) => {
-                  if (!props.currentModel) return;
-                  try {
-                    localStorage.setItem(`mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}`, val);
-                  } catch {
-                    // 存储不可用时仅在本次生效。
-                  }
-                  void chooseModel(props.currentModel, { thinking: { effort: val } });
-                }}
-              />
-            )}
-
             <ContextMeter
               snapshot={props.contextSnapshot}
               isDraft={props.isDraft}
@@ -363,10 +383,33 @@ export function MinimaxComposer(props: Props) {
               onRefresh={props.onRefreshContext}
             />
 
+            <MinimaxModelPicker
+              models={props.models}
+              panelAccounts={props.panelAccounts}
+              currentModel={props.currentModel}
+              busy={modelBusy}
+              align="right"
+              effortOptions={effortOptions}
+              selectedEffort={selectedEffort}
+              onSelectEffort={(val) => {
+                if (!props.currentModel) return;
+                try {
+                  localStorage.setItem(`mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}`, val);
+                } catch {
+                  // 存储不可用时仅在本次生效。
+                }
+                void chooseModel(props.currentModel, { thinking: { effort: val } });
+              }}
+              onSelectRuntime={(m) => chooseModel(m, m.variant ? { variant: m.variant } : undefined)}
+              onSelectPanelModel={props.onSelectPanelModel}
+              onSyncAllPanelAccounts={props.onSyncAllPanelAccounts}
+              onOpenProviders={props.onOpenProviders}
+            />
+
             {props.running && hasText && (
               <div className="mm-run-acts">
-                <button type="button" className="mm-run-act-btn" disabled={props.sending} onClick={() => void submitQueue()} title="加入队列，等当前步骤结束后执行">排队</button>
-                <button type="button" className="mm-run-act-btn strong" disabled={props.sending} onClick={() => void submitSteer()} title="立即插话给正在运行的模型">插话</button>
+                <button type="button" className="mm-run-act-btn" disabled={props.sending || uploading} onClick={() => void submitQueue()} title="加入队列，等当前步骤结束后执行">排队</button>
+                <button type="button" className="mm-run-act-btn strong" disabled={props.sending || uploading} onClick={() => void submitSteer()} title="立即插话给正在运行的模型">插话</button>
               </div>
             )}
 
@@ -378,9 +421,9 @@ export function MinimaxComposer(props: Props) {
               <button
                 type="button"
                 className="mm-send-circle"
-                disabled={props.sending || !hasText}
+                disabled={props.sending || uploading || !hasText}
                 onClick={() => void submitSend()}
-                title={props.sending ? "发送中" : "发送（Enter）"}
+                title={uploading ? "文件上传中，稍候即可发送" : props.sending ? "发送中" : "发送（Enter）"}
                 aria-label="发送"
               >
                 {props.sending ? <span className="mm-send-spin" /> : <IconArrowUp size={16} strokeWidth={2} />}
@@ -389,27 +432,60 @@ export function MinimaxComposer(props: Props) {
           </div>
         </div>
       </div>
+
+      {props.isDraft && (
+        <div className="mm-home-workspace">
+          <IconFolder size={13} />
+          <input
+            type="text"
+            className="mm-hw-path-input"
+            value={props.draftWorkspace}
+            placeholder={props.defaultWorkspace ? `默认 ${props.defaultWorkspace}` : "输入工作目录绝对路径"}
+            title={props.draftWorkspace || props.defaultWorkspace}
+            onChange={(e) => props.onDraftWorkspaceChange(e.target.value)}
+          />
+          <span className="mm-hw-local"><IconLaptop size={12} /> 本地</span>
+          <span className="mm-bar-spacer" />
+          <span className="mm-hw-runtime">本地运行时</span>
+        </div>
+      )}
+
+      {props.showSuggestions && (
+        <div className="mm-suggest-strip">
+          <div className="mm-suggest-scroll" ref={suggestScrollRef}>
+            {HOME_SUGGESTIONS.map((sug) => (
+              <button
+                type="button"
+                key={sug.label}
+                className="mm-suggest-pill"
+                onClick={() => props.onPickSuggestion(sug.text)}
+              >
+                {sug.kind === "globe" && <IconGlobe size={14} />}
+                {sug.kind === "code" && <IconCode size={14} />}
+                {sug.kind === "wrench" && <IconWrench size={14} />}
+                {sug.kind === "file" && <IconFile size={14} />}
+                {sug.kind === "edit" && <IconEdit size={14} />}
+                {sug.kind === "sliders" && <IconSliders size={14} />}
+                <span>{sug.label}</span>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="mm-suggest-next"
+            title="查看更多场景"
+            aria-label="查看更多场景"
+            onClick={() => {
+              const el = suggestScrollRef.current;
+              if (el) el.scrollBy({ left: 220, behavior: "smooth" });
+            }}
+          >
+            <IconChevronRight size={14} />
+          </button>
+        </div>
+      )}
+
+      <div className="mm-composer-disclaimer"><span>内容由AI生成，重要信息请务必核查</span></div>
     </div>
   );
-}
-
-function effortLabel(opt: string): string {
-  switch (opt) {
-    case "default":
-      return "思考·默认";
-    case "off":
-    case "none-thinking":
-      return "思考·关";
-    case "low":
-      return "思考·低";
-    case "medium":
-      return "思考·中";
-    case "high":
-      return "思考·高";
-    case "max":
-    case "xhigh":
-      return "思考·最高";
-    default:
-      return opt;
-  }
 }

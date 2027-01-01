@@ -79,6 +79,7 @@ export interface MinimaxApi {
   del: <T = unknown>(path: string) => Promise<T>;
   panelAccounts: () => Promise<PanelAccountOption[]>;
   linkPanelAccount: (accountKey?: string, modelId?: string) => Promise<LinkPanelAccountResult>;
+  stageAttachment: (input: { fileName: string; mimeType: string; dataBase64: string }) => Promise<{ filePath: string; fileName: string; mimeType: string; size: number }>;
   streamSse: (
     method: "GET" | "POST",
     path: string,
@@ -256,6 +257,7 @@ export function createMinimaxApi(instanceId: string): MinimaxApi {
         ...(accountKey ? { accountKey } : {}),
         ...(modelId ? { modelId } : {}),
       }),
+    stageAttachment: (input) => request("POST", `${root}/stage-attachment`, input),
     streamSse,
   };
 }

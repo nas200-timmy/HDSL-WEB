@@ -1,25 +1,34 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { MessageItem, ToolCallItem } from "./types";
 import { Markdown } from "../pages/chat/Markdown";
 import { tryCopyClipboardText } from "../utils";
-import { formatSidebarTime } from "./sidebarModel";
-import { prettyJson, toolDisplayName, toolStatusLabel, toolSummary } from "./MinimaxUi";
+import {
+  buildTurnSegments,
+  formatClockHHmm,
+  formatDurationText,
+  pickHomeSlogan,
+  toolActionLabel,
+  toolInputDetail,
+  toolLineSummary,
+  toolOutputText,
+  toolStatusText,
+  type ActivityEntry,
+} from "./turnModel";
+import { HeroAvatarImage } from "./DefaultAvatars";
 import {
   IconArrowUp,
   IconCheck,
   IconChevronRight,
+  IconCode,
   IconCopy,
-  IconDownload,
   IconEdit,
   IconFile,
-  IconFork,
   IconGlobe,
   IconSearch,
   IconSparkle,
   IconTerminal,
   IconUndo,
   IconWrench,
-  MmLogoIcon,
 } from "./MinimaxIcons";
 
 interface Props {
@@ -29,31 +38,23 @@ interface Props {
   sessionTitle: string;
   workspace: string;
   isDraft: boolean;
-  onPickSuggestion: (text: string) => void;
   onForkMessage: (m: MessageItem) => void;
   onRewindMessage: (m: MessageItem) => void;
 }
 
-const SUGGESTIONS = [
-  { title: "梳理项目结构", icon: "folder", text: "请阅读当前工作区的代码结构，说明主要模块职责和入口文件。" },
-  { title: "排查并修复问题", icon: "wrench", text: "请检查当前工作区是否有明显的报错或潜在缺陷，定位原因并给出修复方案。" },
-  { title: "补充单元测试", icon: "file", text: "请为核心逻辑补充单元测试，并运行相关测试验证通过。" },
-  { title: "审查近期改动", icon: "sparkle", text: "请审查当前工作区最近的代码改动，指出风险点并给出可执行的改进建议。" },
-];
-
 function ToolTypeIcon({ name }: { name: string }) {
   const k = name.toLowerCase();
-  if (/(bash|shell|terminal|exec|command)/.test(k)) return <IconTerminal size={14} />;
+  if (/(bash|shell|terminal|exec|command|run)/.test(k)) return <IconTerminal size={14} />;
   if (/(write|edit|patch|notebook)/.test(k)) return <IconEdit size={14} />;
-  if (/(read|file|glob|list)/.test(k)) return <IconFile size={14} />;
-  if (/(grep|search|find)/.test(k)) return <IconSearch size={14} />;
+  if (/(grep|search|glob|find)/.test(k)) return <IconSearch size={14} />;
   if (/(web|fetch|http|url|browser)/.test(k)) return <IconGlobe size={14} />;
+  if (/(read|file|list)/.test(k)) return <IconFile size={14} />;
   return <IconWrench size={14} />;
 }
 
 function ToolRow({ tool }: { tool: ToolCallItem }) {
   const [open, setOpen] = useState(false);
-  const summary = toolSummary(tool.args);
+  const summary = toolLineSummary(tool);
   const running = tool.status === 1 || tool.status === 4 || tool.status === 5;
   const failed = tool.status === 3;
   return (
@@ -61,38 +62,109 @@ function ToolRow({ tool }: { tool: ToolCallItem }) {
       <button type="button" className="mm-tool-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <span className={`mm-tool-type-icon${failed ? " err" : ""}`}><ToolTypeIcon name={tool.name} /></span>
         <span className="mm-tool-line-text">
-          <span className="mm-tool-name">{toolDisplayName(tool.name)}</span>
+          <span className="mm-tool-name">{toolActionLabel(tool)}</span>
           {summary && <span className="mm-tool-summary">{summary}</span>}
         </span>
         {running && <span className="mm-row-spinner sm" />}
-        {failed && <span className="mm-tool-fail-tag">{toolStatusLabel(tool.status)}</span>}
-        {!running && !failed && tool.durationMs ? (
+        {!running && tool.durationMs ? (
           <span className="mm-tool-dur">{tool.durationMs >= 1000 ? `${(tool.durationMs / 1000).toFixed(1)}s` : `${tool.durationMs}ms`}</span>
         ) : null}
         <span className={`mm-act-caret${open ? " open" : ""}`}><IconChevronRight size={12} /></span>
       </button>
       {open && (
         <div className="mm-tool-body">
-          {tool.args && (
-            <div className="mm-tool-section">
-              <div className="mm-tool-section-label">参数</div>
-              <pre>{prettyJson(tool.args, 16000)}</pre>
+          <div className="mm-tool-status-head">{toolStatusText(tool.status)}</div>
+          {(tool.args || tool.args === "") && (
+            <div className="mm-tool-io-block">
+              <div className="mm-tool-io-label">输入</div>
+              <pre className="mm-tool-io-pre">{toolInputDetail(tool.args) || "（空参数）"}</pre>
             </div>
           )}
-          {tool.result && (
-            <div className="mm-tool-section">
-              <div className="mm-tool-section-label">结果</div>
-              <pre>{prettyJson(tool.result, 20000)}</pre>
-            </div>
-          )}
-          {!tool.args && !tool.result && <div className="mm-empty-small">{toolStatusLabel(tool.status)}…</div>}
+          <div className="mm-tool-io-block">
+            <div className="mm-tool-io-label">输出</div>
+            <pre className="mm-tool-io-pre">{tool.result ? toolOutputText(tool.result) : running ? "执行中…" : "（无输出）"}</pre>
+          </div>
         </div>
       )}
     </div>
   );
 }
 
-function AssistantBubble({
+function ThinkEntryRow({ text, thinkingMs, labelPrefix }: { text: string; thinkingMs?: number; labelPrefix?: string }) {
+  const [open, setOpen] = useState(false);
+  const label = labelPrefix
+    ? labelPrefix
+    : thinkingMs
+      ? `思考过程 · ${(thinkingMs / 1000).toFixed(1)}s`
+      : "思考过程";
+  return (
+    <div className="mm-think-block">
+      <button type="button" className="mm-think-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className="mm-think-icon"><IconSparkle size={14} /></span>
+        <span className="mm-think-label">{label}</span>
+        <span className={`mm-act-caret${open ? " open" : ""}`}><IconChevronRight size={12} /></span>
+      </button>
+      {open && <div className="mm-think-body">{text}</div>}
+    </div>
+  );
+}
+
+function renderActivityEntry(e: ActivityEntry) {
+  if (e.kind === "think") return <ThinkEntryRow key={e.key} text={e.text} thinkingMs={e.thinkingMs} />;
+  return <ToolRow key={e.key} tool={e.tool} />;
+}
+
+function ActivityGroup({
+  label,
+  entries,
+  expandSeq,
+  expandOpen,
+}: {
+  label: string;
+  entries: ActivityEntry[];
+  expandSeq: number;
+  expandOpen: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (expandSeq > 0) setOpen(expandOpen);
+  }, [expandSeq, expandOpen]);
+
+  return (
+    <div className={`mm-activity-group${open ? " open" : ""}`}>
+      <button type="button" className="mm-activity-summary" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className="mm-activity-lead-icon"><IconSparkle size={13} /></span>
+        <span className="mm-activity-label">{label}</span>
+        <span className={`mm-act-caret${open ? " open" : ""}`}><IconChevronRight size={12} /></span>
+      </button>
+      {open && <div className="mm-activity-detail">{entries.map(renderActivityEntry)}</div>}
+    </div>
+  );
+}
+
+function DeliverableCards({ items }: { items: string[] }) {
+  return (
+    <div className="mm-file-cards">
+      {items.map((name, i) => {
+        const clean = name.split(/[?#]/)[0];
+        const base = clean.split(/[\\/]/).pop() || name;
+        const dot = base.lastIndexOf(".");
+        const ext = dot > 0 ? base.slice(dot + 1).toUpperCase() : "FILE";
+        return (
+          <div className="mm-file-card" key={`${name}-${i}`} title={name}>
+            <div className="mm-file-card-icon"><IconCode size={20} /></div>
+            <div className="mm-file-card-text">
+              <div className="mm-file-card-name">{base}</div>
+              <div className="mm-file-card-ext">{ext}</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AssistantTextBlock({
   msg,
   streaming,
   onFork,
@@ -101,99 +173,58 @@ function AssistantBubble({
   streaming: boolean;
   onFork: () => void;
 }) {
-  const [thinkOpen, setThinkOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-
-  if (msg.kind && (msg.kind.startsWith("compaction") || msg.kind.startsWith("review"))) {
-    const label = msg.kind === "compaction_start" ? "正在压缩上下文…"
-      : msg.kind === "compaction" ? "上下文已压缩"
-        : msg.kind === "compaction_failed" ? "上下文压缩未完成"
-          : "代码审查";
-    return <div className="mm-divider-note"><span>{label}</span></div>;
-  }
-
   const doCopy = async () => {
+    if (!msg.text) return;
     const ok = await tryCopyClipboardText(msg.text);
     if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     }
   };
-
-  const thinkingLabel = streaming && !msg.text
-    ? `思考中${msg.thinking ? ` · ${msg.thinking.length} 字` : "…"}`
-    : msg.thinkingMs
-      ? `思考过程 · ${(msg.thinkingMs / 1000).toFixed(1)}s`
-      : "思考过程";
-
   return (
-    <div className="mm-msg mm-msg-assistant">
-      <div className="mm-assistant-col">
-        {msg.thinking && (
-          <div className="mm-think-block">
-            <button type="button" className="mm-think-toggle" onClick={() => setThinkOpen((v) => !v)} aria-expanded={thinkOpen}>
-              <span className="mm-think-icon"><IconSparkle size={14} /></span>
-              <span className="mm-think-label">{thinkingLabel}</span>
-              <span className={`mm-act-caret${thinkOpen ? " open" : ""}`}><IconChevronRight size={12} /></span>
-            </button>
-            {thinkOpen && <div className="mm-think-body">{msg.thinking}</div>}
-          </div>
-        )}
-        {msg.text && (
-          <div className="mm-assistant-text">
-            <Markdown content={msg.text} streaming={streaming} breaks />
-          </div>
-        )}
-        {msg.toolCalls.length > 0 && (
-          <div className="mm-tools-wrap">
-            {msg.toolCalls.map((t, i) => (
-              <ToolRow key={t.id || `${i}-${t.name}`} tool={t} />
-            ))}
-          </div>
-        )}
-        {msg.deliverables.length > 0 && (
-          <div className="mm-deliver-row">
-            {msg.deliverables.map((name, i) => (
-              <span key={i} className="mm-deliver-chip" title={name}>
-                <IconDownload size={13} /> {name}
-              </span>
-            ))}
-          </div>
-        )}
-        {streaming && !msg.text && msg.toolCalls.length === 0 && !msg.thinking && (
-          <div className="mm-live-hint"><span className="mm-row-spinner" /> 正在思考与生成…</div>
-        )}
-        {!streaming && msg.text && (
-          <div className="mm-msg-foot">
+    <div className="mm-assistant-block">
+      {msg.text && (
+        <div className="mm-assistant-text">
+          <Markdown content={msg.text} streaming={streaming} breaks />
+        </div>
+      )}
+      {msg.deliverables.length > 0 && <DeliverableCards items={msg.deliverables} />}
+      {!streaming && (msg.text || msg.deliverables.length > 0) && (
+        <div className="mm-msg-foot">
+          {msg.text && (
             <button type="button" className="mm-icon-act" title={copied ? "已复制" : "复制回复"} onClick={() => void doCopy()}>
               {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
             </button>
-            {msg.canFork && (
-              <button type="button" className="mm-icon-act" title="从此处分叉会话" onClick={onFork}>
-                <IconFork size={14} />
-              </button>
-            )}
-            {msg.usage?.inputTokens !== undefined && (
-              <span className="mm-usage-text" title={`输入 ${msg.usage.inputTokens} · 输出 ${msg.usage.outputTokens ?? 0} tokens`}>
-                {formatTokens(msg.usage.inputTokens)} 入 · {formatTokens(msg.usage.outputTokens ?? 0)} 出
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+          )}
+          {msg.canFork && (
+            <button type="button" className="mm-icon-act" title="从此处分叉会话" onClick={onFork}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm0 0c6 0 12-2 12-9m0 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
+              </svg>
+            </button>
+          )}
+          {msg.timestamp > 0 && (
+            <span
+              className="mm-foot-time"
+              title={msg.usage?.inputTokens !== undefined ? `输入 ${msg.usage.inputTokens} · 输出 ${msg.usage.outputTokens ?? 0} tokens` : undefined}
+            >
+              {formatClockHHmm(msg.timestamp)}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
-}
-
-function formatTokens(n: number): string {
-  if (n >= 1000) return (n / 1000).toFixed(1) + "K";
-  return String(n);
 }
 
 export function MinimaxTimeline(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
+
+  const segments = useMemo(() => buildTurnSegments(props.messages, props.running), [props.messages, props.running]);
+  const slogan = useMemo(() => pickHomeSlogan(new Date()), [props.resetKey]);
 
   const lastMsg = props.messages[props.messages.length - 1];
   const contentSignal = props.messages.length
@@ -229,30 +260,17 @@ export function MinimaxTimeline(props: Props) {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
 
-  let lastAssistantIdx = -1;
-  props.messages.forEach((m, i) => {
-    if (m.role !== "user") lastAssistantIdx = i;
-  });
+  const isHome = props.isDraft && props.messages.length === 0;
+  let lastNonUserTurnIdx = -1;
+  segments.forEach((s, i) => { if (s.kind !== "user") lastNonUserTurnIdx = i; });
 
   return (
     <div className="mm-timeline-wrap">
-      <div className={`mm-timeline${props.isDraft && props.messages.length === 0 ? " is-home" : ""}`} ref={scrollRef} onScroll={onScroll}>
-        {props.messages.length === 0 && props.isDraft && (
+      <div className={`mm-timeline${isHome ? " is-home" : ""}`} ref={scrollRef} onScroll={onScroll}>
+        {isHome && (
           <div className="mm-hero">
-            <div className="mm-hero-mark"><MmLogoIcon size={28} /></div>
-            <h1 className="mm-hero-title">有什么可以帮你的吗？</h1>
-            <div className="mm-hero-sub">一款与你共同成长的智能体</div>
-            <div className="mm-suggest-pills">
-              {SUGGESTIONS.map((s) => (
-                <button key={s.title} type="button" className="mm-suggest-pill" onClick={() => props.onPickSuggestion(s.text)}>
-                  {s.icon === "folder" && <IconTerminal size={13} />}
-                  {s.icon === "wrench" && <IconWrench size={13} />}
-                  {s.icon === "file" && <IconFile size={13} />}
-                  {s.icon === "sparkle" && <IconSparkle size={13} />}
-                  <span>{s.title}</span>
-                </button>
-              ))}
-            </div>
+            <div className="mm-hero-avatar"><HeroAvatarImage size={56} /></div>
+            <h1 className="mm-hero-title">{slogan}</h1>
           </div>
         )}
 
@@ -264,26 +282,17 @@ export function MinimaxTimeline(props: Props) {
         )}
 
         <div className="mm-msg-list">
-          {props.messages.map((m, idx) => {
-            if (m.role === "user") {
-              return <UserBubble key={m.id || idx} msg={m} onRewind={() => props.onRewindMessage(m)} />;
-            }
+          {segments.map((seg, segIdx) => {
+            if (seg.kind === "user") return <UserBubble key={seg.key} msg={seg.msg} onRewind={() => props.onRewindMessage(seg.msg)} />;
             return (
-              <AssistantBubble
-                key={m.id || idx}
-                msg={m}
-                streaming={props.running && idx === lastAssistantIdx}
-                onFork={() => props.onForkMessage(m)}
+              <AssistantTurnView
+                key={seg.key}
+                seg={seg}
+                onForkMessage={props.onForkMessage}
+                showLiveHint={seg.running && segIdx === lastNonUserTurnIdx}
               />
             );
           })}
-          {props.running && (props.messages.length === 0 || props.messages[props.messages.length - 1].role === "user") && (
-            <div className="mm-msg mm-msg-assistant">
-              <div className="mm-assistant-col">
-                <div className="mm-live-hint"><span className="mm-row-spinner" /> 正在处理…</div>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
@@ -296,19 +305,94 @@ export function MinimaxTimeline(props: Props) {
   );
 }
 
+function AssistantTurnView({
+  seg,
+  onForkMessage,
+  showLiveHint,
+}: {
+  seg: Extract<ReturnType<typeof buildTurnSegments>[number], { kind: "assistant" }>;
+  onForkMessage: (m: MessageItem) => void;
+  showLiveHint: boolean;
+}) {
+  const [expandState, setExpandState] = useState<{ seq: number; open: boolean }>({ seq: 0, open: false });
+  const anyActivityOpenHint = expandState.open;
+
+  const toggleAll = () => {
+    setExpandState((prev) => ({ seq: prev.seq + 1, open: !anyActivityOpenHint }));
+  };
+
+  const lastChunk = seg.chunks[seg.chunks.length - 1];
+  const showTrailingLive = showLiveHint && (!lastChunk || lastChunk.kind !== "text" || !lastChunk.streaming);
+
+  return (
+    <div className="mm-turn">
+      {seg.hasActivity && (
+        <div className="mm-turn-head-wrap">
+          <button type="button" className="mm-turn-head" onClick={toggleAll} aria-expanded={anyActivityOpenHint}>
+            <span>{seg.durationMs !== undefined ? `共执行 ${formatDurationText(seg.durationMs)}` : "执行过程"}</span>
+            <span className={`mm-act-caret down${anyActivityOpenHint ? " open" : ""}`}><IconChevronRight size={13} /></span>
+          </button>
+          <div className="mm-turn-divider" />
+        </div>
+      )}
+
+      <div className="mm-turn-body">
+        {seg.chunks.map((ch) => {
+          if (ch.kind === "notice") return <div key={ch.key} className="mm-divider-note"><span>{ch.label}</span></div>;
+          if (ch.kind === "activity") {
+            if (ch.entries.length === 1 && ch.entries[0].kind === "think") {
+              return <ThinkEntryRow key={ch.key} text={ch.entries[0].text} thinkingMs={ch.entries[0].thinkingMs} />;
+            }
+            return (
+              <ActivityGroup
+                key={ch.key}
+                label={ch.label}
+                entries={ch.entries}
+                expandSeq={expandState.seq}
+                expandOpen={expandState.open}
+              />
+            );
+          }
+          return <AssistantTextBlock key={ch.key} msg={ch.msg} streaming={ch.streaming} onFork={() => onForkMessage(ch.msg)} />;
+        })}
+        {showTrailingLive && (
+          <div className="mm-live-hint"><span className="mm-row-spinner" /> 正在处理…</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function UserBubble({ msg, onRewind }: { msg: MessageItem; onRewind: () => void }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="mm-msg mm-msg-user">
-      <div className="mm-user-bubble">{msg.text}</div>
+      {msg.attachments && msg.attachments.length > 0 && (
+        <div className="mm-user-attachments">
+          {msg.attachments.map((a, i) => (
+            a.isImage && a.dataUrl ? (
+              <img key={i} className="mm-user-att-img" src={a.dataUrl} alt={a.fileName} title={a.fileName} />
+            ) : (
+              <div key={i} className="mm-user-att-card" title={a.filePath || a.fileName}>
+                <span className="mm-user-att-icon"><IconFile size={16} /></span>
+                <span className="mm-user-att-text">
+                  <span className="mm-user-att-name">{a.fileName}</span>
+                  <span className="mm-user-att-sub">{a.mimeType}</span>
+                </span>
+              </div>
+            )
+          ))}
+        </div>
+      )}
+      {msg.text && <div className="mm-user-bubble">{msg.text}</div>}
       <div className="mm-msg-foot user-foot">
-        <span className="mm-msg-time">{formatSidebarTime(msg.timestamp || 0)}</span>
+        {msg.timestamp > 0 && <span className="mm-msg-time">{formatClockHHmm(msg.timestamp)}</span>}
         {msg.canRewind && (
           <button type="button" className="mm-icon-act" title="回退到这条消息发送前" onClick={onRewind}>
             <IconUndo size={14} />
           </button>
         )}
-        <button
+        {msg.text && <button
           type="button"
           className="mm-icon-act"
           title={copied ? "已复制" : "复制消息"}
@@ -322,7 +406,7 @@ function UserBubble({ msg, onRewind }: { msg: MessageItem; onRewind: () => void 
           }}
         >
           {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-        </button>
+        </button>}
       </div>
     </div>
   );

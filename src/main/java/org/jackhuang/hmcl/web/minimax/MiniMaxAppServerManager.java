@@ -111,6 +111,15 @@ public final class MiniMaxAppServerManager {
         return brandRoot.resolve("instances").resolve(instanceId);
     }
 
+    /// The fixed `.minimax` runtime data directory of an instance (no process start side effect).
+    public Path dataDirPath(String instanceId) throws MiniMaxException {
+        BrandInstance instance = instanceManager.find(instanceId);
+        if (instance == null) {
+            throw new MiniMaxException(404, "实例不存在：" + instanceId);
+        }
+        return instanceManager.homeDirectory(instance).resolve(".minimax").toAbsolutePath().normalize();
+    }
+
     public @Nullable MiniMaxServerProcess getRunning(String instanceId) {
         MiniMaxServerProcess server = servers.get(instanceId);
         if (server != null && !server.isRunning()) {

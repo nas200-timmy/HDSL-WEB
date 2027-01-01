@@ -109,6 +109,10 @@ export const IconEdit = (p: MmIconProps) => (
 export const IconWrench = (p: MmIconProps) => (
   <Svg {...p}><path d="M14.5 6.5a4.5 4.5 0 0 0-6 5.7L4 16.7 7.3 20l4.5-4.5a4.5 4.5 0 0 0 5.7-6L14.8 12l-2.8-2.8 2.5-2.7Z" /></Svg>
 );
+export const IconCode = (p: MmIconProps) => <Svg {...p}><path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5" /></Svg>;
+export const IconLaptop = (p: MmIconProps) => (
+  <Svg {...p}><rect x="4.5" y="5.5" width="15" height="10.5" rx="1.8" /><path d="M2.5 19h19" /></Svg>
+);
 export const IconRefresh = (p: MmIconProps) => (
   <Svg {...p}><path d="M20 11a8 8 0 0 0-14-4.5L4 9m0-5v5h5m-5 4a8 8 0 0 0 14 4.5L20 15m0 5v-5h-5" /></Svg>
 );

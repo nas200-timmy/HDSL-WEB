@@ -84,5 +84,14 @@ export function buildSidebarSections(sessions: SessionItem[], rawQuery: string):
       return tb - ta || a.label.localeCompare(b.label, "zh-CN");
     });
 
+  const labelCounts = new Map<string, number>();
+  for (const p of projects) labelCounts.set(p.label, (labelCounts.get(p.label) || 0) + 1);
+  for (const p of projects) {
+    if (p.label && (labelCounts.get(p.label) || 0) > 1 && p.workspace) {
+      const parts = p.workspace.replace(/\\/g, "/").split("/").filter(Boolean);
+      if (parts.length >= 2) p.label = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+    }
+  }
+
   return { pinned, recent: sortSessionsByActivity(rest), projects, archived };
 }

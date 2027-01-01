@@ -849,6 +849,18 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
   明文 API Key 只在后端 Java 侧读取并通过内网帧隧道提交给本实例运行时，两个接口对外响应只含 `maskedKey` 脱敏结果；
   面板账号键到 MiniMax `provider_id` 的映射持久化在实例根目录 `minimax-panel-providers.json`，重复接入走 update 不会重复建供应商。
   前端模型选择器为官方下拉样式（运行时模型按供应商分组、超量按系列细分、支持搜索与思考强度入口），内嵌「面板账号」区一键接入并选用。
+- **任意文件上传（非图片暂存 + 上游资产注册）**：非图片文件在选中/拖入/粘贴时先调面板本地接口 `POST /api/minimax/{id}/stage-attachment`（body `{fileName, mimeType, dataBase64}`），
+  `MiniMaxAttachmentStaging` 校验文件名（只取 basename、消毒特殊字符与长度 ≤120）与大小（非图片单个 ≤16MB，图片 ≤8MB，空文件拒绝），写入实例私有目录
+  `<home>/.minimax/staged-attachments/attachment-*/file-<safeName>`（0700 目录、0600 文件，属主交接到 agent uid，不使用调用方给定路径，并顺手清理超 24h 的暂存目录）。
+  上传中附件卡显示 spinner 且禁止发送；发送时图片仍走 `attachment_type: "image"` + `local.data_url`，非图片走 `attachment_type: "file"` + `local.file_path`
+  由上游资产注册器复制进 `v2/assets/` 并注入模型上下文（已用真实 DeepSeek 模型实测模型能读到 txt 内容代号）。`MessageItem.attachments` 归一化用户消息附件并在气泡上方渲染附件卡。
+  该接口位于 `/api/minimax/*` 下，自动继承机器票封闭、开发者提权 `PROXY` 与紧急停机冻结（`stage-attachment` 不在 stop 例外内）。
+- **会话回合聚合与模型选择器易用性**：`turnModel.ts` 把连续非 user 消息合并为逻辑回合（`共执行 X 分 Y 秒` + `0.5px` 分割线的折叠头，点击一键展开/收起全部活动明细），
+  回合内思考与工具段聚合成一行 `思考 X 次, 查看 Y 个文件, 执行 Z 条命令`（默认收起），展开工具显示灰圆角卡的「输入/输出」纯文本（提取命令字符串与 result content/stdout 文本，不再裸摆 JSON 大括号）；
+  用户气泡下显示 `HH:mm` 时间戳与回退/复制小图标，助手正文底部为图标+时间戳，交付物渲染文件图标卡片。首页 Hero 使用 `DefaultAvatars.tsx` 自绘原创默认头像（首页小机器人圆角方块、底部蜜桃猫脸圆头像，
+  不复制官方吉祥物/头像位图）+ 官方时段标语池（28px/600 字重），Composer 顶部用纯 CSS 渐变画出蓝白光晕，工作目录条与场景胶囊横排移到卡片下方，右下对齐免责声明。
+  模型下拉拆为「已接入模型」与「导入面板账号」两个页签（不再把未接入模型混在可用列表里），搜索框打开自动聚焦、定位当前选中项、支持 ↑↓/Enter/Esc 键盘导航、
+  大分组默认最多显示 8 个并提供「展开全部」、列表固定高度避免搜索时跳动；触发器合并显示 `模型名 档位 ⌄`，思考强度档位做成下拉内底部胶囊栏。上下文占用指示器只保留圆圈图标（不带 % 数字），点击只打开 `ContextMeter` 详情卡，绝不直接压缩或归档。
 - **权限与问卷**：权限待办读 V2 原生 `/mavis/api/permission/requests`、回复走 `/mavis/api/permission/batch-reply`
   （`decision: allowOnce/allowAlways/deny`）；注意 `default` 模式下 `ls`/`touch` 等静态策略会快速放行或改写 mavis-trash，
   只有真正命中策略 `ask` 的命令（如 `node -e`、工作区外读取）才会弹审批卡，这是上游设计。问卷不依赖 0.8.9 未挂好的
