@@ -17,6 +17,7 @@ import { projectNameMenuEntries, sessionMenuEntries, type SessionMenuActionId } 
 export type SidebarMenuIcon =
   | "open-new-tab"
   | "message"
+  | "copy"
   | "pin"
   | "pin-off"
   | "pencil"
@@ -47,6 +48,10 @@ export type SidebarMenuEntry =
       label: string;
       icon: SidebarMenuIcon;
       shortcut?: string;
+      /** Tooltip: a project's full path. */
+      title?: string;
+      /** A choice, with a check mark or an empty slot instead of the icon; enough of them get a filter field. */
+      checked?: boolean;
       danger?: boolean;
       disabled?: boolean;
       disabledReason?: string;
@@ -60,10 +65,12 @@ export type ArchiveDeleteScope = "all" | "old";
 const SESSION_ACTION_LABEL_KEYS: Record<SessionMenuActionId, MessageKey> = {
   "open-new-tab": "sidebar.openInNewTab",
   "insert-into-chat": "sidebar.insertIntoChat",
+  "copy-id": "session.copyId",
   pin: "sidebar.pin",
   unpin: "sidebar.unpin",
   rename: "sidebar.rename",
   fork: "sidebar.fork",
+  "copy-to-project": "sidebar.copyToProject",
   "mark-read": "sidebar.markRead",
   "mark-unread": "sidebar.markUnread",
   archive: "sidebar.archive",
@@ -74,10 +81,12 @@ const SESSION_ACTION_LABEL_KEYS: Record<SessionMenuActionId, MessageKey> = {
 const SESSION_ACTION_ICONS: Record<SessionMenuActionId, SidebarMenuIcon> = {
   "open-new-tab": "open-new-tab",
   "insert-into-chat": "message",
+  "copy-id": "copy",
   pin: "pin",
   unpin: "pin-off",
   rename: "pencil",
   fork: "fork",
+  "copy-to-project": "folder",
   "mark-read": "dot-outline",
   "mark-unread": "dot",
   archive: "archive",
@@ -87,12 +96,13 @@ const SESSION_ACTION_ICONS: Record<SessionMenuActionId, SidebarMenuIcon> = {
 
 /**
  * A session row's menu (`sessionMenuEntries()`), labelled. Delete asks
- * first (its "…"), unless Shift was held: `run` is told.
+ * first (its "…"), unless Shift was held, and Copy to another project keeps
+ * the menu open for its projects: `run` gets the event.
  */
 export function sessionMenuItems(
   row: { context: SessionRowContext; status: SidebarFamilyStatus },
   t: Translate,
-  run: (id: SessionMenuActionId, shiftKey: boolean) => void,
+  run: (id: SessionMenuActionId, event: SidebarMenuSelect) => void,
 ): SidebarMenuEntry[] {
   return sessionMenuEntries(row.context, row.status).map((entry, index): SidebarMenuEntry => {
     if (entry.kind === "separator") return { type: "separator", id: `separator-${index}` };
@@ -106,9 +116,41 @@ export function sessionMenuItems(
       danger: entry.id === "delete",
       disabled: entry.disabledReason !== undefined,
       disabledReason: entry.disabledReason === "running" ? t("sidebar.cannotArchiveRunning") : undefined,
-      onSelect: ({ shiftKey }) => run(entry.id, shiftKey),
+      onSelect: (event) => run(entry.id, event),
     };
   });
+}
+
+/** Whether "Copy to another project…" has a project to list; without one the folder picker opens at once. */
+export function hasOtherProject(own: SidebarProject, projects: readonly SidebarProject[]): boolean {
+  return projects.some((project) => project.key !== own.key);
+}
+
+/**
+ * What a session row's "Copy to another project…" turns its menu into: the
+ * sidebar's projects in its order, the session's own checked and disabled,
+ * then the folder picker for a folder that is not one of them.
+ */
+export function copyTargetMenuItems(
+  own: SidebarProject,
+  projects: readonly SidebarProject[],
+  actions: { copyTo(project: SidebarProject): void; pickFolder(): void },
+  t: Translate,
+): SidebarMenuEntry[] {
+  return [
+    ...projects.map((project): SidebarMenuEntry => ({
+      type: "item",
+      id: `project:${project.key}`,
+      label: project.name,
+      icon: "folder",
+      title: project.root,
+      checked: project.key === own.key,
+      disabled: project.key === own.key,
+      onSelect: () => actions.copyTo(project),
+    })),
+    { type: "separator", id: "separator" },
+    { type: "item", id: "other-folder", label: t("sidebar.otherFolder"), icon: "folder-open", onSelect: () => actions.pickFolder() },
+  ];
 }
 
 export interface GroupMenuInput {
@@ -397,10 +439,14 @@ export interface DeleteQuestion {
 /**
  * A project's "Delete all sessions…": what goes, and how many families are
  * kept because they run or wait for input (`deletable`, familiesToDelete()).
+ * Someone who only wants the project off the list is sent to Archive all
+ * sessions, where that does it: a pinned project stays listed, and
+ * `archivable` is 0 when that item has nothing to archive.
  */
 export function projectDeleteQuestion(
-  project: Pick<SidebarProject, "name" | "root">,
+  project: Pick<SidebarProject, "name" | "root" | "pinned">,
   deletable: { ids: readonly string[]; running: number },
+  archivable: number,
   t: Translate,
 ): DeleteQuestion {
   return {
@@ -409,6 +455,7 @@ export function projectDeleteQuestion(
     notes: [
       t("sidebar.deleteProjectSessionsMessage"),
       ...(deletable.running > 0 ? [t("sidebar.deleteProjectSessionsRunning", { count: deletable.running })] : []),
+      ...(!project.pinned && archivable > 0 ? [t("sidebar.deleteProjectSessionsArchiveHint")] : []),
     ],
     count: deletable.ids.length,
   };

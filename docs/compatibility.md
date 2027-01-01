@@ -135,3 +135,7 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
   `postcss-oklab-function` 把增强颜色包进 `@supports` 分支，另加 `postcss.config.mjs` 中的 `colorMixVarFallback`
   为带 `var()`/`currentColor` 的混合补外层主题变量兜底；已核对剥离所有 `@supports` 增强分支后无裸用 `color-mix()`。
 - **容器查询 `@container` / `color-mix` / `dvh`**：均在 Firefox 110/115、Chrome 105/109 支持范围内。
+- **v0.27.0 移植同步（2027-01）**：上述 `inert` 与 `:has()` 改写已在上游 v0.27 文件上重新应用；上游新增的唯一 `:has` 规则
+  `.config-sidebar-list:has(.models-sidebar-model-footer)` 改为无条件 `scroll-padding-bottom`（仅影响焦点滚动留白）；
+  `terminal-client.ts` 继续使用 `AbortController` 替代 `AbortSignal.timeout`。上游 v0.27 新增的 SharedWorker 复用 SSE
+  在面板内禁用（Worker 内根路径 `/api/streams` 绕过实例前缀且跨实例串流），统一回退主线程桥接后的普通 `EventSource`。

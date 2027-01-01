@@ -3,13 +3,14 @@ import type { Content, Link, Parent, Root } from "mdast";
 import type { Element as HastElement, Root as HastRoot, RootContent as HastContent } from "hast";
 import { defaultUrlTransform, type Options as ReactMarkdownOptions } from "react-markdown";
 import type RehypeKatex from "rehype-katex";
-import rehypeRaw from "rehype-raw";
+import type RehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkMath from "remark-math";
 import type { Plugin } from "unified";
 import type { Extension } from "micromark-util-types";
+import { parseFenceOpener, readFenceLine, type CodeFence } from "./code-fence";
 
 // Link schemes of desktop apps that open a note, a file or a meeting (#1108).
 // A fixed list, not "any scheme but javascript:": the text comes from the model
@@ -91,6 +92,32 @@ interface MarkdownFragmentClick {
   preventDefault(): void;
 }
 
+function scrollToClobberedMarkdownFragment(
+  root: Pick<Element, "querySelector">,
+  clobberedId: string,
+  heading = clobberedId.startsWith(markdownClobberPrefix) ? clobberedId.slice(markdownClobberPrefix.length) : "",
+): boolean {
+  const name = CSS.escape(clobberedId);
+  // File-preview and skill headings carry the slug as data-heading-anchor, never an id.
+  const headingSelector = heading ? `, [data-heading-anchor="${CSS.escape(heading)}"]` : "";
+  const target = root.querySelector(`[id="${name}"], a[name="${name}"]${headingSelector}`);
+  if (!target) return false;
+  // A target inside closed details has no layout box to scroll to.
+  for (let parent = target.parentElement; parent && parent !== root; parent = parent.parentElement) {
+    if (parent.tagName === "DETAILS") (parent as HTMLDetailsElement).open = true;
+  }
+  target.scrollIntoView({ block: "start" });
+  return true;
+}
+
+/**
+ * Brings an unprefixed Markdown fragment target (`#heading`, `<a id>`, footnote)
+ * inside `root` into view, for readers whose links bypass `rehypeMatchClobberedIds`.
+ */
+export function scrollToMarkdownFragment(root: Pick<Element, "querySelector">, anchor: string): boolean {
+  return Boolean(anchor) && scrollToClobberedMarkdownFragment(root, `${markdownClobberPrefix}${anchor}`, anchor);
+}
+
 /**
  * A click on a `#fragment` link in rendered Markdown: brings the element it
  * names into view within the same rendered document (the closest
@@ -113,10 +140,8 @@ export function jumpToMarkdownFragment(event: MarkdownFragmentClick): void {
   } catch {
     // A malformed escape is matched as written.
   }
-  const name = CSS.escape(id);
-  event.currentTarget.closest(".markdown-body")
-    ?.querySelector(`[id="${name}"], a[name="${name}"]`)
-    ?.scrollIntoView({ block: "start" });
+  const root = event.currentTarget.closest(".markdown-body");
+  if (root) scrollToClobberedMarkdownFragment(root, id);
 }
 
 /**
@@ -168,24 +193,11 @@ function rewriteEscapedInlineCodeBackticks(line: string): string {
 // opening run is kept (no lookbehind, see AGENTS.md).
 const inlineCodeSpanPattern = /(^|[^`])(`+)(?!`)[^\n]*?[^`\n]\2(?!`)/g;
 
-// A line that opens a code fence, or closes one. A backtick fence has no backtick
-// after its marker: "```npm test``` runs it" starts with a code span. The second
-// one opens on a list marker's own line ("- ```js"), where the item's text starts.
-const codeFencePattern = /^ {0,3}(`{3,}(?!.*`)|~{3,})/;
-// Only the first marker may be indented: a nested marker follows the spaces after
-// the one before it, so a line of spaced markers ("*   *   *") backtracks linearly.
-const listItemFencePattern = /^( {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+)(`{3,}(?!.*`)|~{3,})/;
-
-/** Whether a line is indented less than a list item's text, which ends the item and a fence in it. */
-function leavesListItem(line: string, indent: number): boolean {
-  return line.trim() !== "" && !/^ *\t/.test(line) && line.search(/[^ ]/) < indent;
-}
-
 export function normalizeDisplayMath(markdown: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const normalized: string[] = [];
-  let fence: { marker: string; size: number; indent: number } | null = null;
+  let fence: CodeFence | null = null;
   let inlineCodeMarkerSize = 0;
   let rawCodeTag: string | null = null;
   const unmatchedDisplayMathUntil = new Map<string, number>();
@@ -199,24 +211,28 @@ export function normalizeDisplayMath(markdown: string): string {
       continue;
     }
 
-    if (fence && leavesListItem(line, fence.indent)) fence = null;
-    const listItemFence: RegExpMatchArray | null = fence ? null : line.match(listItemFencePattern);
-    const fenceLine: string = line.slice(listItemFence?.[1].length ?? fence?.indent ?? 0);
-    const fenceMatch = fenceLine.match(codeFencePattern);
-    if (fenceMatch) {
-      const marker = fenceMatch[1][0];
-      const size = fenceMatch[1].length;
-      if (!fence) fence = { marker, size, indent: listItemFence?.[1].length ?? 0 };
-      else if (marker === fence.marker && size >= fence.size && /^[ \t]*$/.test(fenceLine.slice(fenceMatch[0].length))) fence = null;
+    // Leaving any enclosing quote or list item ends its fence. Extra `>` markers
+    // inside it are literal code, not another level at which a closing fence can match.
+    if (fence) {
+      const role = readFenceLine(line, fence);
+      if (role !== "code") fence = null;
+      if (role !== "outside") {
+        inlineCodeMarkerSize = 0;
+        normalized.push(line);
+        continue;
+      }
+    }
+
+    const openedFence = parseFenceOpener(line);
+    if (openedFence) {
+      fence = openedFence;
       inlineCodeMarkerSize = 0;
       normalized.push(line);
       continue;
     }
 
-    if (fence) {
-      normalized.push(line);
-      continue;
-    }
+    const bracketLine = splitBlockquote(line);
+    const quoteDepth = countBlockquoteDepth(bracketLine.prefix);
 
     // A tag named in inline code (`<pre>`) is text, not raw HTML: only a tag
     // outside a code span opens a raw block, as in splitMarkdownBlocks(). The
@@ -242,12 +258,12 @@ export function normalizeDisplayMath(markdown: string): string {
     if (!inlineCodeMarkerSize) line = rewriteEscapedInlineCodeBackticks(line);
 
     if (inlineCodeMarkerSize || line.includes("`")) {
-      inlineCodeMarkerSize = updateInlineCodeMarker(line, inlineCodeMarkerSize);
-      normalized.push(line);
+      const spans: Array<[number, number]> | undefined = line.includes("\\(") ? [] : undefined;
+      inlineCodeMarkerSize = updateInlineCodeMarker(line, inlineCodeMarkerSize, spans);
+      normalized.push(spans ? normalizeInlineLatexMath(line, spans) : line);
       continue;
     }
 
-    const bracketLine = splitBlockquote(line);
     const bracketDisplayOneLine = bracketLine.content.match(/^([ ]{0,3})\\\[[ \t]*(.+?)[ \t]*\\\][ \t]*$/);
     if (bracketDisplayOneLine) {
       const math = bracketDisplayOneLine[2].trim();
@@ -297,7 +313,7 @@ export function normalizeDisplayMath(markdown: string): string {
       }
     }
 
-    const displayMathMatch = line.match(/^([ \t]{0,3})\$\$(.+)\$\$[ \t]*$/);
+    const displayMathMatch = bracketLine.content.match(/^([ ]{0,3})\$\$(.+)\$\$[ \t]*$/);
     if (displayMathMatch) {
       const math = displayMathMatch[2].trim();
       if (math) {
@@ -305,9 +321,9 @@ export function normalizeDisplayMath(markdown: string): string {
         // a formula nested in a GFM list item is mis-parsed by remark-math and the
         // text after the formula renders as a garbled KaTeX error block.
         normalized.push(
-          `${displayMathMatch[1]}$$`,
-          `${displayMathMatch[1]}${math}`,
-          `${displayMathMatch[1]}$$`,
+          `${bracketLine.prefix}${displayMathMatch[1]}$$`,
+          `${bracketLine.prefix}${displayMathMatch[1]}${math}`,
+          `${bracketLine.prefix}${displayMathMatch[1]}$$`,
         );
         continue;
       }
@@ -318,7 +334,7 @@ export function normalizeDisplayMath(markdown: string): string {
     // is glued to the first formula line and/or the closing `$$` is glued to the
     // end of the last one (`$$x = 1` + `y = 2$$`). Without normalization such a
     // block swallows the following text as math content and renders as garbage.
-    const displayMathMultiLine = line.match(/^([ \t]{0,3})\$\$(.+)$/);
+    const displayMathMultiLine = bracketLine.content.match(/^([ ]{0,3})\$\$(.+)$/);
     if (displayMathMultiLine) {
       const indent = displayMathMultiLine[1];
       const firstLine = displayMathMultiLine[2].trimEnd();
@@ -330,14 +346,18 @@ export function normalizeDisplayMath(markdown: string): string {
           index + 1,
           indent,
           unmatchedDisplayMathUntil,
+          quoteDepth,
         );
         if (closing) {
-          normalized.push(`${indent}$$`, `${indent}${firstLine}`);
+          normalized.push(
+            `${bracketLine.prefix}${indent}$$`,
+            `${bracketLine.prefix}${indent}${firstLine}`,
+          );
           for (let j = index + 1; j < closing.index; j++) {
-            normalized.push(indentDisplayMathContent(lines[j], indent));
+            normalized.push(formatDisplayMathContentLine(lines[j], bracketLine.prefix, indent));
           }
-          if (closing.content) normalized.push(`${indent}${closing.content}`);
-          normalized.push(`${indent}$$`);
+          if (closing.content) normalized.push(`${bracketLine.prefix}${indent}${closing.content}`);
+          normalized.push(`${bracketLine.prefix}${indent}$$`);
           index = closing.index;
           continue;
         }
@@ -352,7 +372,7 @@ export function normalizeDisplayMath(markdown: string): string {
     // the closing `$$` to its own line and re-indenting lazy content lines.
     // A column-0 block with a properly detached closing `$$` is left untouched
     // (remark-math already parses it correctly).
-    const displayMathBareOpen = line.match(/^([ \t]{0,3})\$\$\s*$/);
+    const displayMathBareOpen = bracketLine.content.match(/^([ ]{0,3})\$\$\s*$/);
     if (displayMathBareOpen) {
       const indent = displayMathBareOpen[1];
       const closing = findDisplayMathClose(
@@ -360,14 +380,15 @@ export function normalizeDisplayMath(markdown: string): string {
         index + 1,
         indent,
         unmatchedDisplayMathUntil,
+        quoteDepth,
       );
       if (closing && (closing.glued || indent !== "")) {
-        normalized.push(`${indent}$$`);
+        normalized.push(`${bracketLine.prefix}${indent}$$`);
         for (let j = index + 1; j < closing.index; j++) {
-          normalized.push(indentDisplayMathContent(lines[j], indent));
+          normalized.push(formatDisplayMathContentLine(lines[j], bracketLine.prefix, indent));
         }
-        if (closing.content) normalized.push(`${indent}${closing.content}`);
-        normalized.push(`${indent}$$`);
+        if (closing.content) normalized.push(`${bracketLine.prefix}${indent}${closing.content}`);
+        normalized.push(`${bracketLine.prefix}${indent}$$`);
         index = closing.index;
         continue;
       }
@@ -390,18 +411,26 @@ function findDisplayMathClose(
   startIndex: number,
   indent: string,
   unmatchedUntil: Map<string, number>,
+  quoteDepth = 0,
 ): DisplayMathClose | null {
-  const knownUnmatchedUntil = unmatchedUntil.get(indent);
+  const cacheKey = `${quoteDepth}:${indent}`;
+  const knownUnmatchedUntil = unmatchedUntil.get(cacheKey);
   if (knownUnmatchedUntil !== undefined && startIndex < knownUnmatchedUntil) return null;
 
   for (let index = startIndex; index < lines.length; index++) {
-    const line = lines[index];
+    const rawLine = lines[index];
+    const quoted = quoteDepth > 0 ? splitBlockquote(rawLine) : { prefix: "", content: rawLine };
+    if (quoteDepth > 0 && countBlockquoteDepth(quoted.prefix) !== quoteDepth) {
+      unmatchedUntil.set(cacheKey, index);
+      return null;
+    }
+    const line = quoted.content;
     if (isDisplayMathFence(line, indent)) return { index, content: "", glued: false };
 
     // A new Markdown block cannot belong to the preceding formula. In particular,
     // do not let a later sibling list item provide a closing `$$` for this block.
     if (isDisplayMathBlockBoundary(line) || isDisplayMathOpeningLine(line)) {
-      unmatchedUntil.set(indent, index);
+      unmatchedUntil.set(cacheKey, index);
       return null;
     }
 
@@ -411,7 +440,7 @@ function findDisplayMathClose(
 
   // Multiple unmatched glued openers with the same indentation previously each
   // scanned to EOF. Cache this range so the overall search remains linear.
-  unmatchedUntil.set(indent, lines.length);
+  unmatchedUntil.set(cacheKey, lines.length);
   return null;
 }
 
@@ -442,6 +471,13 @@ function isDisplayMathBlockBoundary(line: string): boolean {
     /^ {0,3}>/.test(line) ||
     /<(code|pre|script|style)\b/i.test(line)
   );
+}
+
+function formatDisplayMathContentLine(line: string, quotePrefix: string, indent: string): string {
+  if (!quotePrefix) return indentDisplayMathContent(line, indent);
+  const quoted = splitBlockquote(line);
+  if (!quoted.content) return quoted.prefix;
+  return `${quotePrefix}${indentDisplayMathContent(quoted.content, indent)}`;
 }
 
 function indentDisplayMathContent(line: string, indent: string): string {
@@ -478,12 +514,17 @@ function splitBlockquote(line: string): { prefix: string; content: string } {
   return match ? { prefix: match[1], content: match[2] } : { prefix: "", content: line };
 }
 
+function countBlockquoteDepth(prefix: string): number {
+  return prefix.match(/>/g)?.length ?? 0;
+}
+
 function withoutBlockquotePrefix(line: string, prefix: string): string {
   return prefix && line.startsWith(prefix) ? line.slice(prefix.length) : line;
 }
 
-function updateInlineCodeMarker(line: string, initialMarkerSize: number): number {
+function updateInlineCodeMarker(line: string, initialMarkerSize: number, spans?: Array<[number, number]>): number {
   let markerSize = initialMarkerSize;
+  let start = 0;
   for (let cursor = 0; cursor < line.length;) {
     if (line[cursor] !== "`") {
       cursor++;
@@ -493,10 +534,16 @@ function updateInlineCodeMarker(line: string, initialMarkerSize: number): number
     let end = cursor + 1;
     while (line[end] === "`") end++;
     const runSize = end - cursor;
-    if (markerSize === 0) markerSize = runSize;
-    else if (runSize === markerSize) markerSize = 0;
+    if (markerSize === 0) {
+      start = cursor;
+      markerSize = runSize;
+    } else if (runSize === markerSize) {
+      spans?.push([start, end]);
+      markerSize = 0;
+    }
     cursor = end;
   }
+  if (markerSize) spans?.push([start, line.length]);
   return markerSize;
 }
 
@@ -529,7 +576,7 @@ function inlineMathProtectedRanges(line: string): Array<[number, number]> {
   return ranges;
 }
 
-function normalizeInlineLatexMath(line: string): string {
+function normalizeInlineLatexMath(line: string, codeSpans?: readonly [number, number][]): string {
   if (/^\s{0,3}\[[^\]]+\]:/.test(line)) return line;
 
   if (/\b[A-Za-z]:\\/.test(line)) {
@@ -540,8 +587,16 @@ function normalizeInlineLatexMath(line: string): string {
   }
 
   const protectedRanges = inlineMathProtectedRanges(line);
-  const isProtected = (start: number, end: number): boolean =>
-    protectedRanges.some(([rangeStart, rangeEnd]) => start < rangeEnd && end > rangeStart);
+  // Matches and code spans are both in source order. Keep the whole line for
+  // the existing link and path checks rather than normalizing fragments.
+  let span = 0;
+  const isProtected = (start: number, end: number): boolean => {
+    if (codeSpans) {
+      while (span < codeSpans.length && codeSpans[span][1] <= start) span++;
+      if (span < codeSpans.length && codeSpans[span][0] < end) return true;
+    }
+    return protectedRanges.some(([rangeStart, rangeEnd]) => start < rangeEnd && end > rangeStart);
+  };
   return replaceNotPrecededBy(
     line,
     "\\(",
@@ -924,7 +979,7 @@ function rehypeDisplayMathSource() {
 // KaTeX is almost a tenth of the page's JavaScript and most chats hold no formula, so it loads when the
 // first one is rendered. react-markdown runs its plugins synchronously: until KaTeX is there a
 // formula shows its LaTeX, and `onLoaded` tells the component to render again
-// (hooks/useMathPlugins.ts).
+// (hooks/useLazyMarkdownPlugins.ts).
 type RenderMath = ReturnType<typeof RehypeKatex>;
 
 let renderMath: RenderMath | null = null;
@@ -982,8 +1037,75 @@ export function rehypeMath({ onLoaded }: { onLoaded?: () => void } = {}) {
   };
 }
 
+// The HTML parser (parse5) is a twelfth of the page's JavaScript and few replies hold HTML, so it
+// loads as KaTeX does. Markdown without any has nothing to parse and skips it for good.
+type ParseHtml = ReturnType<typeof RehypeRaw>;
+
+let parseHtml: ParseHtml | null = null;
+let loadingHtmlParser: Promise<void> | null = null;
+
+/** Loads the HTML parser once; a failed chunk load may be retried. */
+export function loadHtmlParser(): Promise<void> {
+  loadingHtmlParser ??= import("rehype-raw").then(
+    (raw) => {
+      parseHtml = raw.default();
+    },
+    (error: unknown) => {
+      loadingHtmlParser = null;
+      throw error;
+    },
+  );
+  return loadingHtmlParser;
+}
+
+type RawNode = { type: "raw"; value: string };
+
+/** Calls `visit` for each raw HTML node until it returns true. */
+function someRawHtml(parent: HastRoot | HastElement, visit: (node: RawNode, siblings: HastContent[], index: number) => boolean): boolean {
+  return parent.children.some((child, index) => {
+    const node = child as HastContent | RawNode;
+    if (node.type === "raw") return visit(node, parent.children as HastContent[], index);
+    return node.type === "element" && someRawHtml(node, visit);
+  });
+}
+
+/**
+ * hast-util-raw 9.1.1+ drops the blank line a fence starts with: parse5 skips a newline right after
+ * `<pre>`, and there `<code>` does not end that (syntax-tree/hast-util-raw#34). A comment does, and
+ * the sanitizer that follows removes it.
+ */
+function keepLeadingBlankLines(parent: HastRoot | HastElement): void {
+  for (const child of parent.children) {
+    if (child.type !== "element") continue;
+    const code = child.tagName === "pre" ? child.children[0] : undefined;
+    if (code?.type !== "element") {
+      keepLeadingBlankLines(child);
+      continue;
+    }
+    const text = code.children[0];
+    if (text?.type === "text" && text.value.startsWith("\n")) code.children.unshift({ type: "comment", value: "" });
+  }
+}
+
+/** rehype-raw, once it is loaded; until then the HTML shows as written. */
+export function rehypeRawHtml({ onLoaded }: { onLoaded?: () => void } = {}) {
+  return (tree: HastRoot, file: Parameters<ParseHtml>[1]): HastRoot | undefined => {
+    if (!someRawHtml(tree, () => true)) return undefined;
+    if (parseHtml) {
+      keepLeadingBlankLines(tree);
+      return parseHtml(tree, file) as HastRoot;
+    }
+    someRawHtml(tree, ({ value }, siblings, index) => {
+      siblings[index] = { type: "text", value };
+      return false;
+    });
+    loadHtmlParser().then(onLoaded, () => { /* Stays as written; the next render with HTML retries. */ });
+    return undefined;
+  };
+}
+
 export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRaw,
+  rehypeRawHtml,
   ...markdownSanitizePlugins,
   rehypeMatchClobberedIds,
   rehypeDisplayMathSource,
@@ -1016,7 +1138,7 @@ function markdownHeadingAnchors() {
 // A document whose `#fragment` links lead to its headings (Settings › Skills).
 // Anchors come before KaTeX, which writes each formula's text twice.
 export const markdownDocumentRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRaw,
+  rehypeRawHtml,
   ...markdownSanitizePlugins,
   markdownHeadingAnchors,
   rehypeDisplayMathSource,
@@ -1024,8 +1146,9 @@ export const markdownDocumentRehypePlugins: ReactMarkdownOptions["rehypePlugins"
 ];
 
 export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRaw,
+  rehypeRawHtml,
   ...markdownSanitizePlugins,
   rehypeMatchClobberedIds,
+  markdownHeadingAnchors,
   rehypeMath,
 ];

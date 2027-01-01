@@ -82,7 +82,7 @@ final class PiHostRuntime {
                 ? manifest.get("revision").getAsString()
                 : Integer.toHexString(files.toString().hashCode());
         String requiredSdk = manifest.has("piVersion") && manifest.get("piVersion").isJsonPrimitive()
-                ? manifest.get("piVersion").getAsString() : "1.11.0";
+                ? manifest.get("piVersion").getAsString() : "1.12.0";
 
         Path shared = dataDir.resolve("brands").resolve("pi-web").resolve("agegr-host").resolve(safe(revision));
         if (!Files.isRegularFile(shared.resolve(".complete"))) {

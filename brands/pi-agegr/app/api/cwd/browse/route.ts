@@ -15,6 +15,11 @@ import {
   panelHomeRoot,
 } from "@/lib/panel-headless";
 
+function isPermissionError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM";
+}
+
 // GET /api/cwd/browse?path=...: lists browsable subdirectories inside the
 // instance's isolated home. Headless panel mode: paths outside home are
 // rejected and internal state directories are hidden at the home root.
@@ -37,7 +42,8 @@ export async function GET(request: NextRequest) {
     let resolved: string;
     try {
       resolved = await resolveDirectory(candidate);
-    } catch {
+    } catch (error) {
+      if (isPermissionError(error)) throw error;
       return NextResponse.json({ error: "Directory does not exist" }, { status: 404 });
     }
 
@@ -67,6 +73,7 @@ export async function GET(request: NextRequest) {
       directories,
     });
   } catch (error) {
+    if (isPermissionError(error)) return NextResponse.json({ error: "Permission denied" }, { status: 403 });
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }
@@ -104,7 +111,22 @@ export async function POST(request: Request) {
       ? String(error.code)
       : "";
     if (code === "EEXIST") {
-      return NextResponse.json({ error: "A folder with that name already exists" }, { status: 409 });
+      return NextResponse.json({ error: "A file or directory with this name already exists" }, { status: 409 });
+    }
+    if (code === "ENOENT") {
+      return NextResponse.json({ error: "Parent directory does not exist" }, { status: 404 });
+    }
+    if (isPermissionError(error)) {
+      return NextResponse.json({ error: "Permission denied" }, { status: 403 });
+    }
+    if (code === "EINVAL" || code === "ENAMETOOLONG") {
+      return NextResponse.json({ error: "Directory name is invalid" }, { status: 400 });
+    }
+    if (error instanceof Error && (
+      error.message === "Directory name must be a single folder name"
+      || error.message === "Parent path is not a directory"
+    )) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

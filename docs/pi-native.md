@@ -9,7 +9,7 @@ Pi（`@earendil-works/pi-coding-agent`）在面板里是一个普通品牌实例
 
 | 前端 | 设置值 | 技术栈 | 定位 |
 |---|---|---|---|
-| **新版（agegr Pi Web 内核）** | `agegr` | 收编的 `agegr/pi-web` 0.25.0（MIT，`brands/pi-agegr/` + `web/src/pi/agegr/`） | 默认主界面：子代理/MCP/技能/模型配置/文件预览等；去 Next.js、去自带密码页，由面板 Cookie 门禁接管 |
+| **新版（agegr Pi Web 内核）** | `agegr` | 收编的 `agegr/pi-web` 0.27.0（MIT，`brands/pi-agegr/` + `web/src/pi/agegr/`） | 默认主界面：子代理/MCP/技能/模型配置/文件预览等；去 Next.js、去自带密码页，由面板 Cookie 门禁接管 |
 | **逃生通道（手搓 Pi 网页前端）** | `legacy` | `web/src/pi/legacy/` + `pi --mode rpc` | 逃生通道：上游 agegr 前端出问题时一键切回手搓页面 |
 
 agegr 模式链路：浏览器访问 `/api/pi-native/<id>/agegr/api/...`（含 SSE、文件流与上传），由 `PiNativeApiServlet` 直接交给 `PiNativeManager.proxyAgegr` 流式反向代理到 Node 子进程（`pi-agegr-host.mjs`，仅监听 `127.0.0.1` 随机端口；`PiAgegrProcess` 与 `PiHostRuntime.materializeAgegr` 管理解包、SDK 链接与 30 分钟空闲回收）。登录页、`PI_WEB_PASSWORD`、`node-pty` 网页终端已禁用。旧版本若持久化了 `piFrontend=desktop`，读取时会自动归一为 `agegr`。
@@ -32,12 +32,12 @@ Java 后端
    └─ PiHostRuntime.materializeAgegr（从 jar /pi-web/agegr-host/ 解包到共享缓存与实例 .hdsl-pi/agegr-host/）
           │  HTTP（仅 127.0.0.1 随机回环端口）
           ▼
-Node 子进程：pi-agegr-host.mjs（brands/pi-agegr/，agegr/pi-web 0.25.0 去 Next.js 版，MIT）
-   ├─ 轻量 next/server shim 跑上游 71 个 API route handler（无自带登录页、无 PI_WEB_PASSWORD、无 node-pty 网页终端）
+Node 子进程：pi-agegr-host.mjs（brands/pi-agegr/，agegr/pi-web 0.27.0 去 Next.js 版，MIT）
+   ├─ 轻量 next/server shim 跑上游 76 个 API route handler（无自带登录页、无 PI_WEB_PASSWORD、无 node-pty 网页终端）
    └─ 链接到钉住的 @earendil-works/* SDK（见下）
 ```
 
-- **依赖宿主 SDK 严格配套**：agegr Host 的 `manifest.json` 钉住 `piVersion`（当前为 **1.11.0**）。
+- **依赖宿主 SDK 严格配套**：agegr Host 的 `manifest.json` 钉住 `piVersion`（当前为 **1.12.0**）。
   `materializeAgegr` 比较实例 release 里实际安装的 SDK 版本与这个钉住值：完全一致时直接链接实例的
   `@earendil-works/*`；**不一致（包括更高或更低）**时统一改用共享缓存 `<data>/brands/pi-web/host-sdk/<版本>/`
   里的钉住 SDK（用 pnpm 安装 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp` 三个包并链接）。
@@ -111,7 +111,7 @@ Node 子进程：pi-agegr-host.mjs（brands/pi-agegr/，agegr/pi-web 0.25.0 去 
 
 ## 代码位置
 
-- `brands/pi-agegr/`：收编的 agegr/pi-web 0.25.0 Host 源码（去 Next.js）、`LICENSE.agegr` 与 `UPSTREAM.md`。
+- `brands/pi-agegr/`：收编的 agegr/pi-web 0.27.0 Host 源码（去 Next.js）、`LICENSE.agegr` 与 `UPSTREAM.md`。
 - `brands/pi-web/`：旧 pi-desktop Host 源码、许可证与声明（仍打进 jar 供兼容内部接口，不再是默认界面）。
 - `web/src/pi/main.tsx`：读取 `/info` 后动态 `import()` 分流到 `agegr/`（`mountAgegr`）或 `legacy/`（`mountLegacy`）。
 - `web/src/pi/agegr/mount.tsx` 与 `web/src/pi/agegr-shims/`：把上游前端的 `fetch`/`EventSource`/资源路径

@@ -4,8 +4,8 @@ import { submitsSlashCommandOnEnter, type SlashCommandPaletteItem } from "./comp
 // What a key pressed in the composer does: the decision alone, made from the key and the
 // composer's state; ChatInput's handleKeyDown carries it out. A popup menu takes its keys
 // first (argument completions, history, slash commands, @ files, # sessions, in that order),
-// then the composer's own: history on ArrowUp in an empty draft, Esc to stop the run, the send
-// shortcut. An IME composition never loses its Enter.
+// then the composer's own: PageUp and PageDown scroll the transcript, history on ArrowUp in an
+// empty draft, Esc to stop the run, the send shortcut. An IME composition never loses its Enter.
 
 /** Enter just after an IME composition ends still belongs to it (Safari sends it after `compositionend`). */
 export const COMPOSITION_END_ENTER_GRACE_MS = 100;
@@ -16,6 +16,8 @@ export interface ComposerKeyEvent {
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
+  /** The key that stops the run: Esc, or what pi's `app.interrupt` names (`isInterruptKey()`). */
+  isInterrupt: boolean;
   /** An IME composition is under way (the event's own flag, its keyCode 229, or the composer's). */
   isComposing: boolean;
 }
@@ -42,6 +44,10 @@ export interface ComposerKeyState {
   canSteer: boolean;
   canFollowUp: boolean;
   canAbort: boolean;
+  /** A transcript shows above the composer. */
+  canScrollTranscript: boolean;
+  /** Asked only on a page key: a draft taller than its box scrolls by it itself. */
+  draftScrolls: () => boolean;
   /** Asked only on Esc: an argument completion (results shown or a request under way) takes it. */
   argumentCompletionOwnsEscape: () => boolean;
   /** The argument completions shown for the caret where it is now. */
@@ -51,6 +57,8 @@ export interface ComposerKeyState {
   slash: { open: boolean; selected: SlashCommandPaletteItem | undefined };
   at: ComposerListMenu;
   hash: ComposerListMenu;
+  /** An extension's suggested next message shows in the empty draft. */
+  suggestionShown: boolean;
   /** The draft, for an exact slash command's one-Enter send and the empty-draft history key. */
   value: string;
 }
@@ -80,6 +88,11 @@ export type ComposerKeyAction =
   | { type: "selectHash"; index: number }
   | { type: "closeHash" }
   | { type: "applyHash"; index: number }
+  /** A page of the transcript, as pi's fullscreen TUI does while its editor has the keys (#2351). */
+  | { type: "scrollTranscript"; direction: "up" | "down" }
+  /** Tab or the right arrow takes the suggested next message, Esc dismisses it. */
+  | { type: "acceptSuggestion" }
+  | { type: "dismissSuggestion" }
   | { type: "abort" }
   | { type: "send" }
   | { type: "queue"; mode: "steer" | "followup" };
@@ -170,13 +183,26 @@ export function composerKeyAction(event: ComposerKeyEvent, state: ComposerKeySta
     }
   }
 
+  if ((key === "PageUp" || key === "PageDown") && !isComposing && state.canScrollTranscript) {
+    const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+    const menuOpen = !state.extensionUiOpen
+      && (argument.items.length > 0 || history.open || state.slash.open || at.open || hash.open);
+    if (modified || menuOpen || state.draftScrolls()) return { type: "native" };
+    return { type: "scrollTranscript", direction: key === "PageUp" ? "up" : "down" };
+  }
+
   if (key === "ArrowUp" && !isComposing && !state.isStreaming && history.items.length > 0 && state.value.trim().length === 0) {
     return { type: "openHistory" };
   }
 
+  if (state.suggestionShown && !isComposing && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (key === "Tab" || key === "ArrowRight") return { type: "acceptSuggestion" };
+    if (key === "Escape") return { type: "dismissSuggestion" };
+  }
+
   // Esc stops the agent when no menu or IME composition is active and no
   // extension UI waits on the person.
-  if (key === "Escape" && !isComposing && state.isStreaming && state.canAbort && !state.extensionUiWaiting) {
+  if (event.isInterrupt && !isComposing && state.isStreaming && state.canAbort && !state.extensionUiWaiting) {
     return { type: "abort" };
   }
 

@@ -3,12 +3,9 @@
 // route's `Content-Security-Policy: sandbox`. Never `allow-same-origin`: the
 // page must not run in Pi Web's origin, where it could call every /api route.
 // The rest lets a page do what it does opened from disk: dialogs, forms,
-// links in a new tab and downloads it builds itself. Popups carry
-// `allow-popups-to-escape-sandbox` so they leave the iframe's sandbox flags,
-// which makes the route's `CSP: sandbox` response header load-bearing: both
-// the Node host and the Java panel proxy MUST forward that header untouched,
-// or an escaped popup to a preview URL would run in the panel's own origin.
-// No `allow-top-navigation`: a page must not navigate Pi Web away.
+// links in a new tab (which leave the sandbox, as a link opened by hand
+// would) and downloads it builds itself. No `allow-top-navigation`: a page
+// must not navigate Pi Web away.
 export const HTML_PREVIEW_SANDBOX = [
   "allow-scripts",
   "allow-forms",

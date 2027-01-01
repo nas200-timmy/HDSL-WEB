@@ -256,7 +256,7 @@ public final class PiNativeManager implements AutoCloseable {
                 env.put("HOME", resolved.home().toString());
                 env.put("PI_CODING_AGENT_DIR",
                         resolved.home().resolve(".pi").resolve("agent").toString());
-                env.put("NEXT_PUBLIC_APP_VERSION", "0.25.0");
+                env.put("NEXT_PUBLIC_APP_VERSION", "0.27.0");
                 env.put("NODE_ENV", "production");
                 env.putAll(accountEnv);
 
