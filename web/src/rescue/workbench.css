@@ -3823,12 +3823,13 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   max-width: 100%;
   vertical-align: baseline;
   margin: 0 2px;
-  padding: 1px 6px 1px 8px;
-  border: 1px solid color-mix(in srgb, var(--monet-primary) 35%, transparent);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--monet-primary) 10%, transparent);
+  padding: 0 5px 0 6px;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: inherit;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.6;
   white-space: nowrap;
 }
 .rw-root .rw-secret-chip.is-revealed {
@@ -3836,10 +3837,17 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   align-items: flex-start;
   flex-wrap: wrap;
 }
+/* 用户气泡底色较深/有色时，胶囊用半透明白底深字保证高对比；暗色主题下跟随浅色 */
+.rw-root .chat-msg.user .rw-secret-chip {
+  background: rgba(255, 255, 255, 0.92);
+  color: #1f2937;
+  border-color: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
 .rw-root .rw-secret-badge {
   font-size: 11px;
   font-weight: 600;
-  color: var(--monet-primary);
+  opacity: 0.85;
   flex: 0 0 auto;
 }
 .rw-root .rw-secret-mask,
@@ -3848,7 +3856,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   font-size: 12px;
   background: transparent;
   padding: 0;
-  color: var(--monet-on-surface);
+  color: inherit;
   overflow-wrap: anywhere;
   user-select: none;
 }
@@ -3859,12 +3867,21 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   background: transparent;
   cursor: pointer;
   padding: 0 2px;
-  font-size: 12px;
-  color: var(--monet-on-surface-variant);
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.8;
   line-height: 1.4;
 }
 .rw-root .rw-secret-eye:hover,
-.rw-root .rw-secret-copy:hover { color: var(--monet-primary); }
+.rw-root .rw-secret-copy:hover { opacity: 1; }
+.rw-root .chat-msg.user .chat-msg-body .rw-user-prompt,
+.rw-root .chat-msg.user .chat-msg-body .chat-bubble {
+  width: fit-content;
+  max-width: min(82%, 860px);
+  margin-left: auto;
+}
+.rw-root .chat-msg.user .chat-bubble .chat-markdown p:first-child { margin-top: 0; }
+.rw-root .chat-msg.user .chat-bubble .chat-markdown p:last-child { margin-bottom: 0; }
 
 .rw-root .rescue-composer-input-wrap { position: relative; }
 .rw-root textarea.chat-input.rescue-composer-input.is-secret-masked {
