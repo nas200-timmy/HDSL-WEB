@@ -493,6 +493,15 @@ textarea.mm-input { height: auto; padding: 8px 10px; line-height: 1.5; resize: v
 
 /* 底部账户栏与弹层菜单 */
 .mm-side-foot { position: relative; padding: 5px 10px; border-top: 0.5px solid var(--mm-border-light); flex-shrink: 0; }
+.mm-unofficial-note {
+  padding: 0 6px 4px;
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--mm-text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .mm-account-bar { display: flex; align-items: center; gap: 4px; }
 .mm-account-trigger {
   flex: 1;
@@ -595,6 +604,7 @@ textarea.mm-input { height: auto; padding: 8px 10px; line-height: 1.5; resize: v
 }
 .mm-rail-btn:hover { background: var(--mm-bg-hover); color: var(--mm-text); }
 .mm-rail-spacer { flex: 1; }
+.mm-rail-note { font-size: 9px; line-height: 12px; color: var(--mm-text-tertiary); white-space: nowrap; }
 .mm-rail-avatar {
   width: 24px;
   height: 24px;

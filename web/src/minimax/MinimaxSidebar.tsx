@@ -310,6 +310,7 @@ export function MinimaxSidebar(props: Props) {
           <button type="button" className="mm-rail-btn" title="外观与设置" onClick={props.onOpenAppearance}>
             <IconSettings size={17} />
           </button>
+          <span className="mm-rail-note" title="本界面是第三方实现的前端，不是 MiniMax 官方客户端">非官方</span>
           {accountMenuOpen && (
             <AccountMenu
               loggedIn={loggedIn}
@@ -482,6 +483,7 @@ export function MinimaxSidebar(props: Props) {
                 onBack={() => { setAccountMenuOpen(false); props.onBackToPanel(); }}
               />
             )}
+            <div className="mm-unofficial-note" title="本界面是第三方实现的前端，不是 MiniMax 官方客户端">MiniMax Code 非官方前端（第三方实现）</div>
             <div className="mm-account-bar">
               <button type="button" className="mm-account-trigger" onClick={() => setAccountMenuOpen((v) => !v)}>
                 <span className={`mm-avatar${loggedIn ? " logged" : ""}`}>
