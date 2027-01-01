@@ -169,6 +169,12 @@ public final class BrandRuntime {
     private static final Pattern MOEKOE_READY =
             Pattern.compile("MoeKoe Music ready @ \\S+?:(\\d+)(?:\\s|$)");
 
+    /// codex-webui-lite 的就绪行（`Codex Web: http://127.0.0.1:<port>/`,
+    /// listen 成功后打印，带尾斜杠）；端口已由面板预分配，这一行只证明
+    /// server 绑定了。
+    private static final Pattern CODEX_WEB_READY =
+            Pattern.compile("Codex Web: http://\\S+?:(\\d+)(?:[\\s/]|$)");
+
 
     /// Where pre-allocated ports for brands that cannot pick their own are
     /// drawn from — outside the dsh pool (3081–4081) so the two never fight.
@@ -444,7 +450,9 @@ public final class BrandRuntime {
                         ? hermesPlan(manager, launchInstance, packageDir)
                         : brand == Brand.PI_WEB
                                 ? piWebPlan(manager, launchInstance, packageDir)
-                                : plan(brand, packageDir, launchInstance, publicHost, dataDir);
+                                : brand == Brand.CODEX
+                                        ? codexWebPlan(manager, launchInstance, packageDir)
+                                        : plan(brand, packageDir, launchInstance, publicHost, dataDir);
                 ProcessBuilder builder = new ProcessBuilder(plan.command());
                 builder.directory(workspace.toFile());
                 builder.redirectErrorStream(true);
@@ -1135,6 +1143,8 @@ public final class BrandRuntime {
                     "Hermes is launched through its generated wrapper; see hermesPlan");
             case PI_WEB -> throw new IOException(
                     "PI WEB is launched through its generated wrapper; see piWebPlan");
+            case CODEX -> throw new IOException(
+                    "Codex is launched through its materialized Web host; see codexWebPlan");
             case INFINITE_CANVAS -> {
                 // `serve` requires an explicit port (1-65535, no ephemeral
                 // mode), so the panel pre-allocates. No `--open`: the panel is
@@ -1654,6 +1664,7 @@ public final class BrandRuntime {
             // process for them. Keeping a never-matching pattern makes that
             // explicit for the compiler and for a future caller.
             case QWEN, MIMO, MINIMAX, GROK -> NEVER_READY;
+            case CODEX -> CODEX_WEB_READY;
         };
     }
 
@@ -1946,6 +1957,59 @@ public final class BrandRuntime {
         // TUI of the same instance is executing from.
         environment.put("PI_WEB_SKIP_VERSION_CHECK", "1");
         return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), webPort, daemonPort);
+    }
+
+    /// Codex 的 Web 工作台启动计划：面板内置的 codex-webui-lite host(jar 的
+    /// `/codex-web/host/` 资源，经 [org.jackhuang.hmcl.web.codex.CodexWebRuntime]
+    /// 物化到实例 home)，一个纯 `node:http` 进程，按实例拉起
+    /// `codex app-server --stdio`。
+    ///
+    /// 挂载契约（与代理的约定，见 InstanceProxyServlet 与 Brand#relativeClient）:
+    /// 代理把 `/i/<id>` 前缀**剥掉**再转发，所以 host 跑在 `/`；前端在浏览器里
+    /// 的真实前缀通过 `CODEX_WEB_PUBLIC_BASE_PATH` 告诉它（面板补丁 3，否则
+    /// 文件下载/预览等少数绝对路径请求会逃逸到面板根）。SSE、审批、文件上传
+    /// 都是普通流式 HTTP，代理原样透传。
+    static LaunchPlan codexWebPlan(BrandInstanceManager manager, BrandInstance instance, Path packageDir)
+            throws IOException {
+        Path home = manager.homeDirectory(instance);
+        Path workspace = manager.workspaceDirectory(instance);
+        Privileges.prepareAgentDirectory(home, Privileges.AGENT_SHARED_DIRECTORY);
+        // config.toml（容器 bwrap 限制的默认档）与 web-ui/settings.json,
+        // 已存在不覆盖。
+        org.jackhuang.hmcl.web.codex.CodexSource.ensureHome(home);
+
+        Path data = BrandPaths.dataDir();
+        if (data == null) {
+            throw new IOException("the panel data directory is not bound; cannot materialize the Codex Web host");
+        }
+        Path entry = org.jackhuang.hmcl.web.codex.CodexWebRuntime.materialize(data, home);
+
+        int port = allocatePort();
+        List<String> command = new ArrayList<>(List.of(
+                "node", "--max-old-space-size=256", entry.toString()));
+
+        java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
+        environment.put("CODEX_WEB_HOST", "127.0.0.1");
+        environment.put("CODEX_WEB_PORT", String.valueOf(port));
+        environment.put("CODEX_HOME", org.jackhuang.hmcl.web.codex.CodexSource.codexHome(home).toString());
+        environment.put("CODEX_WEB_DEFAULT_WORKSPACE", workspace.toString());
+        // 浏览器侧真实挂载 = 面板 basePath + /i/<id>（代理剥掉的那一段）。
+        String basePath = org.jackhuang.hmcl.web.config.ServerConfigLoader
+                .load(data, System.getenv(), LOG).basePath;
+        environment.put("CODEX_WEB_PUBLIC_BASE_PATH",
+                (basePath == null || basePath.isBlank() ? "" : basePath.trim()) + "/i/" + instance.id());
+        // app-server 的 codex 二进制：优先原生平台二进制（不依赖 PATH 里的
+        // node 版本），找不到时 host 退回 PATH 解析——release 的 .bin 已放进
+        // PATH 兜底。
+        Path codexBinary = org.jackhuang.hmcl.web.codex.CodexSource.resolveBinary(packageDir);
+        if (codexBinary != null) {
+            environment.put("CODEX_BIN", codexBinary.toString());
+        }
+        String pathKey = org.jackhuang.hmcl.dsh.BootstrapEnvironment.pathKey(System.getenv());
+        environment.put(pathKey, packageDir.resolve("node_modules/.bin")
+                + java.io.File.pathSeparator
+                + org.jackhuang.hmcl.dsh.BootstrapEnvironment.pathValue(System.getenv()));
+        return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
     }
 
     /// Stops a session daemon a previous launch left behind, if it still owns

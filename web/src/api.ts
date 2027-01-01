@@ -58,6 +58,7 @@ import type {
   BrandId,
   BrandInstallStatus,
   BrandInstance,
+  CodexLoginStatus,
   BrandVersions,
   ComfyInstallResult,
   ComfyManifest,
@@ -953,6 +954,18 @@ export const api = {
     request<{ baseUrl: string; apiPort: number; key: string; running: boolean }>(
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}/endpoint`,
     ),
+
+  /** 仅 codex：实例登录状态（auth.json 是否存在 + 进行中的设备码流程） */
+  codexLoginStatus: (id: string) =>
+    request<CodexLoginStatus>(`/api/brands/codex/instances/${encodeURIComponent(id)}/login`),
+
+  /** 仅 codex：发起登录（设备码 / API key），返回同 codexLoginStatus 的结构 */
+  codexLoginStart: (id: string, body: { mode: "device" } | { mode: "api-key"; key: string }) =>
+    request<CodexLoginStatus>(`/api/brands/codex/instances/${encodeURIComponent(id)}/login`, jsonInit("POST", body)),
+
+  /** 仅 codex：取消进行中的设备码登录 */
+  codexLoginCancel: (id: string) =>
+    request<CodexLoginStatus>(`/api/brands/codex/instances/${encodeURIComponent(id)}/login`, { method: "DELETE" }),
 
   /** version 缺省用已装最新；一个版本没装 → 400 */
   createBrandInstance: (brand: BrandId, body: { name: string; version?: string; webEnabled?: boolean }) =>

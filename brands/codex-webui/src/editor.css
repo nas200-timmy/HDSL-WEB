@@ -1,0 +1,273 @@
+.workspace-editor {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+}
+.editor-host {
+  min-height: 0;
+  flex: 1;
+}
+.editor-host .cm-editor {
+  height: 100%;
+  font-size: 13px;
+  outline: none;
+}
+.editor-host .cm-scroller {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  line-height: 1.75;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.editor-host .cm-content {
+  padding: 12px 0 24px;
+  caret-color: var(--accent);
+}
+.editor-host .cm-line {
+  padding-inline: 14px 20px;
+}
+.editor-host .cm-gutters {
+  background: var(--sidebar);
+  color: var(--faint);
+  border-right: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.editor-host .cm-lineNumbers .cm-gutterElement {
+  min-width: 3.3em;
+  padding: 0 10px;
+}
+.editor-host .cm-activeLine {
+  background: color-mix(in srgb, var(--tint) 59%, transparent);
+}
+.editor-host .cm-activeLineGutter {
+  color: var(--accent);
+  background: var(--tint);
+  font-weight: 600;
+}
+.editor-host .cm-cursor {
+  border-left: 2px solid var(--accent);
+}
+.editor-host .cm-editor.cm-focused .cm-selectionBackground,
+.editor-host .cm-editor .cm-selectionBackground,
+.editor-host .cm-content ::selection {
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg));
+}
+.editor-host .cm-editor .cm-matchingBracket {
+  background: var(--tint);
+  outline: 1px solid var(--accent);
+}
+.editor-host .cm-editor .cm-searchMatch {
+  background: color-mix(in srgb, var(--orange) 24%, transparent);
+}
+.editor-host .cm-editor .cm-searchMatch-selected {
+  outline: 1px solid var(--orange);
+}
+.editor-host .cm-panels {
+  background: var(--sidebar);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.editor-host .cm-panel.cm-search {
+  padding: 8px 34px 8px 10px;
+  font:
+    12px/1.6 Inter,
+    sans-serif;
+  max-height: min(205px, 35dvh);
+  overflow-y: auto;
+}
+.editor-host .cm-panel.cm-search label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.editor-host .cm-search input[type="checkbox"] {
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+.editor-host .cm-panels .cm-panel :is(.cm-button, .cm-textfield) {
+  font: inherit;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  padding: 4px 8px;
+  border-radius: 7px;
+  text-transform: none;
+}
+.editor-host .cm-panels .cm-button {
+  cursor: pointer;
+}
+.editor-host .cm-panels .cm-panel .cm-button:hover {
+  background: var(--tint);
+  color: var(--accent);
+}
+.editor-host .cm-panels .cm-textfield {
+  width: min(185px, 100%);
+}
+.editor-host .cm-panels .cm-textfield:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.editor-host .cm-panel.cm-search [name="close"] {
+  cursor: pointer;
+  right: 8px;
+  top: 8px;
+  width: 24px;
+  height: 28px;
+  font-size: 20px;
+  color: var(--muted);
+}
+.editor-host .tok-keyword,
+.editor-host .tok-modifier {
+  color: var(--accent);
+  font-weight: 600;
+}
+.editor-host .tok-number,
+.editor-host .tok-bool,
+.editor-host .tok-atom {
+  color: var(--orange);
+}
+.editor-host .tok-string,
+.editor-host .tok-string2,
+.editor-host .tok-tagName {
+  color: var(--green);
+}
+.editor-host .tok-comment,
+.editor-host .tok-meta {
+  color: var(--faint);
+  font-style: italic;
+}
+.editor-host .tok-propertyName,
+.editor-host .tok-typeName,
+.editor-host .tok-function {
+  color: #125eae;
+}
+:root[data-theme="dark"] .editor-host :is(.tok-propertyName, .tok-typeName, .tok-function) {
+  color: #84c8ff;
+}
+.editor-host .tok-punctuation,
+.editor-host .tok-operator {
+  color: var(--muted);
+}
+.editor-host .tok-heading,
+.editor-host .tok-strong {
+  font-weight: 650;
+}
+.editor-host .tok-emphasis {
+  font-style: italic;
+}
+.editor-host .tok-link {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.editor-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 12px max(4px, env(safe-area-inset-bottom));
+  background: var(--sidebar);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.editor-status span {
+  white-space: nowrap;
+}
+.edit-state {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin-right: auto;
+  font-weight: 550;
+}
+.edit-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.edit-state[data-dirty="true"]::before {
+  background: var(--orange);
+}
+.editor-position {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.editor-status button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border: none;
+  background: transparent;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.editor-status button + button {
+  margin-left: -8px;
+}
+.editor-status svg {
+  width: 16px;
+  height: 16px;
+}
+.editor-status button:hover,
+.editor-status button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .editor-host .cm-panel.cm-search {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px;
+  }
+  .editor-host .cm-panel.cm-search :is(button, label, input:not([type="checkbox"])) {
+    margin: 0;
+  }
+  .editor-host .cm-panel.cm-search .cm-textfield {
+    min-width: 64px;
+    flex: 1;
+    width: auto;
+  }
+  .editor-host .cm-panel.cm-search input[name="search"] {
+    flex-basis: calc(100% - 36px);
+    margin-right: 36px;
+  }
+  .editor-host .cm-panel.cm-search label {
+    align-self: center;
+  }
+  .editor-host .cm-panel.cm-search br {
+    display: block;
+    flex-basis: 100%;
+    content: "";
+  }
+  .editor-host .cm-panel.cm-search .cm-button {
+    padding: 5px 7px;
+  }
+  .editor-format {
+    display: none;
+  }
+  .editor-status button {
+    width: 36px;
+    height: 36px;
+  }
+  .editor-host .cm-line {
+    padding-inline: 8px;
+  }
+  .editor-host .cm-lineNumbers .cm-gutterElement {
+    padding: 0 7px;
+    min-width: 2.5em;
+  }
+}
+@media (pointer: coarse) {
+  .editor-host .cm-content,
+  .editor-host .cm-gutters,
+  .editor-host .cm-panels .cm-panel .cm-textfield {
+    font-size: 16px;
+  }
+}

@@ -796,7 +796,7 @@ torchvision 0.24.1+cpu（必须配对），再用过滤过的 requirements 排�
 
 这四家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、没有端口、
 没有 `/i/<id>/` 挂载。实例列表左侧子侧栏有**独立的一栏「TUI 品牌实例」**（`?view=tui`），
-只装 Qwen / MiMo / MiniMax / Grok；「品牌实例」栏是 ZCode 与 Kimi / OpenCode / Claude Web / Octop / Hermes / Pi（PI WEB），
+只装 Qwen / MiMo / MiniMax / Grok；「品牌实例」栏是 ZCode 与 Kimi / OpenCode / Claude Web / Octop / Hermes / Pi（PI WEB）/ Codex，
 Studio / ComfyUI / Infinite Canvas / MoeKoe Music 另归「媒体 / 艺术实例」栏，三者互不混排。
 实例卡只提供「进入终端 / 停终端 / 版本 / 安装日志 / 重命名 / 删除」，不再显示启动、停止、打开网页。
 
@@ -884,6 +884,47 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
 - **源码回退的 Zig 链接参数**：node-gyp 在 Linux 会传 GNU ld 的
   `-Wl,--exclude-libs,ALL`，Zig 的 lld 不认。Zig 的 `cc/c++/ld` 包装脚本会过滤掉这个只影响
   符号可见性的参数，链接继续；这是让 MiniMax 的源码回退不被卡在第一个目标文件上的补丁。
+
+## Codex（品牌，实验）
+
+Codex（OpenAI，Apache-2.0）是第二个**混合品牌**（`Brand.kind() == HYBRID`，与 PI WEB 同形态）：
+同一个 `@openai/codex` npm 安装（平台 optionalDependencies 分发 musl 静态原生二进制），
+实例可以是「网页工作台」或「仅终端」，创建时选择，之后随时在实例的「运行与版本」里切换。
+
+- **TUI**：PTY 里直接跑原生 `codex` 二进制（不经过 Node；`CodexTui` 从
+  `.pnpm/@openai+codex-<os>-<arch>@…/vendor/<triple>/bin/` 或 hoisted 布局解析，找不到平台
+  二进制才退回 `node bin/codex.js`）。`CODEX_HOME` 钉在 `<home>/.codex`——Codex 拒绝 `/tmp`
+  下的 home（无法给 helper 二进制建 PATH 别名），所以实例 home 必须在实例卷内，这对面板本就成立。
+- **Web 工作台**：上游不收编网页，面板内置的是 `hipldz/codex-webui-lite`（MIT）的本地补丁版
+  （源码在 `brands/codex-webui/`，补丁清单在它的 `UPSTREAM.md`）：构建产物是单个 esbuild 后端
+  bundle + Vite `dist/`（`build.gradle.kts` 的 `buildCodexWebHost` 打进 jar `/codex-web/host/`），
+  启动时由 `CodexWebRuntime` 物化到 `<home>/.hdsl-codex/web-host/`（防软链、原子 `.revision`，
+  与 Pi host 同一安全契约），再按实例起一个纯 `node:http` 进程，由它拉起
+  `codex app-server --stdio`（JSON-RPC）。后端只用 `node:*` 内置模块，零运行时 npm 依赖。
+- **反代：相对客户端，零改写**（`relativeClient`）：SPA 以 `base: "./"` 构建、查询串路由、
+  按 `location.pathname` 推导 API 前缀，挂 `/i/<id>/` 下不需要任何页面/脚本补丁。唯一的绝对
+  前缀是 bootstrap 里的 `meta.basePath`（文件下载/预览等少数请求用它拼）——代理会把 `/i/<id>`
+  剥掉再转发，所以启动时通过 `CODEX_WEB_PUBLIC_BASE_PATH`（面板补丁 3）把浏览器侧真实挂载
+  （面板 basePath + `/i/<id>`）告诉它，否则这几条请求会逃逸到面板根。SSE、审批、文件上传都是
+  普通流式 HTTP，走 `InstanceProxyServlet` 标准通道；它的 `Origin`/`Host` 检查与面板公网 Host
+  透传天然吻合（浏览器 Origin 与 Host 同为面板源）。
+- **容器没有 bwrap 这件事**：Codex 的 `workspace-write` 沙箱依赖 bubblewrap，而容器 seccomp
+  禁止非特权 user namespace，该档会让每条命令以 bwrap 错误失败。实例首次创建时面板写入
+  `<home>/.codex/config.toml`（`sandbox_mode = "danger-full-access"` + `approval_policy =
+  "on-request"`）与 `web-ui/settings.json`（`permission: "config"` 跟随 config.toml，而不是
+  WebUI 默认的 `ask`）——普通命令不进沙箱直接跑，需要提权的命令仍弹审批卡。**已存在的配置
+  永不覆盖**（`CodexSource.ensureHome` 只补缺）。
+- **登录（不开 TUI 也行）**：实例菜单「Codex 登录」提供设备码（ChatGPT 账号，新标签打开官方
+  授权页）与 API key 两种入口，后端是 `GET/POST/DELETE /api/brands/codex/instances/<id>/login`
+  （`CodexLoginManager` 管理 `codex login --device-auth` / `--with-api-key` 子进程，设备码流程
+  15 分钟 TTL，API key 只经 stdin 传递、不落地不回显）。凭据写在实例 `CODEX_HOME/auth.json`，
+  重启/重建容器不丢，同实例 TUI 与工作台共享；删实例会回收未完成的登录进程。TUI 里当然也有
+  Codex 自己的登录菜单，两条路等价。
+- **停止与回收**：走 `BrandRuntime` 标准通道（`Process.destroy()` → host 的 SIGTERM 处理先停
+  app-server 再退出，实测工具调用的子进程（如前/后台 `sleep`）一并回收，无孤儿）。
+- **Rust 源码自举是可选的最后手段**：默认走 npm 预编译二进制；`codex-rs` 工作区需要
+  `rustup + 1.99.1`（`rust-toolchain.toml` 钉死），面板构建工具链暂不内置 Rust——这是刻意的，
+  原生二进制覆盖 Linux/macOS/Windows 三平台已够。
 
 ## 相关代码
 

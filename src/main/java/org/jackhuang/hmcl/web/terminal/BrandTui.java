@@ -78,6 +78,7 @@ public interface BrandTui {
             case MIMO -> new MimoTui();
             case MINIMAX -> new MiniMaxTui();
             case GROK -> new GrokTui();
+            case CODEX -> new CodexTui();
             // dsh's TUI is a plugin and gets its adapter in a later stage.
             default -> null;
         };

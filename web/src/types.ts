@@ -844,7 +844,8 @@ export type BrandId =
   | "qwen"
   | "mimo"
   | "minimax"
-  | "grok";
+  | "grok"
+  | "codex";
 
 /// 品牌实例的形态：网页进程 / 纯 TUI / 两者可选（PI WEB）。
 export type BrandKind = "web" | "tui" | "hybrid";
@@ -1000,6 +1001,22 @@ export interface BrandCapabilities {
     /** 账户注入能力；缺省按不支持处理（旧后端） */
     accountInjection?: { supported: boolean; mechanism?: "env" | "file" };
   }[];
+}
+
+/// `GET /api/brands/codex/instances/<id>/login` 的结构：实例的 Codex 登录
+/// 状态（凭据在实例 CODEX_HOME/auth.json，TUI 与 Web 工作台共享），以及
+/// 进行中的设备码流程（授权 URL / 用户码 / CLI 输出尾巴）。
+export interface CodexLoginStatus {
+  loggedIn: boolean;
+  device?: {
+    running: boolean;
+    url?: string;
+    code?: string;
+    output?: string;
+  };
+  /** api-key 模式的结果：子进程退出码（超时为 null） */
+  exitCode?: number | null;
+  output?: string;
 }
 
 /// 品牌实例自己的管理员凭据（目前只有 Octop 有）。
@@ -1202,6 +1219,7 @@ export interface ExternalInstance {
     | "mimo"
     | "minimax"
     | "grok"
+    | "codex"
     | "studio"
     | "zcode";
   id: string;

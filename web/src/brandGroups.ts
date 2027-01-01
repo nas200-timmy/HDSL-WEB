@@ -20,7 +20,7 @@ export const BRAND_CATEGORY_GROUPS: readonly BrandCategoryGroup[] = [
   {
     id: "brand",
     en: "Brand",
-    brands: ["zcode", "kimi", "opencode", "claude-web", "octop", "hermes", "pi-web"],
+    brands: ["zcode", "kimi", "opencode", "claude-web", "octop", "hermes", "pi-web", "codex"],
   },
   {
     id: "tui",

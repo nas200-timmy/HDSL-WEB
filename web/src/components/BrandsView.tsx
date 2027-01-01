@@ -7,6 +7,7 @@ import { withBase } from "../base";
 import { isTuiBrand } from "../brandKind";
 import { AdminCredentialsDialog } from "../components/AdminCredentialsDialog";
 import { CollapsibleNote } from "../components/CollapsibleNote";
+import { CodexLoginDialog } from "../components/CodexLoginDialog";
 import { RescueBrandPanel } from "../rescue/RescueBrandPanel";
 import { rescueApi, type RescueStatus } from "../rescue/rescueApi";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
@@ -28,6 +29,7 @@ import {
   ExtensionIcon,
   FormatListBulletedIcon,
   InfoIcon,
+  KeyIcon,
   KeyboardArrowDownIcon,
   MoreVertIcon,
   PublicIcon,
@@ -155,6 +157,7 @@ const BRAND_TITLE: Record<BrandKey, string> = {
   mimo: I18N["dsh.brand.mimo"],
   minimax: I18N["dsh.brand.minimax"],
   grok: I18N["dsh.brand.grok"],
+  codex: I18N["dsh.brand.codex"],
 };
 
 /// 短名（不带「（实验）」后缀）：写进用户的实例名与「还没有 X 实例」这类句子里，
@@ -175,6 +178,7 @@ const BRAND_SHORT: Record<BrandKey, string> = {
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
   grok: I18N["dsh.brand.grok.short"],
+  codex: I18N["dsh.brand.codex.short"],
 };
 
 export function isBrandKey(value: string | null | undefined): value is BrandKey {
@@ -1981,6 +1985,7 @@ function InstancesCard({
   const [adminTarget, setAdminTarget] = useState<ExternalInstance | null>(null);
   /// 仅 pi-web：运行形态与版本锁
   const [runTarget, setRunTarget] = useState<ExternalInstance | null>(null);
+  const [codexLoginTarget, setCodexLoginTarget] = useState<ExternalInstance | null>(null);
   const [logTarget, setLogTarget] = useState<ExternalInstance | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<ExternalInstance | null>(null);
@@ -2051,6 +2056,9 @@ function InstancesCard({
 
   const shortName = BRAND_SHORT[brand];
   const tuiBrand = isTuiBrand(brand);
+  /// 可选「仅终端」形态的混合品牌（后端 Brand.kind() == HYBRID 且
+  /// supportsTerminalOnly）：创建时可选网页 / 仅终端，实例可锁版本。
+  const hybridBrand = brand === "pi-web" || brand === "codex";
   const instances = s.external.filter((e) => e.brand === brand);
   const installed = versions?.releases ?? [];
   const catalog = versions?.versions ?? [];
@@ -2465,7 +2473,7 @@ function InstancesCard({
                 ))}
               </select>
             )}
-            {brand === "pi-web" && (
+            {hybridBrand && (
               <select
                 className="input"
                 style={{ flex: "none", maxWidth: mobile ? 108 : 150, height: 36 }}
@@ -2557,8 +2565,8 @@ function InstancesCard({
             const installing = rowInstall?.id === inst.id;
             const version = inst.version ?? "";
             const disabled = !!inst.disabled;
-            const terminalOnly = tuiBrand || (brand === "pi-web" && inst.webEnabled === false);
-            const locked = brand === "pi-web" && !!inst.versionLocked;
+            const terminalOnly = tuiBrand || (hybridBrand && inst.webEnabled === false);
+            const locked = hybridBrand && !!inst.versionLocked;
             return (
               <div key={inst.id}>
                 <div className="tlli" style={{ padding: "6px 12px", opacity: disabled ? 0.55 : undefined }}>
@@ -2796,7 +2804,7 @@ function InstancesCard({
         anchor={menuAnchor?.el ?? null}
         onClose={() => setMenuAnchor(null)}
       >
-        {brand === "pi-web" && (
+        {hybridBrand && (
           <PopupItem
             icon={<RocketLaunchIcon size={16} />}
             onClick={() => {
@@ -2806,6 +2814,18 @@ function InstancesCard({
             }}
           >
             {I18N["dsh.brand.pi-web.run"]}
+          </PopupItem>
+        )}
+        {brand === "codex" && (
+          <PopupItem
+            icon={<KeyIcon size={16} />}
+            onClick={() => {
+              const inst = menuAnchor?.inst;
+              setMenuAnchor(null);
+              if (inst) setCodexLoginTarget(inst);
+            }}
+          >
+            Codex 登录
           </PopupItem>
         )}
         <PopupItem
@@ -2892,8 +2912,11 @@ function InstancesCard({
       </PopupMenu>
 
       <InfoDialog brand={brand} inst={infoTarget} onClose={() => setInfoTarget(null)} />
-      {brand === "pi-web" && (
-        <PiWebRunDialog inst={runTarget} onClose={() => setRunTarget(null)} />
+      {hybridBrand && (
+        <PiWebRunDialog brand={brand as BrandId} inst={runTarget} onClose={() => setRunTarget(null)} />
+      )}
+      {brand === "codex" && (
+        <CodexLoginDialog inst={codexLoginTarget} onClose={() => setCodexLoginTarget(null)} />
       )}
       <PluginsDialog brand={brand} inst={pluginsTarget} onClose={() => setPluginsTarget(null)} />
       <AdminCredentialsDialog brand={brand} instance={adminTarget} onClose={() => setAdminTarget(null)} />
@@ -3246,11 +3269,12 @@ function PluginsDialog({
     </Dialog>
   );
 }
-/// PI WEB 的"运行与版本"决策面（docs/brands.md）：形态与版本锁都是**实例**属性，
-/// 放在这里而不是安装弹窗里——它们有长期后果，用户下次进来还应当看得见。
+/// 混合品牌（PI WEB / Codex）的"运行与版本"决策面（docs/brands.md）：形态与
+/// 版本锁都是**实例**属性，放在这里而不是安装弹窗里——它们有长期后果，用户
+/// 下次进来还应当看得见。
 ///
 /// 保存即生效：改形态会停/起网页进程；版本锁只影响后续品牌升级是否跟随。
-function PiWebRunDialog({ inst, onClose }: { inst: ExternalInstance | null; onClose: () => void }) {
+function PiWebRunDialog({ brand, inst, onClose }: { brand: BrandId; inst: ExternalInstance | null; onClose: () => void }) {
   const [web, setWeb] = useState(true);
   const [locked, setLocked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -3271,7 +3295,7 @@ function PiWebRunDialog({ inst, onClose }: { inst: ExternalInstance | null; onCl
     if (!inst) return;
     setBusy(true);
     try {
-      await api.patchBrandInstance("pi-web", inst.id, { webEnabled: web, versionLocked: locked });
+      await api.patchBrandInstance(brand, inst.id, { webEnabled: web, versionLocked: locked });
       toast("success", "已保存");
       await refreshExternal();
       onClose();

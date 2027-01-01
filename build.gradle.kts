@@ -249,6 +249,7 @@ fun Project.npmCiTask(name: String, dir: org.gradle.api.file.Directory, ignoreSc
 val installWebDeps = npmCiTask("installWebDeps", webDir)
 val installPiWebDeps = npmCiTask("installPiWebDeps", layout.projectDirectory.dir("brands/pi-web"))
 val installPiAgegrDeps = npmCiTask("installPiAgegrDeps", layout.projectDirectory.dir("brands/pi-agegr"), ignoreScripts = true)
+val installCodexWebDeps = npmCiTask("installCodexWebDeps", layout.projectDirectory.dir("brands/codex-webui"), ignoreScripts = true)
 
 val buildWeb by tasks.registering(Exec::class) {
     dependsOn(installWebDeps)
@@ -384,8 +385,44 @@ val stagePiAgegrRuntime by tasks.registering(Sync::class) {
     into(layout.projectDirectory.dir("src/main/resources/pi-web/agegr-host"))
 }
 
+// Codex Web 工作台（hipldz/codex-webui-lite 收编版，brands/codex-webui）：单个
+// esbuild 后端 bundle + Vite dist 打进 jar 的 /codex-web/host/，运行时由
+// CodexWebRuntime 按 manifest 物化到实例目录。
+val codexWebDir = layout.projectDirectory.dir("brands/codex-webui")
+val buildCodexWebHost by tasks.registering(Exec::class) {
+    dependsOn(installCodexWebDeps)
+    onlyIf { npmAvailable && codexWebDir.file("package.json").asFile.isFile }
+    group = "build"
+    description = "Builds the Codex Web host bundle (brands/codex-webui)."
+    workingDir(codexWebDir)
+    commandLine(npmExecutable ?: "npm", "run", "build:host")
+    inputs.dir(codexWebDir.dir("server"))
+    inputs.dir(codexWebDir.dir("src"))
+    inputs.dir(codexWebDir.dir("scripts"))
+    inputs.files(
+        codexWebDir.file("package.json"),
+        codexWebDir.file("index.html"),
+        codexWebDir.file("vite.config.ts"),
+        codexWebDir.file("tsconfig.json"),
+        codexWebDir.file("tsconfig.server.json"),
+    )
+    outputs.dir(codexWebDir.dir("out/host"))
+}
+val checkCodexWebHost by tasks.registering {
+    doLast {
+        if (!codexWebDir.file("out/host/manifest.json").asFile.isFile) {
+            throw GradleException("brands/codex-webui has no out/host/manifest.json; run npm ci && npm run build:host there first.")
+        }
+    }
+}
+val stageCodexWebRuntime by tasks.registering(Sync::class) {
+    dependsOn(buildCodexWebHost, checkCodexWebHost)
+    from(codexWebDir.dir("out/host"))
+    into(layout.projectDirectory.dir("src/main/resources/codex-web/host"))
+}
+
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio, stagePiWebRuntime, stagePiAgegrRuntime)
+    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio, stagePiWebRuntime, stagePiAgegrRuntime, stageCodexWebRuntime)
     // 发行物要自带许可证与声明：GPLv3 §4/§5 要求随二进制一并传递许可证并保留声明，
     // HMCL 的附加条款（§7(b)）要求保留其版权与修改声明。依赖的 META-INF 里只有
     // 各自的 licence，没有本项目这一份，所以从仓库根显式带进 jar。

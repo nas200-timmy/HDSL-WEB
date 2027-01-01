@@ -27,6 +27,7 @@ export interface LaunchEntry {
     | "mimo"
     | "minimax"
     | "grok"
+    | "codex"
     | "zcode";
   /** kind = dsh 时的原始实例；品牌/zcode 实例为 null */
   dsh: Instance | null;
@@ -49,6 +50,7 @@ export const BRAND_LABEL: Record<string, string> = {
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
+  codex: I18N["dsh.brand.codex.short"],
   zcode: I18N["dsh.brand.zcode"],
 };
 

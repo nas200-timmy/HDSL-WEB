@@ -370,6 +370,10 @@ public final class BrandApiServlet extends HttpServlet {
                 endpoint(brand, ref, response, id);
                 return;
             }
+            if (segments.length == 3 && "login".equals(segments[2]) && brand == Brand.CODEX) {
+                codexLogin(ref, request, response, id);
+                return;
+            }
         }
         Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
     }
@@ -854,7 +858,7 @@ public final class BrandApiServlet extends HttpServlet {
                 : BrandInstaller.Mode.FULL;
         if (installMode == BrandInstaller.Mode.TERMINAL_ONLY && !brand.supportsTerminalOnly()) {
             Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                    brand.id() + " has no terminal-only release; only pi-web does");
+                    brand.id() + " has no terminal-only release; only pi-web and codex do");
             return;
         }
         boolean sourceBuild = brand == Brand.OCTOP && policy.get(brand).sourceBuild();
@@ -1298,6 +1302,10 @@ public final class BrandApiServlet extends HttpServlet {
         }
         instanceTerminal.close(brand.id(), id);
         stopMiniMaxWeb(id);
+        if (brand == Brand.CODEX) {
+            // 未完成的设备码登录进程随实例一起回收。
+            org.jackhuang.hmcl.web.codex.CodexLoginManager.cancel(id);
+        }
         ref.manager().delete(id);
         BrandAccounts.forget(id);
         policy.reconcile(brand, ref.manager().list().stream().map(BrandInstance::id).toList());
@@ -1351,7 +1359,8 @@ public final class BrandApiServlet extends HttpServlet {
         }
         if (brand.supportsTerminalOnly() && !instance.webEnabledOrDefault()) {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
-                    "terminal_only: this instance runs the Pi terminal only; turn its web mode on first");
+                    "terminal_only: this instance runs the " + brand.id()
+                            + " terminal only; turn its web mode on first");
             return;
         }
         if (!hasWeb(brand, ref, instance.version())) {
@@ -1805,6 +1814,61 @@ public final class BrandApiServlet extends HttpServlet {
         body.addProperty("key", endpoint.key());
         body.addProperty("running", endpoint.running());
         Json.write(response, body);
+    }
+
+    /// `GET/POST/DELETE /api/brands/codex/instances/<id>/login` — 不打开 TUI
+    /// 的每实例 Codex 登录：设备码流程（ChatGPT 账号，浏览器新标签完成授权）
+    /// 或 API key。凭据落在实例 `CODEX_HOME/auth.json`，同实例的 TUI 与 Web
+    /// 工作台共享；API key 只经子进程 stdin 传递，不落地、不回显。
+    private void codexLogin(PathRef ref, HttpServletRequest request, HttpServletResponse response, String id)
+            throws IOException {
+        BrandInstance instance = ref.manager().find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no such instance");
+            return;
+        }
+        Path home = ref.manager().homeDirectory(instance);
+        switch (request.getMethod()) {
+            case "GET" -> Json.writePreservingNulls(response,
+                    org.jackhuang.hmcl.web.codex.CodexLoginManager.status(id, home));
+            case "DELETE" -> {
+                org.jackhuang.hmcl.web.codex.CodexLoginManager.cancel(id);
+                Json.writePreservingNulls(response,
+                        org.jackhuang.hmcl.web.codex.CodexLoginManager.status(id, home));
+            }
+            case "POST" -> {
+                JsonObject body = body(request, response);
+                if (body == null) {
+                    return;
+                }
+                Path packageDir = BrandInstaller.packageDir(Brand.CODEX, ref.root(), instance.version());
+                if (packageDir == null) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            Brand.CODEX.sourceLabel() + " " + instance.version() + " is not installed");
+                    return;
+                }
+                String mode = stringField(body, "mode");
+                JsonObject result;
+                if ("api-key".equals(mode)) {
+                    String key = stringField(body, "key");
+                    if (key == null || key.isBlank()) {
+                        Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "missing API key");
+                        return;
+                    }
+                    result = org.jackhuang.hmcl.web.codex.CodexLoginManager
+                            .loginWithApiKey(id, packageDir, home, key.trim());
+                    AuditLog.log(AuditLog.Channel.WEB, "brand.instance.login", "codex/" + id,
+                            "api_key", actorOf(request), request.getRemoteAddr());
+                } else {
+                    result = org.jackhuang.hmcl.web.codex.CodexLoginManager
+                            .startDeviceLogin(id, packageDir, home);
+                    AuditLog.log(AuditLog.Channel.WEB, "brand.instance.login", "codex/" + id,
+                            "device", actorOf(request), request.getRemoteAddr());
+                }
+                Json.writePreservingNulls(response, result);
+            }
+            default -> Json.error(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, "method not allowed");
+        }
     }
 
     private void plugins(Brand brand, PathRef ref, HttpServletResponse response, String id)

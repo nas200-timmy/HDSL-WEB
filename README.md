@@ -11,7 +11,7 @@
 
 打开网页 → 登录 → 建实例 → 点「启动」，在同一个域名、端口与证书下用 agent 自己的界面。除 dsh 外，
 Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo Code、MiniMax Code、ZCode、
-Grok Build
+Grok Build、Codex
 也能一起装；自家美术生产台 HDSL Studio 内置：后端是品牌实例（面板 jar 自带，解出即用），界面是面板自己的页面 `/studio/<id>`。能开终端的实例都配一个**原地终端**。
 转码是同一容器里的另一件一等功能：默认关闭，开启后在面板里批量编码、硬件加速与 GPU 监控，
 媒体根同时提供视频/音乐播放与文件夹歌单。
@@ -65,6 +65,7 @@ Grok Build
 | MiMo Code（TUI 品牌） | 无（纯终端） | 官方 TUI（原生二进制 / Node 启动器） |
 | MiniMax Code（TUI 品牌） | 无（纯终端） | 官方 TUI `mcode` |
 | Grok Build（TUI 品牌） | 无（纯终端） | 官方 TUI `grok` |
+| Codex（混合品牌） | 内置 codex-webui 工作台（`/i/<id>/`，新标签打开） | 官方 TUI `codex`（原生二进制） |
 | ComfyUI（图文实例） | 它自己的网页 | 无（网页工作台） |
 | Infinite Canvas（画布） | 它自己的网页（经面板 loopback 守卫改写代理） | 无（网页工作台） |
 | MoeKoe Music（音乐台） | 它自己的网页（挂媒体根 NAS 曲库） | 无（网页工作台） |

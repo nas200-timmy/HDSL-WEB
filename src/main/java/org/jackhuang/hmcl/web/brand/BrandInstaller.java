@@ -1018,8 +1018,8 @@ public final class BrandInstaller {
     /// `os`; brand-specific steps keep their own platform handling.
     static void installForOs(Brand brand, String version, Path brandRoot, Progress progress,
                              Mode mode, OperatingSystem os) throws BrandException {
-        if (mode != Mode.FULL && brand != Brand.PI_WEB) {
-            throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
+        if (mode != Mode.FULL && brand != Brand.PI_WEB && brand != Brand.CODEX) {
+            throw new BrandException(brand.id() + " has no terminal-only release; only pi-web and codex do");
         }
         // Do not put an Octop-only OS check here: installOctopSource() and
         // installOctopSourceInto() already guard Octop source builds, and a blanket

@@ -357,7 +357,7 @@ export async function refreshZcode(showLoading = false): Promise<void> {
 /// 主页启动面板的实例选择菜单与主按钮动作用它。单个品牌失败不影响其它品牌；
 /// 静默失败（不弹 toast）——主页面 5 秒轮询一次，报错会刷爆通知。
 export async function refreshExternal(): Promise<void> {
-  const [kimi, opencode, claudeWeb, octop, hermes, piWeb, comfy, studio, infiniteCanvas, moekoe, qwen, mimo, minimax, grok, zcode] = await Promise.all([
+  const [kimi, opencode, claudeWeb, octop, hermes, piWeb, comfy, studio, infiniteCanvas, moekoe, qwen, mimo, minimax, grok, codex, zcode] = await Promise.all([
     api.brandInstances("kimi").then((r) => r.instances).catch(() => null),
     api.brandInstances("opencode").then((r) => r.instances).catch(() => null),
     api.brandInstances("claude-web").then((r) => r.instances).catch(() => null),
@@ -372,6 +372,7 @@ export async function refreshExternal(): Promise<void> {
     api.brandInstances("mimo").then((r) => r.instances).catch(() => null),
     api.brandInstances("minimax").then((r) => r.instances).catch(() => null),
     api.brandInstances("grok").then((r) => r.instances).catch(() => null),
+    api.brandInstances("codex").then((r) => r.instances).catch(() => null),
     api.zcodeInstances()
       .then((r) => ({ instances: r.instances, workspacesRoot: r.workspacesRoot }))
       .catch(() => null),
@@ -433,6 +434,17 @@ export async function refreshExternal(): Promise<void> {
         accountId: i.accountId, account: i.account, injection: i.injection,
       });
     }
+  }
+  for (const i of codex ?? []) {
+    // Codex 是混合品牌（TUI + Web 工作台），与 pi-web 一样带形态与版本锁；
+    // webEnabled=false 的实例只进终端，没有网页进程。
+    external.push({
+      brand: "codex", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort,
+      version: i.version, error: i.error, disabled: i.disabled,
+      webEnabled: i.webEnabled, versionLocked: i.versionLocked,
+      terminalOpen: i.terminalOpen, kind: i.kind ?? "hybrid",
+      accountId: i.accountId, account: i.account, injection: i.injection,
+    });
   }
   for (const i of zcode?.instances ?? []) {
     external.push({

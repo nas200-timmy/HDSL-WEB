@@ -60,6 +60,7 @@ test("其他品牌不受影响：品牌实例 / TUI 的成员与顺序保持原�
     "octop",
     "hermes",
     "pi-web",
+    "codex",
   ]);
   assert.equal((BRAND_KEYS as readonly string[]).includes("studio"), false);
   assert.equal((BRAND_KEYS as readonly string[]).includes("comfy"), false);
@@ -70,7 +71,7 @@ test("其他品牌不受影响：品牌实例 / TUI 的成员与顺序保持原�
   // 每个品牌恰好属于一个分类：拆分没有把谁落下，也没有把谁复制进两组。
   const all = BRAND_CATEGORY_GROUPS.flatMap((group) => group.brands);
   assert.equal(new Set(all).size, all.length);
-  for (const brand of ["kimi", "opencode", "claude-web", "octop", "hermes", "pi-web", "zcode"] as const) {
+  for (const brand of ["kimi", "opencode", "claude-web", "octop", "hermes", "pi-web", "codex", "zcode"] as const) {
     assert.equal(categoryOfBrand(brand), "brand", brand);
   }
   for (const brand of ["qwen", "mimo", "minimax", "grok"] as const) {
