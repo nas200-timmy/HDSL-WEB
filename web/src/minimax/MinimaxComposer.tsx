@@ -1,9 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AttachFileIcon, CloseIcon } from "../components/icons";
 import { toast } from "../store";
 import type { ModelInfo, PanelAccountOption } from "./types";
 import { ContextRing, PillDropdown } from "./MinimaxUi";
 import { MinimaxModelPicker } from "./MinimaxModelPicker";
+import {
+  IconArrowUp,
+  IconClose,
+  IconFolder,
+  IconImage,
+  IconPlus,
+  IconRefresh,
+  IconStopSquare,
+} from "./MinimaxIcons";
 
 export interface PendingAttachment {
   id: string;
@@ -35,17 +43,31 @@ interface Props {
   contextWindow?: number;
   text: string;
   onTextChange: (v: string) => void;
-  onSend: (p: ComposerSendPayload) => Promise<void>;
+  onSend: (p: ComposerSendPayload) => Promise<boolean>;
   onQueue: (p: ComposerSendPayload) => Promise<void>;
   onSteer: (p: ComposerSendPayload) => Promise<void>;
   onStop: () => void;
   onCompress: () => void;
+  isDraft: boolean;
+  draftWorkspace: string;
+  defaultWorkspace: string;
+  onDraftWorkspaceChange: (v: string) => void;
   placeholder?: string;
+}
+
+function ShieldIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3.5 5 6v5.5c0 4.3 2.8 7.3 7 9 4.2-1.7 7-4.7 7-9V6l-7-2.5Z" />
+    </svg>
+  );
 }
 
 export function MinimaxComposer(props: Props) {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [modelBusy, setModelBusy] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -53,8 +75,15 @@ export function MinimaxComposer(props: Props) {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = Math.min(200, Math.max(52, el.scrollHeight)) + "px";
+    el.style.height = Math.min(180, Math.max(52, el.scrollHeight)) + "px";
   }, [props.text]);
+
+  useEffect(() => {
+    if (!plusOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPlusOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [plusOpen]);
 
   const selectedEffort = useMemo(() => {
     const key = props.currentModel ? `mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}` : "";
@@ -96,13 +125,15 @@ export function MinimaxComposer(props: Props) {
     }
   };
 
-  const clearAndGetPayload = (): ComposerSendPayload | null => {
+  const makePayload = (): ComposerSendPayload | null => {
     const t = props.text.trim();
     if (!t && attachments.length === 0) return null;
-    const payload = { text: t, attachments };
+    return { text: t, attachments };
+  };
+
+  const clearInput = () => {
     props.onTextChange("");
     setAttachments([]);
-    return payload;
   };
 
   const submitSend = async () => {
@@ -112,19 +143,24 @@ export function MinimaxComposer(props: Props) {
       props.onCompress();
       return;
     }
-    const payload = clearAndGetPayload();
+    const payload = makePayload();
     if (!payload) return;
-    await props.onSend(payload);
+    const ok = await props.onSend(payload);
+    if (ok) clearInput();
   };
 
   const submitQueue = async () => {
-    const payload = clearAndGetPayload();
-    if (payload) await props.onQueue(payload);
+    const payload = makePayload();
+    if (!payload) return;
+    await props.onQueue(payload);
+    clearInput();
   };
 
   const submitSteer = async () => {
-    const payload = clearAndGetPayload();
-    if (payload) await props.onSteer(payload);
+    const payload = makePayload();
+    if (!payload) return;
+    await props.onSteer(payload);
+    clearInput();
   };
 
   const chooseModel = async (m: ModelInfo, extra?: Record<string, unknown>) => {
@@ -137,10 +173,42 @@ export function MinimaxComposer(props: Props) {
   };
 
   const effortOptions = props.currentModel?.effortOptions ?? [];
+  const hasText = Boolean(props.text.trim()) || attachments.length > 0;
 
   return (
     <div className="mm-composer-outer">
-      <div className="mm-composer">
+      {props.isDraft && (
+        <div className="mm-home-workspace">
+          <IconFolder size={13} />
+          <span className="mm-hw-label">工作目录</span>
+          <input
+            type="text"
+            value={props.draftWorkspace}
+            placeholder={props.defaultWorkspace ? `默认 ${props.defaultWorkspace}` : "输入工作目录绝对路径"}
+            title={props.draftWorkspace || props.defaultWorkspace}
+            onChange={(e) => props.onDraftWorkspaceChange(e.target.value)}
+          />
+        </div>
+      )}
+
+      <div
+        className={`mm-composer${dragOver ? " drag-over" : ""}`}
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer.types || []).includes("Files")) {
+            e.preventDefault();
+            setDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) pickFiles(e.dataTransfer.files);
+        }}
+      >
+        {dragOver && <div className="mm-drop-banner">松开鼠标添加图片附件</div>}
         {attachments.length > 0 && (
           <div className="mm-attach-row">
             {attachments.map((a) => (
@@ -148,7 +216,7 @@ export function MinimaxComposer(props: Props) {
                 <img src={a.dataUrl} alt={a.fileName} />
                 <span className="mm-attach-name">{a.fileName}</span>
                 <button type="button" onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))} aria-label="移除附件">
-                  <CloseIcon size={12} />
+                  <IconClose size={12} />
                 </button>
               </div>
             ))}
@@ -160,7 +228,7 @@ export function MinimaxComposer(props: Props) {
           className="mm-textarea"
           rows={2}
           value={props.text}
-          placeholder={props.placeholder ?? (props.running ? "任务执行中：输入内容可插话或加入队列…" : "输入消息…（Enter 发送，Shift+Enter 换行）")}
+          placeholder={props.placeholder ?? (props.running ? "任务执行中：输入内容可插话或排队…" : "问任何问题")}
           onChange={(e) => props.onTextChange(e.target.value)}
           onPaste={(e) => {
             const files = e.clipboardData?.files;
@@ -194,72 +262,104 @@ export function MinimaxComposer(props: Props) {
               e.target.value = "";
             }}
           />
-          <button type="button" className="mm-bar-btn" title="添加图片附件" onClick={() => fileRef.current?.click()}>
-            <AttachFileIcon size={18} />
-          </button>
 
-          <PillDropdown
-            className="mm-perm-dropdown"
-            value={props.permissionMode}
-            options={props.permissionOptions}
-            title="权限模式"
-            onChange={props.onPermissionModeChange}
-          />
+          <div className="mm-cb-left">
+            <div className="mm-plus-wrap">
+              <button
+                type="button"
+                className={`mm-plus-btn${plusOpen ? " open" : ""}`}
+                title="添加附件或命令"
+                aria-label="添加附件或命令"
+                onClick={() => setPlusOpen((v) => !v)}
+              >
+                <IconPlus size={17} />
+              </button>
+              {plusOpen && (
+                <>
+                  <div className="mm-pop-backdrop" onClick={() => setPlusOpen(false)} />
+                  <div className="mm-plus-menu mm-pop-surface">
+                    <button type="button" className="mm-am-item" onClick={() => { setPlusOpen(false); fileRef.current?.click(); }}>
+                      <IconImage size={14.5} /> 添加图片附件
+                    </button>
+                    <button type="button" className="mm-am-item" onClick={() => { setPlusOpen(false); props.onCompress(); }}>
+                      <IconRefresh size={14} /> 压缩上下文
+                    </button>
+                    <div className="mm-plus-hint">支持直接粘贴或拖入图片</div>
+                  </div>
+                </>
+              )}
+            </div>
 
-          <MinimaxModelPicker
-            models={props.models}
-            panelAccounts={props.panelAccounts}
-            currentModel={props.currentModel}
-            busy={modelBusy}
-            onSelectRuntime={(m) => chooseModel(m, m.variant ? { variant: m.variant } : undefined)}
-            onSelectPanelModel={props.onSelectPanelModel}
-            onSyncAllPanelAccounts={props.onSyncAllPanelAccounts}
-            onOpenProviders={props.onOpenProviders}
-          />
-
-          {effortOptions.length > 0 && (
             <PillDropdown
-              className="mm-effort-dropdown"
-              value={effortOptions.includes(selectedEffort) ? selectedEffort : effortOptions[0]}
-              options={effortOptions.map((opt) => ({ value: opt, label: effortLabel(opt) }))}
-              title="思考强度"
-              onChange={(val) => {
-                if (!props.currentModel) return;
-                try {
-                  localStorage.setItem(`mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}`, val);
-                } catch {
-                  // 存储不可用时仅在本次生效。
-                }
-                void chooseModel(props.currentModel, { thinking: { effort: val } });
-              }}
+              className="mm-perm-dropdown"
+              value={props.permissionMode}
+              options={props.permissionOptions}
+              title="权限模式"
+              icon={<ShieldIcon size={13} />}
+              onChange={props.onPermissionModeChange}
             />
-          )}
+          </div>
 
           <div className="mm-bar-spacer" />
 
-          <ContextRing used={props.contextUsed} total={props.contextWindow} size={28} />
-          <button type="button" className="mm-bar-btn mm-compact-btn" title="压缩当前会话上下文（或输入 /compact）" onClick={props.onCompress}>
-            压缩
-          </button>
+          <div className="mm-cb-right">
+            <MinimaxModelPicker
+              models={props.models}
+              panelAccounts={props.panelAccounts}
+              currentModel={props.currentModel}
+              busy={modelBusy}
+              align="right"
+              onSelectRuntime={(m) => chooseModel(m, m.variant ? { variant: m.variant } : undefined)}
+              onSelectPanelModel={props.onSelectPanelModel}
+              onSyncAllPanelAccounts={props.onSyncAllPanelAccounts}
+              onOpenProviders={props.onOpenProviders}
+            />
 
-          {props.running ? (
-            <>
-              <button type="button" className="mm-btn mm-btn-secondary mm-bar-action" disabled={props.sending || (!props.text.trim() && attachments.length === 0)} onClick={() => void submitQueue()} title="加入队列，等当前步骤结束后执行">
-                排队
+            {effortOptions.length > 0 && (
+              <PillDropdown
+                className="mm-effort-dropdown"
+                value={effortOptions.includes(selectedEffort) ? selectedEffort : effortOptions[0]}
+                options={effortOptions.map((opt) => ({ value: opt, label: effortLabel(opt) }))}
+                title="思考强度"
+                align="right"
+                onChange={(val) => {
+                  if (!props.currentModel) return;
+                  try {
+                    localStorage.setItem(`mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}`, val);
+                  } catch {
+                    // 存储不可用时仅在本次生效。
+                  }
+                  void chooseModel(props.currentModel, { thinking: { effort: val } });
+                }}
+              />
+            )}
+
+            <ContextRing used={props.contextUsed} total={props.contextWindow} size={22} onClick={props.onCompress} />
+
+            {props.running && hasText && (
+              <div className="mm-run-acts">
+                <button type="button" className="mm-run-act-btn" disabled={props.sending} onClick={() => void submitQueue()} title="加入队列，等当前步骤结束后执行">排队</button>
+                <button type="button" className="mm-run-act-btn strong" disabled={props.sending} onClick={() => void submitSteer()} title="立即插话给正在运行的模型">插话</button>
+              </div>
+            )}
+
+            {props.running ? (
+              <button type="button" className="mm-send-circle is-stop" onClick={props.onStop} title="停止生成" aria-label="停止生成">
+                <IconStopSquare size={12} />
               </button>
-              <button type="button" className="mm-btn mm-btn-primary mm-bar-action" disabled={props.sending || (!props.text.trim() && attachments.length === 0)} onClick={() => void submitSteer()} title="立即插话给正在运行的模型">
-                插话
+            ) : (
+              <button
+                type="button"
+                className="mm-send-circle"
+                disabled={props.sending || !hasText}
+                onClick={() => void submitSend()}
+                title={props.sending ? "发送中" : "发送（Enter）"}
+                aria-label="发送"
+              >
+                {props.sending ? <span className="mm-send-spin" /> : <IconArrowUp size={16} strokeWidth={2} />}
               </button>
-              <button type="button" className="mm-stop-btn" onClick={props.onStop} title="立即中止当前回合">
-                <span className="mm-stop-square" />
-                <span>停止</span>
-              </button>
-            </>
-          ) : (
-            <button type="button" className="mm-send-btn" disabled={props.sending || (!props.text.trim() && attachments.length === 0)} onClick={() => void submitSend()} title="发送">
-              <span>{props.sending ? "发送中…" : "发送"}</span>
-            </button>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -269,7 +369,7 @@ export function MinimaxComposer(props: Props) {
 function effortLabel(opt: string): string {
   switch (opt) {
     case "default":
-      return "默认";
+      return "思考·默认";
     case "off":
     case "none-thinking":
       return "思考·关";

@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "@rc-component/qrcode";
-import {
-  ArrowBackIcon,
-  BoltIcon,
-  CloseIcon,
-  DockToRightIcon,
-  MenuIcon,
-  PowerIcon,
-  SettingsIcon,
-  TerminalIcon,
-} from "../components/icons";
+import { CloseIcon } from "../components/icons";
 import { IconBtn, MmConfirm, MmModal, shortWorkspace } from "./MinimaxUi";
+import {
+  IconArrowLeft,
+  IconPanelLeft,
+  IconPanelRight,
+  IconSettings,
+  IconSun,
+  IconTerminal,
+  MmLogoIcon,
+} from "./MinimaxIcons";
+import { updateMinimaxAppearance } from "./appearance";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { withBase } from "../base";
 import { toast } from "../store";
@@ -92,6 +93,48 @@ function writeSessionPicks(instanceId: string, value: Record<string, { providerI
   }
 }
 
+function readDrafts(instanceId: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(`mm.drafts.${instanceId}`);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDrafts(instanceId: string, drafts: Record<string, string>): void {
+  try {
+    const keys = Object.keys(drafts).slice(-60);
+    const trimmed: Record<string, string> = {};
+    for (const k of keys) trimmed[k] = drafts[k];
+    localStorage.setItem(`mm.drafts.${instanceId}`, JSON.stringify(trimmed));
+  } catch {
+    // 隐私模式下忽略持久化失败。
+  }
+}
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem("mm.sidebarCollapsed") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function extractPinnedIds(raw: unknown): string[] {
+  const o = rec(raw);
+  const rawItems = Array.isArray(raw) ? raw : Array.isArray(o.items) ? (o.items as unknown[]) : [];
+  const out: string[] = [];
+  for (const item of rawItems) {
+    const it = rec(item);
+    const id = str(it.id ?? rec(it.session).session_id);
+    const typeNum = Number(it.item_type ?? it.itemType ?? 1);
+    if (id && (typeNum === 1 || it.session || it.item_type === undefined)) out.push(id);
+  }
+  return out;
+}
+
 function listFrom(raw: unknown, keys: string[]): Record<string, unknown>[] {
   if (Array.isArray(raw)) return raw.map(rec);
   const o = rec(raw);
@@ -129,7 +172,8 @@ export function MinimaxWorkbench() {
     { value: "default", label: "逐次确认" },
     { value: "bypassPermissions", label: "完全自动" },
   ]);
-  const [composerText, setComposerText] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => readDrafts(instanceId));
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [sending, setSending] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
@@ -212,10 +256,22 @@ export function MinimaxWorkbench() {
     }
   }, [api]);
 
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+
+  const loadPinnedIds = useCallback(async () => {
+    try {
+      const r = await api.get("/minimax-desktop/api/v1/preferences/pinned-items-order");
+      if (mountedRef.current) setPinnedIds(extractPinnedIds(r));
+    } catch {
+      // 置顶偏好读取失败时保留现有置顶状态。
+    }
+  }, [api]);
+
   const loadSessions = useCallback(async () => {
     if (!mountedRef.current) return;
     setLoadingSessions(true);
     try {
+      void loadPinnedIds();
       const r = await api.get("/minimax-desktop/api/v1/agent/mavis/session", { limit: 100, include_archived: true });
       const list = listFrom(r, ["sessions", "items"]).map(normalizeSession).filter((s) => s.sessionId);
       if (mountedRef.current) {
@@ -232,7 +288,7 @@ export function MinimaxWorkbench() {
     } finally {
       if (mountedRef.current) setLoadingSessions(false);
     }
-  }, [api]);
+  }, [api, loadPinnedIds]);
 
   const loadMessages = useCallback(async (sid: string, forceAuthoritative = false) => {
     try {
@@ -660,7 +716,7 @@ export function MinimaxWorkbench() {
     return true;
   }, [startRuntime]);
 
-  const handleSend = async (p: ComposerSendPayload) => {
+  const handleSend = async (p: ComposerSendPayload): Promise<boolean> => {
     setSending(true);
     try {
       await ensureServerReady();
@@ -669,7 +725,7 @@ export function MinimaxWorkbench() {
         const ws = (draftWorkspace || serverStatus?.workspace || "").trim();
         if (!ws) {
           toast("error", "请先填写工作目录");
-          return;
+          return false;
         }
         const created = rec(await api.post("/minimax-desktop/api/v1/agent/mavis/session", {
           workspace_dir: ws,
@@ -690,8 +746,10 @@ export function MinimaxWorkbench() {
       const attachments = attachmentsToUpstream(p);
       if (attachments) body.attachments = attachments;
       runPromptStream(sid, body);
+      return true;
     } catch (e) {
       toast("error", (e as Error).message || "发送失败");
+      return false;
     } finally {
       setSending(false);
     }
@@ -832,10 +890,16 @@ export function MinimaxWorkbench() {
   };
 
   const handlePin = async (s: SessionItem) => {
+    const nextPinned = !s.pinned;
+    const prevIds = pinnedIds;
+    setPinnedIds(nextPinned ? [...prevIds.filter((id) => id !== s.sessionId), s.sessionId] : prevIds.filter((id) => id !== s.sessionId));
     try {
-      await api.post("/minimax-desktop/api/v1/pin/session", { session_id: s.sessionId, pinned: !s.pinned });
-      setSessions((prev) => prev.map((x) => (x.sessionId === s.sessionId ? { ...x, pinned: !s.pinned } : x)));
+      const r = await api.post("/minimax-desktop/api/v1/pin/session", { session_id: s.sessionId, pinned: nextPinned });
+      const items = rec(r).items;
+      if (Array.isArray(items)) setPinnedIds(extractPinnedIds(r));
+      else void loadPinnedIds();
     } catch (e) {
+      setPinnedIds(prevIds);
       toast("error", (e as Error).message);
     }
   };
@@ -1092,6 +1156,50 @@ export function MinimaxWorkbench() {
     }
   };
 
+  const draftKey = activeSessionId ?? "__draft__";
+  const composerText = drafts[draftKey] ?? "";
+  const setComposerText = useCallback((v: string) => {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      if (v) next[draftKey] = v;
+      else delete next[draftKey];
+      writeDrafts(instanceId, next);
+      return next;
+    });
+  }, [draftKey, instanceId]);
+
+  useEffect(() => {
+    setDrafts(readDrafts(instanceId));
+  }, [instanceId]);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try { localStorage.setItem("mm.sidebarCollapsed", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        if (window.innerWidth <= 860) return;
+        e.preventDefault();
+        toggleSidebarCollapsed();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleSidebarCollapsed]);
+
+  const sidebarSessions = useMemo(() => {
+    const pinnedSet = new Set(pinnedIds);
+    return sessions.map((s) => {
+      const shouldPin = pinnedSet.has(s.sessionId);
+      return s.pinned === shouldPin ? s : { ...s, pinned: shouldPin };
+    });
+  }, [sessions, pinnedIds]);
+
   const title = activeSession ? (activeSession.title || "未命名任务") : "新任务";
   const workspaceLabel = activeSession?.workspaceDir || draftWorkspace || serverStatus?.workspace || "";
 
@@ -1103,15 +1211,22 @@ export function MinimaxWorkbench() {
 
         <MinimaxSidebar
           instanceName={instanceName}
-          sessions={sessions}
+          sessions={sidebarSessions}
           activeSessionId={activeSessionId}
           runningIds={runningIds}
           account={account}
           loadingSessions={loadingSessions}
           mobileOpen={mobileSidebarOpen}
+          collapsed={sidebarCollapsed}
+          isDark={theme.isDark}
+          onToggleCollapse={toggleSidebarCollapsed}
           onCloseMobile={() => setMobileSidebarOpen(false)}
           onSelect={(sid) => { setActiveSessionId(sid); setMobileSidebarOpen(false); }}
-          onNewTask={() => { setActiveSessionId(null); setComposerText(""); setMobileSidebarOpen(false); }}
+          onNewTask={(ws) => {
+            setActiveSessionId(null);
+            if (ws !== undefined) setDraftWorkspace(ws);
+            setMobileSidebarOpen(false);
+          }}
           onRename={handleRename}
           onDelete={handleDelete}
           onArchive={handleArchive}
@@ -1120,29 +1235,38 @@ export function MinimaxWorkbench() {
           onOpenProviders={() => openSettings("providers")}
           onOpenSettings={() => openSettings("runtime")}
           onOpenAppearance={() => openSettings("appearance")}
+          onToggleTheme={() => updateMinimaxAppearance({ mode: theme.isDark ? "light" : "dark" })}
           onLoginClick={openLoginModal}
           onLogout={() => { void handleLogout(); }}
           onRefresh={() => { void loadSessions(); void loadModels(); void loadAccount(); }}
+          onBackToPanel={() => { window.location.href = withBase("/instances?view=tui&brand=minimax"); }}
         />
 
-        <main className="mm-main-card">
+        <main className={`mm-main-card${!activeSessionId && messages.length === 0 ? " is-home" : ""}`}>
           <header className="mm-topbar">
             <div className="mm-topbar-left">
               <span className="mm-mobile-only">
-                <IconBtn title="会话列表" onClick={() => setMobileSidebarOpen(true)}><MenuIcon size={19} /></IconBtn>
+                <IconBtn title="会话列表" onClick={() => setMobileSidebarOpen(true)}><IconPanelLeft size={18} /></IconBtn>
               </span>
+              {sidebarCollapsed && (
+                <span className="mm-desktop-only-inline">
+                  <IconBtn title="展开侧栏（Ctrl/⌘+B）" onClick={toggleSidebarCollapsed}>
+                    <IconPanelLeft size={18} />
+                  </IconBtn>
+                </span>
+              )}
               <IconBtn
                 title="返回实例列表"
                 onClick={() => { window.location.href = withBase("/instances?view=tui&brand=minimax"); }}
               >
-                <ArrowBackIcon size={19} />
+                <IconArrowLeft size={18} />
               </IconBtn>
               <div className="mm-crumb">
                 <div className="mm-crumb-title">
                   <span className="mm-crumb-title-text">{title}</span>
-                  {isRunning && <span className="mm-top-running-pill">运行中</span>}
+                  {isRunning && <span className="mm-top-running-hint"><span className="mm-row-spinner sm" />运行中</span>}
                 </div>
-                {workspaceLabel && <div className="mm-crumb-sub" title={workspaceLabel}>{shortWorkspace(workspaceLabel)}</div>}
+                {activeSessionId && workspaceLabel && <div className="mm-crumb-sub" title={workspaceLabel}>{shortWorkspace(workspaceLabel)}</div>}
               </div>
             </div>
             <div className="mm-topbar-actions">
@@ -1152,17 +1276,17 @@ export function MinimaxWorkbench() {
                 title="打开终端 TUI（会暂停网页后端进程）"
                 onClick={() => setConfirmTerminal(true)}
               >
-                <TerminalIcon size={16} />
+                <IconTerminal size={16} />
                 <span className="mm-top-btn-text">终端</span>
               </button>
-              <IconBtn title="进程状态与刷新" onClick={() => openSettings("runtime")}>
-                <PowerIcon size={18} />
+              <IconBtn title={theme.isDark ? "切换为浅色模式" : "切换为深色模式"} onClick={() => updateMinimaxAppearance({ mode: theme.isDark ? "light" : "dark" })}>
+                <IconSun size={17} />
               </IconBtn>
               <IconBtn title="外观与运行时设置" onClick={() => openSettings("appearance")}>
-                <SettingsIcon size={18} />
+                <IconSettings size={17} />
               </IconBtn>
               <IconBtn title="变更、任务与目标面板" onClick={() => setRightOpen((v) => !v)} active={rightOpen}>
-                <DockToRightIcon size={18} />
+                <IconPanelRight size={17} />
               </IconBtn>
             </div>
           </header>
@@ -1213,9 +1337,6 @@ export function MinimaxWorkbench() {
             sessionTitle={activeSession?.title ?? ""}
             workspace={activeSession?.workspaceDir ?? draftWorkspace}
             isDraft={!activeSessionId}
-            draftWorkspace={draftWorkspace}
-            defaultWorkspace={serverStatus?.workspace || ""}
-            onDraftWorkspaceChange={setDraftWorkspace}
             onPickSuggestion={(t) => {
               setComposerText(t);
               window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".mm-textarea")?.focus(), 50);
@@ -1253,6 +1374,10 @@ export function MinimaxWorkbench() {
             onSteer={handleSteer}
             onStop={handleStop}
             onCompress={handleCompress}
+            isDraft={!activeSessionId}
+            draftWorkspace={draftWorkspace}
+            defaultWorkspace={serverStatus?.workspace || ""}
+            onDraftWorkspaceChange={setDraftWorkspace}
           />
         </main>
 
@@ -1331,7 +1456,7 @@ export function MinimaxWorkbench() {
       >
         <div className="mm-login-body">
           <div className="mm-login-brand">
-            <div className="mm-hero-icon"><BoltIcon size={26} /></div>
+            <div className="mm-hero-icon"><MmLogoIcon size={26} /></div>
             <div className="mm-login-brand-title">MiniMax Code</div>
             <div className="mm-login-brand-sub">登录后即可开始使用</div>
           </div>

@@ -126,25 +126,27 @@ export function toolStatusLabel(status: number): string {
 export function ContextRing({
   used,
   total,
-  size = 30,
+  size = 24,
+  onClick,
 }: {
   used?: number;
   total?: number;
   size?: number;
+  onClick?: () => void;
 }) {
   const ratio = used && total && total > 0 ? Math.min(1, Math.max(0, used / total)) : 0;
   const pct = used && total && total > 0 ? Math.round((used / total) * 100) : null;
   const r = 10;
   const c = 2 * Math.PI * r;
   const dash = ratio * c;
-  const stroke = pct !== null && pct >= 90 ? "var(--mm-danger)" : "var(--mm-accent)";
+  const stroke = pct !== null && pct >= 90 ? "var(--mm-danger)" : "var(--mm-text-secondary)";
   const title = pct !== null
-    ? `上下文占用 ${pct}%（${used} / ${total} tokens）`
-    : "上下文占用将在首轮回复后显示";
+    ? `上下文占用 ${pct}%（${used} / ${total} tokens）${onClick ? " · 点击压缩上下文" : ""}`
+    : `上下文占用将在首轮回复后显示${onClick ? " · 点击压缩上下文" : ""}`;
   return (
-    <span className="mm-context-ring" title={title} aria-label={title}>
+    <button type="button" className="mm-context-ring" title={title} aria-label={title} onClick={onClick}>
       <svg width={size} height={size} viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r={r} fill="none" stroke="var(--mm-border)" strokeWidth="2.5" />
+        <circle cx="12" cy="12" r={r} fill="none" stroke="var(--mm-border)" strokeWidth="2.2" />
         {ratio > 0 && (
           <circle
             cx="12"
@@ -152,7 +154,7 @@ export function ContextRing({
             r={r}
             fill="none"
             stroke={stroke}
-            strokeWidth="2.5"
+            strokeWidth="2.2"
             strokeDasharray={`${dash} ${c}`}
             transform="rotate(-90 12 12)"
             strokeLinecap="round"
@@ -160,7 +162,7 @@ export function ContextRing({
         )}
       </svg>
       {pct !== null && <span className="mm-context-pct">{pct}%</span>}
-    </span>
+    </button>
   );
 }
 
@@ -260,6 +262,8 @@ export function PillDropdown({
   title,
   disabled,
   className = "",
+  icon,
+  align = "left",
 }: {
   value: string;
   options: DropdownOptionItem[];
@@ -267,6 +271,8 @@ export function PillDropdown({
   title?: string;
   disabled?: boolean;
   className?: string;
+  icon?: ReactNode;
+  align?: "left" | "right";
 }) {
   const [open, setOpen] = useState(false);
   const current = options.find((o) => o.value === value);
@@ -279,13 +285,14 @@ export function PillDropdown({
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >
+        {icon && <span className="mm-pill-trigger-icon">{icon}</span>}
         <span className="mm-pill-trigger-label">{current ? current.label : value}</span>
-        <KeyboardArrowDownIcon size={13} />
+        <KeyboardArrowDownIcon size={12} className="mm-pill-caret" />
       </button>
       {open && (
         <>
           <div className="mm-pop-backdrop" onClick={() => setOpen(false)} />
-          <div className="mm-pill-menu">
+          <div className={`mm-pill-menu${align === "right" ? " align-right" : ""}`}>
             {options.map((opt) => (
               <button
                 type="button"

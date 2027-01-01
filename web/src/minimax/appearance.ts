@@ -125,12 +125,14 @@ export function buildMinimaxTokens(a: MinimaxAppearance, isDark: boolean, wallpa
   const base = isDark
     ? {
         bg: "#171717",
-        bgSecondary: "#1C1C1C",
-        bgSidebar: "#1B1B1B",
-        bgElevated: "#1C1C1C",
-        bgHover: "rgba(255,255,255,0.06)",
-        bgActive: "rgba(255,255,255,0.12)",
-        userBubble: "rgba(255,255,255,0.15)",
+        bgScrim: "#171717",
+        bgSecondary: "#262626",
+        bgSidebar: "#171717",
+        bgElevated: "#262626",
+        bgHover: "rgba(255,255,255,0.05)",
+        bgActive: "rgba(255,255,255,0.09)",
+        bgSelected: "rgba(255,255,255,0.05)",
+        userBubble: "#262626",
         primary: "#FFFFFF",
         onPrimary: "#171717",
         text: "#EDEDED",
@@ -138,38 +140,47 @@ export function buildMinimaxTokens(a: MinimaxAppearance, isDark: boolean, wallpa
         textTertiary: "#666666",
         border: "rgba(255,255,255,0.09)",
         borderLight: "rgba(255,255,255,0.05)",
-        codeInlineBg: "rgba(255,255,255,0.08)",
-        danger: "#F25C68",
+        codeInlineBg: "rgba(255,255,255,0.07)",
+        danger: "#EF4D3E",
+        composerShadow: "0 0 24px rgba(0,0,0,0.36)",
+        popoverShadow: "0 8px 28px rgba(0,0,0,0.42)",
+        modalShadow: "0 20px 64px rgba(0,0,0,0.55)",
         scrimBase: "#171717",
       }
     : {
         bg: "#FFFFFF",
+        bgScrim: "#FAFAFA",
         bgSecondary: "#F5F5F5",
         bgSidebar: "#F5F5F5",
         bgElevated: "#FFFFFF",
-        bgHover: "rgba(10,10,10,0.045)",
-        bgActive: "rgba(10,10,10,0.085)",
-        userBubble: "rgba(10,10,10,0.09)",
+        bgHover: "rgba(10,10,10,0.05)",
+        bgActive: "rgba(10,10,10,0.09)",
+        bgSelected: "rgba(10,10,10,0.05)",
+        userBubble: "#F5F5F5",
         primary: "#171717",
         onPrimary: "#FFFFFF",
         text: "#171717",
         textSecondary: "#666666",
-        textTertiary: "#ADADAD",
+        textTertiary: "#949494",
         border: "rgba(10,10,10,0.09)",
         borderLight: "rgba(10,10,10,0.05)",
         codeInlineBg: "rgba(10,10,10,0.05)",
         danger: "#DC3341",
-        scrimBase: isDark ? "#171717" : "#FFFFFF",
+        composerShadow: "0 0 20px rgba(10,10,10,0.08)",
+        popoverShadow: "0 6px 24px rgba(10,10,10,0.12)",
+        modalShadow: "0 20px 60px rgba(10,10,10,0.2)",
+        scrimBase: "#FAFAFA",
       };
 
   const surfaceAlpha = wallpaperActive ? a.surfaceOpacity / 100 : 1;
-  const surfaceHex = isDark ? "#1C1C1C" : "#FFFFFF";
-  const sidebarHex = isDark ? "#1B1B1B" : "#F5F5F5";
+  const surfaceHex = isDark ? "#262626" : "#FFFFFF";
+  const sidebarHex = isDark ? "#171717" : "#F5F5F5";
   const alphaNum = Math.round(surfaceAlpha * 1000) / 1000;
   const surfaceColor = (hex: string) => (wallpaperActive ? hexToRgba(hex, alphaNum) : hex);
 
   const vars: Record<string, string> = {
     "--mm-bg": wallpaperActive ? surfaceColor(base.bg) : base.bg,
+    "--mm-bg-scrim": base.bgScrim,
     "--mm-bg-secondary": base.bgSecondary,
     "--mm-bg-sidebar": wallpaperActive ? hexToRgba(sidebarHex, alphaNum) : base.bgSidebar,
     "--mm-bg-elevated": wallpaperActive ? hexToRgba(surfaceHex, Math.min(0.96, alphaNum + 0.06)) : base.bgElevated,
@@ -177,7 +188,8 @@ export function buildMinimaxTokens(a: MinimaxAppearance, isDark: boolean, wallpa
     "--mm-popover-bg": base.bgElevated,
     "--mm-bg-hover": base.bgHover,
     "--mm-bg-active": base.bgActive,
-    "--mm-user-bubble": base.userBubble,
+    "--mm-bg-selected": base.bgSelected,
+    "--mm-user-bubble": wallpaperActive ? hexToRgba(isDark ? "#262626" : "#F5F5F5", Math.min(1, alphaNum + 0.12)) : base.userBubble,
     "--mm-primary": base.primary,
     "--mm-on-primary": base.onPrimary,
     "--mm-text": base.text,
@@ -190,6 +202,9 @@ export function buildMinimaxTokens(a: MinimaxAppearance, isDark: boolean, wallpa
     "--mm-accent": a.accent,
     "--mm-accent-soft": hexToRgba(a.accent, isDark ? 0.2 : 0.1),
     "--mm-surface-blur": wallpaperActive ? `${a.wallpaperBlur}px` : "0px",
+    "--mm-composer-shadow": base.composerShadow,
+    "--mm-popover-shadow": base.popoverShadow,
+    "--mm-modal-shadow": base.modalShadow,
     "--mm-scrim-color": hexToRgba(base.scrimBase, 1 - a.wallpaperOpacity / 100),
   };
   return { vars, isDark, wallpaperActive };

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import { BoltIcon, CheckIcon, KeyboardArrowDownIcon, RefreshIcon, SearchIcon, SettingsIcon } from "../components/icons";
+import { CheckIcon, RefreshIcon, SearchIcon, SettingsIcon } from "../components/icons";
+import { IconChevronDown } from "./MinimaxIcons";
 import { modelFamily } from "../pages/chat/ModelPicker";
 import type { ModelInfo, PanelAccountOption } from "./types";
 
@@ -8,6 +9,7 @@ interface Props {
   panelAccounts: PanelAccountOption[];
   currentModel: ModelInfo | null;
   busy?: boolean;
+  align?: "left" | "right";
   onSelectRuntime: (m: ModelInfo) => Promise<void>;
   onSelectPanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
   onSyncAllPanelAccounts: () => Promise<void>;
@@ -113,16 +115,20 @@ export function MinimaxModelPicker(props: Props) {
 
   return (
     <div className="mm-model-picker">
-      <button type="button" className="mm-model-btn" title="切换模型与来源" onClick={openMenu}>
-        <BoltIcon size={14} />
+      <button
+        type="button"
+        className={`mm-model-btn${open ? " open" : ""}`}
+        title={`切换模型与来源${current?.providerName ? " · 当前来源 " + current.providerName : ""}`}
+        onClick={openMenu}
+      >
         <span className="mm-model-btn-text">{current ? current.displayName : "选择模型"}</span>
-        <KeyboardArrowDownIcon size={14} />
+        <IconChevronDown size={12} className="mm-pill-caret" />
       </button>
 
       {open && (
         <>
           <div className="mm-pop-backdrop" onClick={() => setOpen(false)} />
-          <div className="mm-mp-menu">
+          <div className={`mm-mp-menu${props.align === "right" ? " align-right" : ""}`}>
             <div className="mm-mp-search">
               <SearchIcon size={14} />
               <input
