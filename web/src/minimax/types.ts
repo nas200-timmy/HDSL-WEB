@@ -30,6 +30,8 @@ export interface ModelInfo {
   contextWindowOptionHints: Record<string, string>;
   /** 档位徽标文案（如「推荐」），键为档位值。 */
   contextWindowOptionBadges: Record<string, string>;
+  /** 档位徽标的悬停说明（如「日常使用更省额度」），键为档位值。 */
+  contextWindowOptionTooltips: Record<string, string>;
   /** 官方默认档位；0 表示未提供。 */
   defaultContextLimit: number;
   advisorRecommended: boolean;

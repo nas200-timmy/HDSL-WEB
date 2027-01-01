@@ -183,20 +183,30 @@ test("官方上下文窗口档位字段归一化", () => {
     provider_id: "minimax",
     model_id: "MiniMax-M4",
     display_name: "M4",
-    limit: { context: 400000, output: 128000 },
+    context_limit: 1000000,
+    max_output_tokens: 128000,
     context_window_options: [400000, 1000000],
     context_window_option_hints: { "1000000": "higher_usage" },
-    context_window_option_badges: { "400000": { label: { zh: "推荐" } } },
-    default_context_limit: 400000,
-    advisor_recommended: true,
+    context_window_option_badges: {
+      "400000": {
+        label: { en: "Recommended", "zh-Hans": "推荐" },
+        style: 1,
+        tooltip: { en: "Uses less quota in daily tasks", "zh-Hans": "日常使用更省额度" },
+      },
+      "1000000": { label: { en: "Higher usage", "zh-Hans": "用量较高" }, style: 2 },
+    },
+    default_context_limit: 1000000,
   });
-  assert.equal(m.contextLimit, 400000);
+  assert.equal(m.contextLimit, 1000000);
   assert.equal(m.maxOutputTokens, 128000);
   assert.deepEqual(m.contextWindowOptions, [400000, 1000000]);
   assert.equal(m.contextWindowOptionHints["1000000"], "higher_usage");
+  // 官方 i18n 键是 zh-Hans / en：必须取中文，不能因为只认 zh-CN 而落到英文。
   assert.equal(m.contextWindowOptionBadges["400000"], "推荐");
-  assert.equal(m.defaultContextLimit, 400000);
-  assert.equal(m.advisorRecommended, true);
+  assert.equal(m.contextWindowOptionBadges["1000000"], "用量较高");
+  assert.equal(m.contextWindowOptionTooltips["400000"], "日常使用更省额度");
+  assert.equal(m.contextWindowOptionTooltips["1000000"], undefined);
+  assert.equal(m.defaultContextLimit, 1000000);
 });
 
 test("SSE 帧解析识别流式块、完整消息、[DONE] 与终态", () => {

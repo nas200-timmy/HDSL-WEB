@@ -337,6 +337,7 @@ export function MinimaxSettingsModal({
   api,
   status,
   isDark,
+  running,
   onRegionChange,
   onRestartServer,
   onStopServer,
@@ -348,6 +349,8 @@ export function MinimaxSettingsModal({
   api: MinimaxApi;
   status: { version?: string; pid?: number; region?: string; workspace?: string; startedAt?: number } | null;
   isDark: boolean;
+  /** 有会话正在执行任务：重启 / 停止 / 切换区服要等回合结束。 */
+  running?: boolean;
   onRegionChange: (region: string) => Promise<void>;
   onRestartServer: () => Promise<void>;
   onStopServer: () => Promise<void>;
@@ -370,6 +373,7 @@ export function MinimaxSettingsModal({
           <RuntimePanel
             api={api}
             status={status}
+            running={running}
             onRegionChange={onRegionChange}
             onRestartServer={onRestartServer}
             onStopServer={onStopServer}
@@ -607,12 +611,14 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
 function RuntimePanel({
   api,
   status,
+  running,
   onRegionChange,
   onRestartServer,
   onStopServer,
 }: {
   api: MinimaxApi;
   status: { version?: string; pid?: number; region?: string; workspace?: string; startedAt?: number } | null;
+  running?: boolean;
   onRegionChange: (region: string) => Promise<void>;
   onRestartServer: () => Promise<void>;
   onStopServer: () => Promise<void>;
@@ -643,15 +649,20 @@ function RuntimePanel({
 
       <div className="mm-list-card">
         <div className="mm-sub-caption">区服切换（切换会重启后端运行时，请先退出当前账号）</div>
+        {running && (
+          <div className="mm-runtime-lock">
+            有会话正在执行任务：切换区服、重启与停止已暂时禁用，避免打断正在输出的回合。等回合结束或先点停止后再操作。
+          </div>
+        )}
         <div className="mm-btn-row">
-          <button type="button" className={`mm-btn ${status?.region !== "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy} onClick={() => { setBusy(true); void onRegionChange("cn").finally(() => setBusy(false)); }}>国内版 cn</button>
-          <button type="button" className={`mm-btn ${status?.region === "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy} onClick={() => { setBusy(true); void onRegionChange("global").finally(() => setBusy(false)); }}>国际版 global</button>
+          <button type="button" className={`mm-btn ${status?.region !== "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy || running} onClick={() => { setBusy(true); void onRegionChange("cn").finally(() => setBusy(false)); }}>国内版 cn</button>
+          <button type="button" className={`mm-btn ${status?.region === "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy || running} onClick={() => { setBusy(true); void onRegionChange("global").finally(() => setBusy(false)); }}>国际版 global</button>
         </div>
       </div>
 
       <div className="mm-btn-row">
-        <button type="button" className="mm-btn mm-btn-secondary" disabled={busy} onClick={() => { setBusy(true); void onRestartServer().finally(() => setBusy(false)); }}>重启后端运行时</button>
-        <button type="button" className="mm-btn mm-btn-secondary mm-deny-btn" disabled={busy} onClick={() => { setBusy(true); void onStopServer().finally(() => setBusy(false)); }}>停止后端运行时</button>
+        <button type="button" className="mm-btn mm-btn-secondary" disabled={busy || running} onClick={() => { setBusy(true); void onRestartServer().finally(() => setBusy(false)); }}>重启后端运行时</button>
+        <button type="button" className="mm-btn mm-btn-secondary mm-deny-btn" disabled={busy || running} onClick={() => { setBusy(true); void onStopServer().finally(() => setBusy(false)); }}>停止后端运行时</button>
       </div>
       <div className="mm-panel-toolbar">
         <span className="mm-sub-caption">后端运行日志</span>

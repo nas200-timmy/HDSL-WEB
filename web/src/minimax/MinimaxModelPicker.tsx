@@ -460,20 +460,24 @@ export function MinimaxModelPicker(props: Props) {
                 <span className="mm-mp-ctx-title">上下文窗口</span>
                 <div className="mm-mp-ctx-pills">
                   {contextOptions.map((opt) => {
-                    const badge = props.currentModel?.contextWindowOptionBadges[String(opt)];
-                    const hint = props.currentModel?.contextWindowOptionHints[String(opt)];
+                    const key = String(opt);
+                    const badge = props.currentModel?.contextWindowOptionBadges[key];
+                    const tooltip = props.currentModel?.contextWindowOptionTooltips[key];
+                    const hint = props.currentModel?.contextWindowOptionHints[key];
+                    // 官方徽标已经写了「用量较高」时不再重复渲染本地提示。
+                    const fallbackHint = !badge && hint === "higher_usage" ? "用量较高" : "";
                     return (
                       <button
                         type="button"
                         key={opt}
                         className={`mm-mp-ctx-pill${opt === props.currentModel?.contextLimit ? " active" : ""}`}
                         disabled={isBusy}
-                        title={hint === "higher_usage" ? "该档位用量较高" : undefined}
+                        title={tooltip || (hint === "higher_usage" ? "该档位用量较高" : undefined)}
                         onClick={() => void pickContextLimit(opt)}
                       >
                         <span>{formatContextWindowLabel(opt)}</span>
                         {badge && <em className="mm-mp-ctx-badge">{badge}</em>}
-                        {hint === "higher_usage" && <span className="mm-mp-ctx-hint">用量较高</span>}
+                        {fallbackHint && <span className="mm-mp-ctx-hint">{fallbackHint}</span>}
                       </button>
                     );
                   })}

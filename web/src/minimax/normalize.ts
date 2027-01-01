@@ -70,15 +70,23 @@ function strMap(v: unknown): Record<string, string> {
   return out;
 }
 
-/** 官方档位徽标是 {label:{zh:"推荐"}, style, link, tooltip}，这里只取可读文案。 */
-function badgeLabelMap(v: unknown): Record<string, string> {
+/** 官方 i18n 映射的键是 zh-Hans / en；优先取中文，其次英文，最后任意一项。 */
+const I18N_PREFERENCE = ["zh-Hans", "zh-CN", "zh", "zh-Hant", "zh-TW", "en"];
+
+function pickI18n(v: unknown): string {
+  const o = rec(v);
+  const preferred = str(first(o, ...I18N_PREFERENCE));
+  if (preferred) return preferred;
+  const keys = Object.keys(o);
+  return keys.length > 0 ? str(o[keys[0]]) : "";
+}
+
+/** 官方档位徽标是 {label:{en,zh-Hans}, style, link, tooltip:{en,zh-Hans}}。 */
+function badgeFieldMap(v: unknown, field: "label" | "tooltip"): Record<string, string> {
   const o = rec(v);
   const out: Record<string, string> = {};
   for (const k of Object.keys(o)) {
-    const badge = rec(o[k]);
-    const label = rec(badge.label);
-    const keys = Object.keys(label);
-    const picked = str(first(label, "zh-CN", "zh", "en")) || (keys.length > 0 ? str(label[keys[0]]) : "");
+    const picked = pickI18n(rec(o[k])[field]);
     if (picked) out[k] = picked;
   }
   return out;
@@ -89,7 +97,7 @@ export function normalizeModel(raw: unknown): ModelInfo {
   const tc = rec(first(o, "thinking_config", "thinkingConfig"));
   const modalities = rec(o.modalities);
   const inputs = strList(modalities.input);
-  // 官方模型条目把窗口/输出上限放在 limit.{context,output}；扁平字段只存在于旧形状。
+  // 线上 /models/list 返回扁平 context_limit / max_output_tokens；limit.{context,output} 只作兜底。
   const limit = rec(first(o, "limit"));
   return {
     providerId: str(first(o, "provider_id", "providerId")),
@@ -106,7 +114,8 @@ export function normalizeModel(raw: unknown): ModelInfo {
     maxOutputTokens: num(first(o, "max_output_tokens", "maxOutputTokens")) || num(first(limit, "output", "output_tokens")),
     contextWindowOptions: numList(first(o, "context_window_options", "contextWindowOptions", "context_options")),
     contextWindowOptionHints: strMap(first(o, "context_window_option_hints", "contextWindowOptionHints", "context_option_hints")),
-    contextWindowOptionBadges: badgeLabelMap(first(o, "context_window_option_badges", "contextWindowOptionBadges", "context_option_badges")),
+    contextWindowOptionBadges: badgeFieldMap(first(o, "context_window_option_badges", "contextWindowOptionBadges", "context_option_badges"), "label"),
+    contextWindowOptionTooltips: badgeFieldMap(first(o, "context_window_option_badges", "contextWindowOptionBadges", "context_option_badges"), "tooltip"),
     defaultContextLimit: num(first(o, "default_context_limit", "defaultContextLimit")),
     advisorRecommended: bool(first(o, "advisor_recommended", "advisorRecommended")),
     imageInput: inputs.includes("image") || bool(first(o, "attachment")),

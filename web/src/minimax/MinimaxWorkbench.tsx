@@ -719,6 +719,7 @@ export function MinimaxWorkbench() {
         contextWindowOptions: [],
         contextWindowOptionHints: {},
         contextWindowOptionBadges: {},
+        contextWindowOptionTooltips: {},
         defaultContextLimit: 0,
         advisorRecommended: false,
         imageInput: false,
@@ -735,6 +736,17 @@ export function MinimaxWorkbench() {
 
   const messages = activeSessionId ? cache[activeSessionId] ?? [] : [];
   const isRunning = activeSessionId ? Boolean(runningIds[activeSessionId]) : false;
+
+  // 区服切换、重启、停止、打开终端都会动整个后端进程：任何会话还在跑时一律禁止，
+  // 否则会把正在输出的回合打断（终端 TUI 就是这样把网页后端停掉的）。
+  const anyRunning = useMemo(() => Object.values(runningIds).some(Boolean), [runningIds]);
+
+  const blockIfRunning = useCallback((action: string): boolean => {
+    const busy = Object.values(runningIdsRef.current).some(Boolean) || promptControllersRef.current.size > 0;
+    if (!busy) return false;
+    toast("info", `有会话正在执行任务，请等当前回合结束（或先点停止）后再${action}`);
+    return true;
+  }, []);
 
   const contextSnapshot = useMemo(() => {
     const snap = snapshotFromMessages(messages, currentModel?.contextLimit);
@@ -1221,6 +1233,8 @@ export function MinimaxWorkbench() {
   };
 
   const startLoginFlow = async () => {
+    // 选中的区服与当前不同会重启后端；运行中登录也会让正在输出的回合换令牌。
+    if (blockIfRunning("登录或切换区服")) return;
     setLoginStarting(true);
     setLoginError("");
     try {
@@ -1306,6 +1320,7 @@ export function MinimaxWorkbench() {
         contextWindowOptions: [],
         contextWindowOptionHints: {},
         contextWindowOptionBadges: {},
+        contextWindowOptionTooltips: {},
         defaultContextLimit: 0,
         advisorRecommended: false,
         imageInput: false,
@@ -1340,6 +1355,7 @@ export function MinimaxWorkbench() {
   };
 
   const handleLogout = async () => {
+    if (blockIfRunning("退出登录")) return;
     try {
       await api.control("account/logout");
       await loadAccount();
@@ -1489,8 +1505,12 @@ export function MinimaxWorkbench() {
               <button
                 type="button"
                 className="mm-top-btn"
-                title="打开终端 TUI（会暂停网页后端进程）"
-                onClick={() => setConfirmTerminal(true)}
+                title={anyRunning ? "有会话正在执行任务，结束后才能打开终端" : "打开终端 TUI（会暂停网页后端进程）"}
+                disabled={anyRunning}
+                onClick={() => {
+                  if (blockIfRunning("打开终端")) return;
+                  setConfirmTerminal(true);
+                }}
               >
                 <IconTerminal size={16} />
                 <span className="mm-top-btn-text">终端</span>
@@ -1622,7 +1642,9 @@ export function MinimaxWorkbench() {
         api={api}
         status={serverStatus}
         isDark={theme.isDark}
+        running={anyRunning}
         onRegionChange={async (region) => {
+          if (blockIfRunning("切换区服")) return;
           try {
             const st = await api.restart(region);
             normalizeStatusAndCache(st);
@@ -1634,6 +1656,7 @@ export function MinimaxWorkbench() {
           }
         }}
         onRestartServer={async () => {
+          if (blockIfRunning("重启运行时")) return;
           try {
             await startRuntime();
             toast("success", "后端运行时已重启");
@@ -1642,6 +1665,7 @@ export function MinimaxWorkbench() {
           }
         }}
         onStopServer={async () => {
+          if (blockIfRunning("停止运行时")) return;
           try {
             await api.stop();
             setPhase("stopped");
@@ -1689,10 +1713,15 @@ export function MinimaxWorkbench() {
           </p>
           <div className="mm-login-region-row">
             <div className="mm-segmented">
-              <button type="button" className={`mm-seg-btn${loginRegion === "cn" ? " active" : ""}`} onClick={() => setLoginRegion("cn")}>国内版</button>
-              <button type="button" className={`mm-seg-btn${loginRegion === "global" ? " active" : ""}`} onClick={() => setLoginRegion("global")}>国际版</button>
+              <button type="button" className={`mm-seg-btn${loginRegion === "cn" ? " active" : ""}`} disabled={anyRunning} onClick={() => setLoginRegion("cn")}>国内版</button>
+              <button type="button" className={`mm-seg-btn${loginRegion === "global" ? " active" : ""}`} disabled={anyRunning} onClick={() => setLoginRegion("global")}>国际版</button>
             </div>
           </div>
+          {anyRunning && (
+            <div className="mm-dialog-note" style={{ textAlign: "center" }}>
+              有会话正在执行任务：登录与区服切换已暂时禁用，避免打断正在输出的回合。
+            </div>
+          )}
 
           {loginPrompt ? (
             <div className="mm-login-qr-wrap">
@@ -1704,7 +1733,7 @@ export function MinimaxWorkbench() {
               <a className="mm-btn mm-btn-primary mm-login-open-link" href={loginPrompt.url} target="_blank" rel="noopener noreferrer">打开官方授权页</a>
             </div>
           ) : (
-            <button type="button" className="mm-btn mm-btn-primary mm-login-start-btn" disabled={loginStarting} onClick={() => void startLoginFlow()}>
+            <button type="button" className="mm-btn mm-btn-primary mm-login-start-btn" disabled={loginStarting || anyRunning} onClick={() => void startLoginFlow()}>
               {loginStarting ? "正在请求授权…" : "登录"}
             </button>
           )}
@@ -1719,6 +1748,8 @@ export function MinimaxWorkbench() {
         confirmLabel="打开终端"
         onConfirm={() => {
           setConfirmTerminal(false);
+          // 弹窗开着的时候可能刚好起了新回合：确认那一刻再拦一次。
+          if (blockIfRunning("打开终端")) return;
           promptControllersRef.current.forEach((c) => c.abort());
           promptControllersRef.current.clear();
           eventAbortRef.current?.abort();
