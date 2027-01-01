@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { CheckIcon, CloseIcon, KeyboardArrowDownIcon } from "../components/icons";
 
 export function IconBtn({
   title,
@@ -136,14 +137,14 @@ export function ContextRing({
   const r = 10;
   const c = 2 * Math.PI * r;
   const dash = ratio * c;
-  const stroke = pct !== null && pct >= 90 ? "var(--monet-error)" : "var(--monet-primary)";
+  const stroke = pct !== null && pct >= 90 ? "var(--mm-danger)" : "var(--mm-accent)";
   const title = pct !== null
     ? `上下文占用 ${pct}%（${used} / ${total} tokens）`
     : "上下文占用将在首轮回复后显示";
   return (
     <span className="mm-context-ring" title={title} aria-label={title}>
       <svg width={size} height={size} viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r={r} fill="none" stroke="var(--monet-outline-variant)" strokeWidth="2.5" opacity="0.55" />
+        <circle cx="12" cy="12" r={r} fill="none" stroke="var(--mm-border)" strokeWidth="2.5" />
         {ratio > 0 && (
           <circle
             cx="12"
@@ -160,5 +161,148 @@ export function ContextRing({
       </svg>
       {pct !== null && <span className="mm-context-pct">{pct}%</span>}
     </span>
+  );
+}
+
+export interface MmModalProps {
+  open: boolean;
+  title: ReactNode;
+  children: ReactNode;
+  onClose?: () => void;
+  closeOnBackdrop?: boolean;
+  wide?: boolean;
+  hideClose?: boolean;
+  footer?: ReactNode;
+}
+
+/** MiniMax 工作台自有弹窗（不依赖面板 Dialog 与 Monet 样式）。 */
+export function MmModal({ open, title, children, onClose, closeOnBackdrop = true, wide, hideClose, footer }: MmModalProps) {
+  useEffect(() => {
+    if (!open || !closeOnBackdrop) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose?.(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, closeOnBackdrop, onClose]);
+
+  if (!open) return null;
+  return (
+    <div
+      className="mm-modal-backdrop"
+      onMouseDown={(e) => { if (closeOnBackdrop && e.target === e.currentTarget) onClose?.(); }}
+    >
+      <div className={`mm-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true">
+        <div className="mm-modal-head">
+          <div className="mm-modal-title">{title}</div>
+          {!hideClose && (
+            <button type="button" className="mm-modal-close" onClick={() => onClose?.()} aria-label="关闭">
+              <CloseIcon size={18} />
+            </button>
+          )}
+        </div>
+        <div className="mm-modal-body">{children}</div>
+        {footer && <div className="mm-modal-foot">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function MmConfirm({
+  open,
+  title,
+  message,
+  confirmLabel = "确定",
+  cancelLabel = "取消",
+  danger,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <MmModal
+      open={open}
+      title={title}
+      onClose={() => { if (!busy) onCancel(); }}
+      footer={
+        <>
+          <button type="button" className="mm-btn mm-btn-ghost" disabled={busy} onClick={onCancel}>{cancelLabel}</button>
+          <button type="button" className={`mm-btn ${danger ? "mm-btn-danger" : "mm-btn-primary"}`} disabled={busy} onClick={onConfirm}>
+            {busy ? "处理中…" : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <div className="mm-confirm-text">{message}</div>
+    </MmModal>
+  );
+}
+
+export interface DropdownOptionItem {
+  value: string;
+  label: string;
+  hint?: string;
+}
+
+/** 圆角胶囊弹层下拉（替代浏览器原生 select，贴近官方桌面端选择器）。 */
+export function PillDropdown({
+  value,
+  options,
+  onChange,
+  title,
+  disabled,
+  className = "",
+}: {
+  value: string;
+  options: DropdownOptionItem[];
+  onChange: (value: string) => void;
+  title?: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = options.find((o) => o.value === value);
+  return (
+    <div className={`mm-pill-dropdown${className ? " " + className : ""}`}>
+      <button
+        type="button"
+        className={`mm-pill-trigger${open ? " open" : ""}`}
+        title={title}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="mm-pill-trigger-label">{current ? current.label : value}</span>
+        <KeyboardArrowDownIcon size={13} />
+      </button>
+      {open && (
+        <>
+          <div className="mm-pop-backdrop" onClick={() => setOpen(false)} />
+          <div className="mm-pill-menu">
+            {options.map((opt) => (
+              <button
+                type="button"
+                key={opt.value}
+                className={`mm-pill-option${opt.value === value ? " selected" : ""}`}
+                onClick={() => { onChange(opt.value); setOpen(false); }}
+              >
+                <span className="mm-pill-option-text">
+                  <span className="mm-pill-option-label">{opt.label}</span>
+                  {opt.hint && <span className="mm-pill-option-hint">{opt.hint}</span>}
+                </span>
+                {opt.value === value && <CheckIcon size={14} />}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   );
 }

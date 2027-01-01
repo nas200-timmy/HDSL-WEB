@@ -10,7 +10,7 @@ import {
   SettingsIcon,
   TerminalIcon,
 } from "../components/icons";
-import { ConfirmDialog, Dialog } from "../components/Dialog";
+import { IconBtn, MmConfirm, MmModal, shortWorkspace } from "./MinimaxUi";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { withBase } from "../base";
 import { toast } from "../store";
@@ -49,7 +49,6 @@ import { MinimaxTimeline } from "./MinimaxTimeline";
 import { MinimaxComposer, type ComposerSendPayload } from "./MinimaxComposer";
 import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
 import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
-import { IconBtn, shortWorkspace } from "./MinimaxUi";
 import "./minimax.css";
 
 type Phase = "loading" | "starting" | "ready" | "stopped" | "error";
@@ -958,7 +957,7 @@ export function MinimaxWorkbench() {
 
   return (
     <div className={theme.classes} style={theme.rootStyle} data-rw-theme={theme.isDark ? "dark" : "light"}>
-      {(theme.appearance.wallpaper) && <div className="mm-wallpaper-scrim" />}
+      {theme.wallpaperActive && <div className="mm-wallpaper-scrim" style={{ background: "var(--mm-scrim-color)" }} />}
       <div className="mm-layout">
         {mobileSidebarOpen && <div className="mm-side-scrim" onClick={() => setMobileSidebarOpen(false)} />}
 
@@ -1040,7 +1039,7 @@ export function MinimaxWorkbench() {
               <span className="mm-state-error-text">
                 {phase === "error" ? `运行时启动失败：${startError}` : "后端运行时已停止（空闲超时或被手动停止）。"}
               </span>
-              <button type="button" className="btn btn-raised mm-small-btn" onClick={() => void startRuntime().catch(() => {})}>
+              <button type="button" className="mm-btn mm-btn-primary mm-small-btn" onClick={() => void startRuntime().catch(() => {})}>
                 重新启动
               </button>
             </div>
@@ -1154,13 +1153,13 @@ export function MinimaxWorkbench() {
         onModelsChanged={loadModels}
       />
 
-      <Dialog open={loginModalOpen} title="登录 MiniMax 账号" onClose={() => setLoginModalOpen(false)}>
+      <MmModal open={loginModalOpen} title="登录 MiniMax 账号" onClose={() => setLoginModalOpen(false)}>
         <div className="mm-login-body">
           <p className="mm-dialog-note">使用 MiniMax 国内版或国际版账号授权登录（支持 Token Plan 额度）。授权在官方页面完成，面板不接触你的密码。</p>
           <div className="mm-field-label">账号区服</div>
           <div className="mm-btn-row">
-            <button type="button" className={`btn ${loginRegion === "cn" ? "btn-raised" : "btn-outline"}`} onClick={() => setLoginRegion("cn")}>国内版</button>
-            <button type="button" className={`btn ${loginRegion === "global" ? "btn-raised" : "btn-outline"}`} onClick={() => setLoginRegion("global")}>国际版</button>
+            <button type="button" className={`mm-btn ${loginRegion === "cn" ? "mm-btn-primary" : "mm-btn-secondary"}`} onClick={() => setLoginRegion("cn")}>国内版</button>
+            <button type="button" className={`mm-btn ${loginRegion === "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} onClick={() => setLoginRegion("global")}>国际版</button>
           </div>
 
           {loginPrompt ? (
@@ -1170,18 +1169,18 @@ export function MinimaxWorkbench() {
               </div>
               <div className="mm-muted-text" style={{ textAlign: "center" }}>用浏览器/手机扫码，或点击下方按钮打开授权页</div>
               {loginPrompt.userCode && <div className="mm-user-code">授权码：{loginPrompt.userCode}</div>}
-              <a className="btn btn-raised mm-login-open-link" href={loginPrompt.url} target="_blank" rel="noopener noreferrer">打开官方授权页</a>
+              <a className="mm-btn mm-btn-primary mm-login-open-link" href={loginPrompt.url} target="_blank" rel="noopener noreferrer">打开官方授权页</a>
             </div>
           ) : (
-            <button type="button" className="btn btn-raised mm-login-start-btn" disabled={loginStarting} onClick={() => void startLoginFlow()}>
+            <button type="button" className="mm-btn mm-btn-primary mm-login-start-btn" disabled={loginStarting} onClick={() => void startLoginFlow()}>
               {loginStarting ? "正在请求授权…" : "开始授权登录"}
             </button>
           )}
           {loginError && <div className="mm-error-inline">{loginError}</div>}
         </div>
-      </Dialog>
+      </MmModal>
 
-      <ConfirmDialog
+      <MmConfirm
         open={confirmTerminal}
         title="切换到终端 TUI"
         message="终端 TUI 与网页工作台共用同一份 MiniMax 数据目录，同时运行可能互相覆盖会话状态。打开终端会停止网页后端进程；关闭终端窗口后工作台会自动恢复运行。确定打开吗？"
@@ -1198,7 +1197,7 @@ export function MinimaxWorkbench() {
 
       <TerminalWindow target={terminalTarget} onClose={closeTerminalWindow} />
 
-      <ConfirmDialog
+      <MmConfirm
         open={rewindTarget !== null}
         title="回退对话历史"
         message="将把会话回退到这条消息发送之前，之后的对话消息会被移除。默认不改动工作区文件，也不会强制中断其他正在运行的任务。确定回退吗？"

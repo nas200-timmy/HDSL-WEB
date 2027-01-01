@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshIcon, CloseIcon, FolderIcon } from "../components/icons";
-import { Dialog } from "../components/Dialog";
 import { toast } from "../store";
 import type { MinimaxApi } from "./api";
 import { rec, str } from "./normalize";
-import { prettyJson } from "./MinimaxUi";
-import { RescueAppearancePanel } from "../rescue/RescueAppearancePanel";
+import { prettyJson, MmModal } from "./MinimaxUi";
+import { MinimaxAppearancePanel } from "./MinimaxAppearancePanel";
 
 function extractList(raw: unknown, keys: string[]): Record<string, unknown>[] {
   if (Array.isArray(raw)) return raw.map(rec);
@@ -91,7 +90,7 @@ function FilesDiffPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string
   return (
     <div>
       <div className="mm-panel-toolbar">
-        <button type="button" className="btn btn-outline mm-small-btn" onClick={() => void load()} disabled={loading}>
+        <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" onClick={() => void load()} disabled={loading}>
           <RefreshIcon size={14} /> 刷新
         </button>
       </div>
@@ -159,7 +158,7 @@ function TasksQueuePanel({ api, sessionId }: { api: MinimaxApi; sessionId: strin
   return (
     <div>
       <div className="mm-panel-toolbar">
-        <button type="button" className="btn btn-outline mm-small-btn" disabled={busy} onClick={() => void load()}>
+        <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" disabled={busy} onClick={() => void load()}>
           <RefreshIcon size={14} /> 刷新
         </button>
       </div>
@@ -268,7 +267,7 @@ function GoalPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string }) {
   return (
     <div>
       <div className="mm-panel-toolbar">
-        <button type="button" className="btn btn-outline mm-small-btn" disabled={loading} onClick={() => void load()}>
+        <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" disabled={loading} onClick={() => void load()}>
           <RefreshIcon size={14} /> 刷新
         </button>
       </div>
@@ -280,11 +279,11 @@ function GoalPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string }) {
           <div className="mm-goal-text">{str(g.objective)}</div>
           <div className="mm-muted-text">状态：{str(g.status ?? g.phase, "-")}</div>
           <div className="mm-field-label">修改目标描述</div>
-          <textarea className="input mm-q-textarea" rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} />
+          <textarea className="mm-input mm-q-textarea" rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} />
           <div className="mm-list-card-foot">
             <button
               type="button"
-              className="btn btn-outline mm-small-btn"
+              className="mm-btn mm-btn-secondary mm-small-btn"
               disabled={!editText.trim()}
               onClick={() => {
                 void api.patch(base, { objective: editText.trim() })
@@ -296,7 +295,7 @@ function GoalPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string }) {
             </button>
             <button
               type="button"
-              className="btn btn-text mm-small-btn mm-deny-btn"
+              className="mm-btn mm-btn-ghost mm-small-btn mm-deny-btn"
               onClick={() => {
                 void api.del(base)
                   .then(() => { toast("info", "已清除目标"); void load(); })
@@ -310,10 +309,10 @@ function GoalPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string }) {
       ) : (
         <div className="mm-list-card">
           <div className="mm-field-label">新目标描述</div>
-          <textarea className="input mm-q-textarea" rows={4} value={objective} placeholder="例如：把测试覆盖率补齐到 80% 并跑通全部测试" onChange={(e) => setObjective(e.target.value)} />
+          <textarea className="mm-input mm-q-textarea" rows={4} value={objective} placeholder="例如：把测试覆盖率补齐到 80% 并跑通全部测试" onChange={(e) => setObjective(e.target.value)} />
           <button
             type="button"
-            className="btn btn-raised mm-small-btn"
+            className="mm-btn mm-btn-primary mm-small-btn"
             disabled={!objective.trim()}
             onClick={() => {
               void api.post(base, { objective: objective.trim() })
@@ -358,14 +357,14 @@ export function MinimaxSettingsModal({
   useEffect(() => { if (open) setTab(initialTab); }, [open, initialTab]);
 
   return (
-    <Dialog open={open} title="工作台设置" wide onClose={onClose}>
+    <MmModal open={open} title="工作台设置" wide onClose={onClose}>
       <div className="mm-settings-tabs">
         <button type="button" className={tab === "appearance" ? "active" : ""} onClick={() => setTab("appearance")}>外观质感</button>
         <button type="button" className={tab === "providers" ? "active" : ""} onClick={() => setTab("providers")}>模型供应商</button>
         <button type="button" className={tab === "runtime" ? "active" : ""} onClick={() => setTab("runtime")}>运行时与日志</button>
       </div>
       <div className="mm-settings-body">
-        {tab === "appearance" && <RescueAppearancePanel panelModeLabel={isDark ? "深色" : "浅色"} />}
+        {tab === "appearance" && <MinimaxAppearancePanel isDark={isDark} />}
         {tab === "providers" && <ProvidersPanel api={api} onModelsChanged={onModelsChanged} />}
         {tab === "runtime" && (
           <RuntimePanel
@@ -377,7 +376,7 @@ export function MinimaxSettingsModal({
           />
         )}
       </div>
-    </Dialog>
+    </MmModal>
   );
 }
 
@@ -439,10 +438,10 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
   return (
     <div className="mm-providers-panel">
       <div className="mm-panel-toolbar">
-        <button type="button" className="btn btn-outline mm-small-btn" disabled={loading} onClick={() => void load()}>
+        <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" disabled={loading} onClick={() => void load()}>
           <RefreshIcon size={14} /> 刷新
         </button>
-        <button type="button" className="btn btn-raised mm-small-btn" onClick={() => setShowCreate((v) => !v)}>
+        <button type="button" className="mm-btn mm-btn-primary mm-small-btn" onClick={() => setShowCreate((v) => !v)}>
           {showCreate ? "收起表单" : "+ 添加 BYOK 供应商"}
         </button>
       </div>
@@ -453,20 +452,20 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
       {showCreate && (
         <div className="mm-provider-form">
           <div className="mm-form-grid">
-            <label><span>名称</span><input className="input" value={name} placeholder="例如 deepseek" onChange={(e) => setName(e.target.value)} /></label>
+            <label><span>名称</span><input className="mm-input" value={name} placeholder="例如 deepseek" onChange={(e) => setName(e.target.value)} /></label>
             <label><span>协议格式</span>
-              <select className="input" value={apiFormat} onChange={(e) => setApiFormat(e.target.value)}>
+              <select className="mm-input mm-native-select" value={apiFormat} onChange={(e) => setApiFormat(e.target.value)}>
                 <option value="openai-completions">openai-completions</option>
                 <option value="openai-responses">openai-responses</option>
                 <option value="anthropic-messages">anthropic-messages</option>
                 <option value="google-generative-ai">google-generative-ai</option>
               </select>
             </label>
-            <label className="full"><span>接口 Base URL</span><input className="input" value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} /></label>
-            <label className="full"><span>API Key（留空可稍后补）</span><input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
-            <label className="full"><span>模型 ID（多个用逗号或换行分隔）</span><textarea className="input" rows={2} value={modelsText} placeholder="deepseek-chat, deepseek-reasoner" onChange={(e) => setModelsText(e.target.value)} /></label>
+            <label className="full"><span>接口 Base URL</span><input className="mm-input" value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} /></label>
+            <label className="full"><span>API Key（留空可稍后补）</span><input className="mm-input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
+            <label className="full"><span>模型 ID（多个用逗号或换行分隔）</span><textarea className="mm-input" rows={2} value={modelsText} placeholder="deepseek-chat, deepseek-reasoner" onChange={(e) => setModelsText(e.target.value)} /></label>
           </div>
-          <button type="button" className="btn btn-raised" disabled={saving} onClick={() => void createProvider()}>
+          <button type="button" className="mm-btn mm-btn-primary" disabled={saving} onClick={() => void createProvider()}>
             {saving ? "保存中…" : "保存供应商"}
           </button>
         </div>
@@ -571,18 +570,18 @@ function RuntimePanel({
       <div className="mm-list-card">
         <div className="mm-sub-caption">区服切换（切换会重启后端运行时，请先退出当前账号）</div>
         <div className="mm-btn-row">
-          <button type="button" className={`btn ${status?.region !== "global" ? "btn-raised" : "btn-outline"}`} disabled={busy} onClick={() => { setBusy(true); void onRegionChange("cn").finally(() => setBusy(false)); }}>国内版 cn</button>
-          <button type="button" className={`btn ${status?.region === "global" ? "btn-raised" : "btn-outline"}`} disabled={busy} onClick={() => { setBusy(true); void onRegionChange("global").finally(() => setBusy(false)); }}>国际版 global</button>
+          <button type="button" className={`mm-btn ${status?.region !== "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy} onClick={() => { setBusy(true); void onRegionChange("cn").finally(() => setBusy(false)); }}>国内版 cn</button>
+          <button type="button" className={`mm-btn ${status?.region === "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy} onClick={() => { setBusy(true); void onRegionChange("global").finally(() => setBusy(false)); }}>国际版 global</button>
         </div>
       </div>
 
       <div className="mm-btn-row">
-        <button type="button" className="btn btn-outline" disabled={busy} onClick={() => { setBusy(true); void onRestartServer().finally(() => setBusy(false)); }}>重启后端运行时</button>
-        <button type="button" className="btn btn-outline mm-deny-btn" disabled={busy} onClick={() => { setBusy(true); void onStopServer().finally(() => setBusy(false)); }}>停止后端运行时</button>
+        <button type="button" className="mm-btn mm-btn-secondary" disabled={busy} onClick={() => { setBusy(true); void onRestartServer().finally(() => setBusy(false)); }}>重启后端运行时</button>
+        <button type="button" className="mm-btn mm-btn-secondary mm-deny-btn" disabled={busy} onClick={() => { setBusy(true); void onStopServer().finally(() => setBusy(false)); }}>停止后端运行时</button>
       </div>
       <div className="mm-panel-toolbar">
         <span className="mm-sub-caption">后端运行日志</span>
-        <button type="button" className="btn btn-outline mm-small-btn" onClick={() => void refreshLogs()}>
+        <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" onClick={() => void refreshLogs()}>
           <RefreshIcon size={14} /> 刷新日志
         </button>
       </div>

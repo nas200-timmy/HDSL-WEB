@@ -1,28 +1,23 @@
 import { useEffect, useMemo, type CSSProperties } from "react";
-import { getSeed, monetCssVars, useThemeMode, useThemeSeed } from "../theme";
+import { useThemeMode } from "../theme";
 import { refreshWallpapers, useWallpaperUrl } from "../wallpaper";
-import {
-  decorateResolvedVars,
-  presetById,
-  useRescueAppearance,
-  type RescueAppearance,
-} from "../rescue/rescueAppearance";
+import { buildMinimaxTokens, useMinimaxAppearance, type MinimaxAppearance } from "./appearance";
 
 export interface MinimaxThemeStyle {
   rootStyle: CSSProperties;
   isDark: boolean;
-  appearance: RescueAppearance;
+  appearance: MinimaxAppearance;
+  wallpaperActive: boolean;
   classes: string;
 }
 
 /**
- * 与 Rescue 工作台同一套 Monet 种子色 + 壁纸 + 气泡衬底计算。
- * 外观偏好直接共享 Rescue 的存储（用户在 Rescue 调好的配色/磨砂/壁纸直接生效）。
+ * MiniMax 工作台自己的主题计算：官方设计 token + 独立外观偏好（壁纸特色），
+ * 不引用 Rescue 外观，也不引用面板 Monet 种子色。
  */
 export function useMinimaxTheme(): MinimaxThemeStyle {
-  const appearance = useRescueAppearance();
+  const appearance = useMinimaxAppearance();
   const panelThemeMode = useThemeMode();
-  const panelThemeSeed = useThemeSeed();
   const panelWallpaperUrl = useWallpaperUrl();
 
   useEffect(() => {
@@ -30,33 +25,19 @@ export function useMinimaxTheme(): MinimaxThemeStyle {
   }, [appearance.wallpaper]);
 
   return useMemo(() => {
-    const resolvedDark = typeof document !== "undefined" && document.documentElement.dataset.theme === "dark";
-    const isDark = appearance.mode === "panel" ? resolvedDark : appearance.mode === "dark";
-    const meta = presetById(appearance.palette, appearance.customSeed);
-    const seed = appearance.palette === "panel" ? getSeed() || panelThemeSeed : meta.seed;
-    const baseVars = monetCssVars(seed, isDark);
-    const resolved = decorateResolvedVars(appearance, isDark, baseVars);
-    const hasWallpaper = Boolean(appearance.wallpaper && panelWallpaperUrl);
+    const resolvedPanelDark = typeof document !== "undefined" && document.documentElement.dataset.theme === "dark";
+    const isDark = appearance.mode === "system" ? resolvedPanelDark : appearance.mode === "dark";
+    const tokens = buildMinimaxTokens(appearance, isDark, panelWallpaperUrl);
     const rootStyle: CSSProperties = {
-      ...(resolved.vars as CSSProperties),
-      ...(hasWallpaper ? { backgroundImage: `url(${panelWallpaperUrl})` } : {}),
-      "--mm-bubble-bg": resolved.bubbleBg ?? "",
-      "--mm-user-bubble-bg": resolved.userBubbleBg ?? "",
-      "--mm-scrim": resolved.scrimBg ?? "",
-      "--mm-think-bg": resolved.thinkBg ?? "",
-      "--mm-tool-bg": resolved.toolBg ?? "",
-      "--mm-card-fill-alpha": String(((appearance.chatBgOpacity ?? 100) / 100) * 0.9),
-      "--mm-card-blur": `${appearance.wallpaperBlur ?? 0}px`,
+      ...(tokens.vars as CSSProperties),
+      ...(tokens.wallpaperActive && panelWallpaperUrl ? { backgroundImage: `url(${panelWallpaperUrl})` } : {}),
     } as CSSProperties;
-    const classes = [
-      "mm-root",
-      "rescue-theme",
-      appearance.frost ? "mm-frost-on" : "",
-      hasWallpaper ? "mm-wallpaper-on" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-    return { rootStyle, isDark: resolved.isDark, appearance, classes };
-    // panelThemeMode 触发重算以跟随面板明暗切换。
-  }, [appearance, panelThemeMode, panelThemeSeed, panelWallpaperUrl]);
+    return {
+      rootStyle,
+      isDark: tokens.isDark,
+      appearance,
+      wallpaperActive: tokens.wallpaperActive,
+      classes: ["mm-root", tokens.wallpaperActive ? "mm-wallpaper-on" : ""].filter(Boolean).join(" "),
+    };
+  }, [appearance, panelThemeMode, panelWallpaperUrl]);
 }

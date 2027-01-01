@@ -103,7 +103,6 @@ function AssistantBubble({
 
   return (
     <div className="mm-msg mm-msg-assistant">
-      <div className="mm-assistant-avatar"><BoltIcon size={15} /></div>
       <div className="mm-assistant-col">
         {msg.thinking && (
           <div className="mm-think-block">
@@ -215,7 +214,7 @@ export function MinimaxTimeline(props: Props) {
           <div className="mm-draft-workspace-card">
             <div className="mm-dw-label">工作目录</div>
             <input
-              className="input mm-dw-input"
+              className="mm-input mm-dw-input"
               type="text"
               value={props.draftWorkspace}
               placeholder={props.defaultWorkspace || "输入工作区绝对路径"}
@@ -263,7 +262,6 @@ export function MinimaxTimeline(props: Props) {
           })}
           {props.running && (props.messages.length === 0 || props.messages[props.messages.length - 1].role === "user") && (
             <div className="mm-msg mm-msg-assistant">
-              <div className="mm-assistant-avatar"><BoltIcon size={15} /></div>
               <div className="mm-assistant-col">
                 <div className="mm-live-hint"><span className="mm-spinner" /> 正在处理…</div>
               </div>

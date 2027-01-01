@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AttachFileIcon, BoltIcon, CheckIcon, CloseIcon, KeyboardArrowDownIcon, SearchIcon } from "../components/icons";
 import { toast } from "../store";
 import type { ModelInfo } from "./types";
-import { ContextRing } from "./MinimaxUi";
+import { ContextRing, PillDropdown } from "./MinimaxUi";
 
 export interface PendingAttachment {
   id: string;
@@ -207,21 +207,13 @@ export function MinimaxComposer(props: Props) {
             <AttachFileIcon size={18} />
           </button>
 
-          <label className="mm-select-wrap" title="权限模式">
-            <span className="mm-select-dot">◇</span>
-            <select
-              className="mm-select"
-              value={props.permissionMode}
-              onChange={(e) => props.onPermissionModeChange(e.target.value)}
-            >
-              {props.permissionOptions.map((o) => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-              {!props.permissionOptions.some((o) => o.value === props.permissionMode) && (
-                <option value={props.permissionMode}>{props.permissionMode}</option>
-              )}
-            </select>
-          </label>
+          <PillDropdown
+            className="mm-perm-dropdown"
+            value={props.permissionMode}
+            options={props.permissionOptions}
+            title="权限模式"
+            onChange={props.onPermissionModeChange}
+          />
 
           <div className="mm-model-picker">
             <button type="button" className="mm-model-btn" onClick={() => setModelMenuOpen((v) => !v)} title="切换模型">
@@ -275,25 +267,21 @@ export function MinimaxComposer(props: Props) {
           </div>
 
           {effortOptions.length > 0 && (
-            <label className="mm-select-wrap mm-effort-wrap" title="思考强度">
-              <select
-                className="mm-select"
-                value={effortOptions.includes(selectedEffort) ? selectedEffort : effortOptions[0]}
-                onChange={(e) => {
-                  if (!props.currentModel) return;
-                  try {
-                    localStorage.setItem(`mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}`, e.target.value);
-                  } catch {
-                    // 存储不可用时仅在本次生效。
-                  }
-                  void chooseModel(props.currentModel, { thinking: { effort: e.target.value } });
-                }}
-              >
-                {effortOptions.map((opt) => (
-                  <option key={opt} value={opt}>{effortLabel(opt)}</option>
-                ))}
-              </select>
-            </label>
+            <PillDropdown
+              className="mm-effort-dropdown"
+              value={effortOptions.includes(selectedEffort) ? selectedEffort : effortOptions[0]}
+              options={effortOptions.map((opt) => ({ value: opt, label: effortLabel(opt) }))}
+              title="思考强度"
+              onChange={(val) => {
+                if (!props.currentModel) return;
+                try {
+                  localStorage.setItem(`mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}`, val);
+                } catch {
+                  // 存储不可用时仅在本次生效。
+                }
+                void chooseModel(props.currentModel, { thinking: { effort: val } });
+              }}
+            />
           )}
 
           <div className="mm-bar-spacer" />
@@ -305,10 +293,10 @@ export function MinimaxComposer(props: Props) {
 
           {props.running ? (
             <>
-              <button type="button" className="btn btn-outline mm-bar-action" disabled={props.sending || (!props.text.trim() && attachments.length === 0)} onClick={() => void submitQueue()} title="加入队列，等当前步骤结束后执行">
+              <button type="button" className="mm-btn mm-btn-secondary mm-bar-action" disabled={props.sending || (!props.text.trim() && attachments.length === 0)} onClick={() => void submitQueue()} title="加入队列，等当前步骤结束后执行">
                 排队
               </button>
-              <button type="button" className="btn btn-raised mm-bar-action" disabled={props.sending || (!props.text.trim() && attachments.length === 0)} onClick={() => void submitSteer()} title="立即插话给正在运行的模型">
+              <button type="button" className="mm-btn mm-btn-primary mm-bar-action" disabled={props.sending || (!props.text.trim() && attachments.length === 0)} onClick={() => void submitSteer()} title="立即插话给正在运行的模型">
                 插话
               </button>
               <button type="button" className="mm-stop-btn" onClick={props.onStop} title="立即中止当前回合">

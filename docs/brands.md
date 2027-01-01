@@ -822,8 +822,10 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
 `mcode app-server` 子命令，面板因此给 MiniMax 实例卡提供「工作台」入口：
 
 - **前端**：源码在 `web/src/minimax/`，作为面板主 SPA 的独立整页路由 `/minimax/:instanceId` 构建进
-  `web/dist` → jar `/web/`。外观直接复用 Rescue 的 `useRescueAppearance` 与 `RescueAppearancePanel`
-  （Monet 种子色、壁纸、磨砂模糊与气泡浓度），浏览器兼容与面板其它页面同一底线（Chrome 109 / FF 115，进 `/plain` 规则不变）。
+  `web/dist` → jar `/web/`。视觉参考官方桌面端设计 token（`.light`/`.dark` 语义色：浅灰 `#F5F5F5` 侧栏、白底主区、
+  中性灰用户气泡、近黑 `#171717` 主按钮、暗色反转白按钮、`#0094FC` 强调蓝），自带 `MmModal`/`MmConfirm`/`PillDropdown`
+  等自有控件，不引用面板 `--monet-*` 或 Rescue 外观组件。外观偏好独立存于 `localStorage` 键 `minimax.appearance.v1`
+  （明暗模式、强调色、可选壁纸开关、壁纸可见度、表面不透明度、磨砂模糊半径），壁纸默认关闭。浏览器兼容与面板其它页面同一底线（Chrome 109 / FF 115，进 `/plain` 规则不变）。
 - **后端桥**：`MiniMaxAppServerManager`（`/api/minimax/*` → `MiniMaxWebApiServlet`）按实例用
   `Privileges.agentProcessBuilder` 启动 `node cli.js app-server --stdio --data-dir <home>/.minimax ...`。
   外层是换行 JSON-RPC，业务走 `desktopService/transport` 帧隧道（`streamWindow` 流控逐块回 `stream-credit`）。

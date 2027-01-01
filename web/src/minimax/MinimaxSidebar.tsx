@@ -15,10 +15,9 @@ import {
   StarIcon,
   TuneIcon,
 } from "../components/icons";
-import { Dialog } from "../components/Dialog";
 import type { AccountState, SessionItem } from "./types";
 import { isAccountLoggedIn } from "./normalize";
-import { formatRelativeTime, IconBtn, shortWorkspace } from "./MinimaxUi";
+import { formatRelativeTime, IconBtn, shortWorkspace, MmModal } from "./MinimaxUi";
 
 interface Props {
   instanceName: string;
@@ -255,16 +254,16 @@ export function MinimaxSidebar(props: Props) {
         </div>
       </div>
 
-      <Dialog
+      <MmModal
         open={renameTarget !== null}
         title="重命名会话"
         onClose={() => !busyAction && setRenameTarget(null)}
         footer={
           <>
-            <button type="button" className="btn btn-text" disabled={busyAction} onClick={() => setRenameTarget(null)}>取消</button>
+            <button type="button" className="mm-btn mm-btn-ghost" disabled={busyAction} onClick={() => setRenameTarget(null)}>取消</button>
             <button
               type="button"
-              className="btn btn-raised"
+              className="mm-btn mm-btn-primary"
               disabled={busyAction || !renameText.trim()}
               onClick={() => {
                 if (!renameTarget) return;
@@ -281,7 +280,7 @@ export function MinimaxSidebar(props: Props) {
         }
       >
         <input
-          className="input mm-full-input"
+          className="mm-input mm-full-input"
           type="text"
           value={renameText}
           maxLength={120}
@@ -289,18 +288,18 @@ export function MinimaxSidebar(props: Props) {
           onChange={(e) => setRenameText(e.target.value)}
           placeholder="输入会话名称"
         />
-      </Dialog>
+      </MmModal>
 
-      <Dialog
+      <MmModal
         open={deleteTarget !== null}
         title="删除会话"
         onClose={() => !busyAction && setDeleteTarget(null)}
         footer={
           <>
-            <button type="button" className="btn btn-text" disabled={busyAction} onClick={() => setDeleteTarget(null)}>取消</button>
+            <button type="button" className="mm-btn mm-btn-ghost" disabled={busyAction} onClick={() => setDeleteTarget(null)}>取消</button>
             <button
               type="button"
-              className="btn btn-danger"
+              className="mm-btn mm-btn-danger"
               disabled={busyAction}
               onClick={() => {
                 if (!deleteTarget) return;
@@ -319,7 +318,7 @@ export function MinimaxSidebar(props: Props) {
         <p className="mm-dialog-note">
           确定删除会话「{deleteTarget?.title || "未命名任务"}」吗？本地会话记录会被删除，此操作不可撤销。
         </p>
-      </Dialog>
+      </MmModal>
     </aside>
   );
 }

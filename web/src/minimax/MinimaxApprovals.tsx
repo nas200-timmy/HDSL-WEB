@@ -64,15 +64,15 @@ function PermissionCard({
         </div>
       )}
       <div className="mm-perm-actions">
-        <button type="button" className="btn btn-raised" disabled={busy !== null} onClick={() => void run(0)}>
+        <button type="button" className="mm-btn mm-btn-primary" disabled={busy !== null} onClick={() => void run(0)}>
           {busy === 0 ? "处理中…" : "允许一次"}
         </button>
         {p.allowAlways && (
-          <button type="button" className="btn btn-outline" disabled={busy !== null} onClick={() => void run(1)}>
+          <button type="button" className="mm-btn mm-btn-secondary" disabled={busy !== null} onClick={() => void run(1)}>
             {busy === 1 ? "处理中…" : "总是允许"}
           </button>
         )}
-        <button type="button" className="btn btn-text mm-deny-btn" disabled={busy !== null} onClick={() => void run(2)}>
+        <button type="button" className="mm-btn mm-btn-ghost mm-deny-btn" disabled={busy !== null} onClick={() => void run(2)}>
           {busy === 2 ? "处理中…" : "拒绝"}
         </button>
       </div>
@@ -235,7 +235,7 @@ function QuestionCard({
 
       {!step && !q.planMarkdown && (
         <div className="mm-question-body">
-          <textarea className="input mm-q-textarea" rows={3} value={fallbackText} placeholder="输入你的回答…" onChange={(e) => setFallbackText(e.target.value)} />
+          <textarea className="mm-input mm-q-textarea" rows={3} value={fallbackText} placeholder="输入你的回答…" onChange={(e) => setFallbackText(e.target.value)} />
         </div>
       )}
 
@@ -296,7 +296,7 @@ function QuestionCard({
                 <span>自定义回答</span>
               </label>
               <input
-                className="input mm-other-input"
+                className="mm-input mm-other-input"
                 type="text"
                 value={answers[step.id]?.otherText ?? ""}
                 placeholder={step.otherPlaceholder}
@@ -329,7 +329,7 @@ function QuestionCard({
 
       <div className="mm-question-actions">
         {step && idx > 0 && q.presentation.allowBackNavigation && (
-          <button type="button" className="btn btn-text" disabled={busy} onClick={() => { setIdx((i) => i - 1); setError(""); }}>
+          <button type="button" className="mm-btn mm-btn-ghost" disabled={busy} onClick={() => { setIdx((i) => i - 1); setError(""); }}>
             上一步
           </button>
         )}
@@ -337,7 +337,7 @@ function QuestionCard({
         {step && !step.required && (
           <button
             type="button"
-            className="btn btn-text"
+            className="mm-btn mm-btn-ghost"
             disabled={busy}
             onClick={() => {
               const nextAnswers = { ...answers, [step.id]: { optionIds: [], otherOn: false, otherText: "", skipped: true } };
@@ -350,13 +350,13 @@ function QuestionCard({
           </button>
         )}
         {step ? (
-          <button type="button" className="btn btn-raised" disabled={busy} onClick={goNext}>
+          <button type="button" className="mm-btn mm-btn-primary" disabled={busy} onClick={goNext}>
             {busy ? "提交中…" : idx < total - 1 ? "下一步" : "提交回答"}
           </button>
         ) : !q.planMarkdown ? (
           <button
             type="button"
-            className="btn btn-raised"
+            className="mm-btn mm-btn-primary"
             disabled={busy || !fallbackText.trim()}
             onClick={() => void submit(answers, true)}
           >
