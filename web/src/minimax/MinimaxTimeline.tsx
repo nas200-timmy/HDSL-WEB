@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MessageItem, ToolCallItem } from "./types";
 import { Markdown } from "../pages/chat/Markdown";
 import { tryCopyClipboardText } from "../utils";
@@ -15,6 +15,18 @@ import {
   type ActivityEntry,
 } from "./turnModel";
 import { HeroAvatarImage } from "./DefaultAvatars";
+import {
+  anchoredScrollTop,
+  distanceToBottom,
+  maxScrollTop,
+  shouldFollowContentUpdate,
+  shouldShowJumpButton,
+  shouldStickAfterUserScroll,
+  USER_SCROLL_INTENT_WINDOW_MS,
+} from "./scrollFollow";
+
+type AnchorToggle = (button: HTMLButtonElement | null, toggle: () => void) => void;
+const AnchorToggleContext = createContext<AnchorToggle>((_button, toggle) => toggle());
 import {
   IconArrowUp,
   IconCheck,
@@ -54,12 +66,13 @@ function ToolTypeIcon({ name }: { name: string }) {
 
 function ToolRow({ tool }: { tool: ToolCallItem }) {
   const [open, setOpen] = useState(false);
+  const toggleWithAnchor = useContext(AnchorToggleContext);
   const summary = toolLineSummary(tool);
   const running = tool.status === 1 || tool.status === 4 || tool.status === 5;
   const failed = tool.status === 3;
   return (
     <div className={`mm-tool-card${running ? " running" : ""}${failed ? " failed" : ""}${open ? " open" : ""}`}>
-      <button type="button" className="mm-tool-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      <button type="button" className="mm-tool-head" onClick={(e) => toggleWithAnchor(e.currentTarget, () => setOpen((v) => !v))} aria-expanded={open}>
         <span className={`mm-tool-type-icon${failed ? " err" : ""}`}><ToolTypeIcon name={tool.name} /></span>
         <span className="mm-tool-line-text">
           <span className="mm-tool-name">{toolActionLabel(tool)}</span>
@@ -92,6 +105,7 @@ function ToolRow({ tool }: { tool: ToolCallItem }) {
 
 function ThinkEntryRow({ text, thinkingMs, labelPrefix }: { text: string; thinkingMs?: number; labelPrefix?: string }) {
   const [open, setOpen] = useState(false);
+  const toggleWithAnchor = useContext(AnchorToggleContext);
   const label = labelPrefix
     ? labelPrefix
     : thinkingMs
@@ -99,7 +113,7 @@ function ThinkEntryRow({ text, thinkingMs, labelPrefix }: { text: string; thinki
       : "思考过程";
   return (
     <div className="mm-think-block">
-      <button type="button" className="mm-think-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      <button type="button" className="mm-think-toggle" onClick={(e) => toggleWithAnchor(e.currentTarget, () => setOpen((v) => !v))} aria-expanded={open}>
         <span className="mm-think-icon"><IconSparkle size={14} /></span>
         <span className="mm-think-label">{label}</span>
         <span className={`mm-act-caret${open ? " open" : ""}`}><IconChevronRight size={12} /></span>
@@ -126,13 +140,16 @@ function ActivityGroup({
   expandOpen: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (expandSeq > 0) setOpen(expandOpen);
-  }, [expandSeq, expandOpen]);
+  const [lastExpandSeq, setLastExpandSeq] = useState(expandSeq);
+  const toggleWithAnchor = useContext(AnchorToggleContext);
+  if (expandSeq !== lastExpandSeq) {
+    setLastExpandSeq(expandSeq);
+    setOpen(expandOpen);
+  }
 
   return (
     <div className={`mm-activity-group${open ? " open" : ""}`}>
-      <button type="button" className="mm-activity-summary" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      <button type="button" className="mm-activity-summary" onClick={(e) => toggleWithAnchor(e.currentTarget, () => setOpen((v) => !v))} aria-expanded={open}>
         <span className="mm-activity-lead-icon"><IconSparkle size={13} /></span>
         <span className="mm-activity-label">{label}</span>
         <span className={`mm-act-caret${open ? " open" : ""}`}><IconChevronRight size={12} /></span>
@@ -220,16 +237,60 @@ function AssistantTextBlock({
 
 export function MinimaxTimeline(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentListRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const lastUserIntentAtRef = useRef(0);
+  const scrollbarPointerRef = useRef(false);
+  const pendingAnchorRef = useRef<{ button: HTMLButtonElement; beforeTop: number } | null>(null);
   const [showJump, setShowJump] = useState(false);
 
   const segments = useMemo(() => buildTurnSegments(props.messages, props.running), [props.messages, props.running]);
   const slogan = useMemo(() => pickHomeSlogan(new Date()), [props.resetKey]);
+  const isHome = props.isDraft && props.messages.length === 0;
 
-  const lastMsg = props.messages[props.messages.length - 1];
-  const contentSignal = props.messages.length
-    ? `${props.messages.length}:${lastMsg?.id}:${lastMsg?.text.length ?? 0}:${lastMsg?.thinking.length ?? 0}:${lastMsg?.toolCalls.length ?? 0}:${props.running}`
-    : `empty:${props.running}`;
+  const syncJumpButton = useCallback((el: HTMLDivElement) => {
+    const next = shouldShowJumpButton(distanceToBottom(el), stickRef.current);
+    setShowJump((prev) => (prev === next ? prev : next));
+  }, []);
+
+  // 在 DOM 提交后、浏览器绘制前执行：优先恢复点击展开/收起的按钮锚点，再处理底部跟随。
+  useLayoutEffect(() => {
+    const pending = pendingAnchorRef.current;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (pending) {
+      pendingAnchorRef.current = null;
+      const afterTop = pending.button.getBoundingClientRect().top;
+      const nextTop = anchoredScrollTop(el.scrollTop, pending.beforeTop, afterTop, maxScrollTop(el));
+      if (Math.abs(el.scrollTop - nextTop) > 0.5) el.scrollTop = nextTop;
+      syncJumpButton(el);
+      return;
+    }
+    if (shouldFollowContentUpdate(stickRef.current, isHome)) {
+      const bottomTop = maxScrollTop(el);
+      if (el.scrollTop !== bottomTop) el.scrollTop = bottomTop;
+      syncJumpButton(el);
+    }
+  });
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    const list = contentListRef.current;
+    if (!el || !list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (shouldFollowContentUpdate(stickRef.current, isHome)) {
+        el.scrollTop = maxScrollTop(el);
+      }
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [isHome]);
+
+  useEffect(() => {
+    const onPointerUp = () => { scrollbarPointerRef.current = false; };
+    window.addEventListener("pointerup", onPointerUp);
+    return () => window.removeEventListener("pointerup", onPointerUp);
+  }, []);
 
   useEffect(() => {
     stickRef.current = true;
@@ -238,70 +299,107 @@ export function MinimaxTimeline(props: Props) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [props.resetKey]);
 
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el && stickRef.current) {
-      el.scrollTop = el.scrollHeight;
+  const preserveAnchor = useCallback<AnchorToggle>((button, toggle) => {
+    if (button && scrollRef.current) {
+      pendingAnchorRef.current = { button, beforeTop: button.getBoundingClientRect().top };
+      // 手动展开/收起内容时释放自动吸附，后续流式刷新不能把用户从正在读的卡片拽走。
+      stickRef.current = false;
     }
-  }, [contentSignal]);
+    toggle();
+  }, []);
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickRef.current = dist < 140;
-    setShowJump(dist > 220);
+    const userInitiated = scrollbarPointerRef.current
+      || Date.now() - lastUserIntentAtRef.current < USER_SCROLL_INTENT_WINDOW_MS;
+    if (userInitiated) {
+      stickRef.current = shouldStickAfterUserScroll(distanceToBottom(el));
+    }
+    syncJumpButton(el);
+  };
+
+  const onWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    lastUserIntentAtRef.current = Date.now();
+    if (e.deltaY < 0) {
+      stickRef.current = false;
+      syncJumpButton(e.currentTarget);
+    }
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) {
+      lastUserIntentAtRef.current = Date.now();
+    }
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (e.clientX >= rect.right - 16) {
+      scrollbarPointerRef.current = true;
+      lastUserIntentAtRef.current = Date.now();
+    }
   };
 
   const jumpToBottom = () => {
     stickRef.current = true;
     setShowJump(false);
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (el) el.scrollTo({ top: maxScrollTop(el), behavior: "smooth" });
   };
 
-  const isHome = props.isDraft && props.messages.length === 0;
   let lastNonUserTurnIdx = -1;
   segments.forEach((s, i) => { if (s.kind !== "user") lastNonUserTurnIdx = i; });
 
   return (
-    <div className="mm-timeline-wrap">
-      <div className={`mm-timeline${isHome ? " is-home" : ""}`} ref={scrollRef} onScroll={onScroll}>
-        {isHome && (
-          <div className="mm-hero">
-            <div className="mm-hero-avatar"><HeroAvatarImage size={56} /></div>
-            <h1 className="mm-hero-title">{slogan}</h1>
-          </div>
-        )}
+    <AnchorToggleContext.Provider value={preserveAnchor}>
+      <div className="mm-timeline-wrap">
+        <div
+          className={`mm-timeline${isHome ? " is-home" : ""}`}
+          ref={scrollRef}
+          onScroll={onScroll}
+          onWheel={onWheel}
+          onTouchStart={() => { lastUserIntentAtRef.current = Date.now(); }}
+          onTouchMove={() => { lastUserIntentAtRef.current = Date.now(); }}
+          onKeyDown={onKeyDown}
+          onPointerDown={onPointerDown}
+        >
+          {isHome && (
+            <div className="mm-hero">
+              <div className="mm-hero-avatar"><HeroAvatarImage size={56} /></div>
+              <h1 className="mm-hero-title">{slogan}</h1>
+            </div>
+          )}
 
-        {props.messages.length === 0 && !props.isDraft && (
-          <div className="mm-hero is-subtle">
-            <div className="mm-hero-title small">{props.sessionTitle || "当前任务"}</div>
-            <div className="mm-hero-sub">暂无消息记录，在下方输入第一条指令。</div>
-          </div>
-        )}
+          {props.messages.length === 0 && !props.isDraft && (
+            <div className="mm-hero is-subtle">
+              <div className="mm-hero-title small">{props.sessionTitle || "当前任务"}</div>
+              <div className="mm-hero-sub">暂无消息记录，在下方输入第一条指令。</div>
+            </div>
+          )}
 
-        <div className="mm-msg-list">
-          {segments.map((seg, segIdx) => {
-            if (seg.kind === "user") return <UserBubble key={seg.key} msg={seg.msg} onRewind={() => props.onRewindMessage(seg.msg)} />;
-            return (
-              <AssistantTurnView
-                key={seg.key}
-                seg={seg}
-                onForkMessage={props.onForkMessage}
-                showLiveHint={seg.running && segIdx === lastNonUserTurnIdx}
-              />
-            );
-          })}
+          <div className="mm-msg-list" ref={contentListRef}>
+            {segments.map((seg, segIdx) => {
+              if (seg.kind === "user") return <UserBubble key={seg.key} msg={seg.msg} onRewind={() => props.onRewindMessage(seg.msg)} />;
+              return (
+                <AssistantTurnView
+                  key={seg.key}
+                  seg={seg}
+                  onForkMessage={props.onForkMessage}
+                  showLiveHint={seg.running && segIdx === lastNonUserTurnIdx}
+                />
+              );
+            })}
+          </div>
         </div>
-      </div>
 
-      {showJump && (
-        <button type="button" className="mm-jump-bottom" onClick={jumpToBottom} title="回到底部" aria-label="回到底部">
-          <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}><IconArrowUp size={15} /></span>
-        </button>
-      )}
-    </div>
+        {showJump && (
+          <button type="button" className="mm-jump-bottom" onClick={jumpToBottom} title="回到底部" aria-label="回到底部">
+            <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}><IconArrowUp size={15} /></span>
+          </button>
+        )}
+      </div>
+    </AnchorToggleContext.Provider>
   );
 }
 
@@ -315,10 +413,11 @@ function AssistantTurnView({
   showLiveHint: boolean;
 }) {
   const [expandState, setExpandState] = useState<{ seq: number; open: boolean }>({ seq: 0, open: false });
+  const toggleWithAnchor = useContext(AnchorToggleContext);
   const anyActivityOpenHint = expandState.open;
 
   const toggleAll = () => {
-    setExpandState((prev) => ({ seq: prev.seq + 1, open: !anyActivityOpenHint }));
+    setExpandState((prev) => ({ seq: prev.seq + 1, open: !prev.open }));
   };
 
   const lastChunk = seg.chunks[seg.chunks.length - 1];
@@ -328,7 +427,7 @@ function AssistantTurnView({
     <div className="mm-turn">
       {seg.hasActivity && (
         <div className="mm-turn-head-wrap">
-          <button type="button" className="mm-turn-head" onClick={toggleAll} aria-expanded={anyActivityOpenHint}>
+          <button type="button" className="mm-turn-head" onClick={(e) => toggleWithAnchor(e.currentTarget, toggleAll)} aria-expanded={anyActivityOpenHint}>
             <span>{seg.durationMs !== undefined ? `共执行 ${formatDurationText(seg.durationMs)}` : "执行过程"}</span>
             <span className={`mm-act-caret down${anyActivityOpenHint ? " open" : ""}`}><IconChevronRight size={13} /></span>
           </button>

@@ -264,12 +264,14 @@ function noticeLabel(kind: string): string {
         : "代码审查";
 }
 
-function flushActivity(buf: ActivityEntry[], chunks: TurnChunk[], keySuffix: string) {
+function flushActivity(buf: ActivityEntry[], chunks: TurnChunk[]) {
   if (buf.length === 0) return;
   const snapshot = [...buf];
   chunks.push({
+    // 只取组内首个条目的稳定 key：绝不拼 chunks.length / snapshot.length，
+    // 否则流式追加工具或正文时 key 变化会让 React 重建组件、清空用户展开状态。
     kind: "activity",
-    key: `act-${keySuffix}-${chunks.length}-${snapshot.length}`,
+    key: `act-${snapshot[0].key}`,
     entries: snapshot,
     label: activitySummaryLabel(snapshot),
   });
@@ -314,7 +316,7 @@ export function buildTurnSegments(messages: MessageItem[], running: boolean): Tu
     items.forEach((msg, localIdx) => {
       if (msg.timestamp > lastTs) lastTs = msg.timestamp;
       if (msg.kind && (msg.kind.startsWith("compaction") || msg.kind.startsWith("review"))) {
-        flushActivity(buf, chunks, `${startIdx}-${localIdx}`);
+        flushActivity(buf, chunks);
         chunks.push({ kind: "notice", key: `nt-${msg.id || startIdx}-${localIdx}`, label: noticeLabel(msg.kind) });
         return;
       }
@@ -324,10 +326,10 @@ export function buildTurnSegments(messages: MessageItem[], running: boolean): Tu
       if (msg.thinkingMs) sumStepMs += msg.thinkingMs;
       msg.toolCalls.forEach((t, ti) => {
         if (t.durationMs) sumStepMs += t.durationMs;
-        buf.push({ kind: "tool", key: t.id || `tc-${msg.id || startIdx}-${localIdx}-${ti}`, tool: t });
+        buf.push({ kind: "tool", key: `tool-${msg.id || startIdx}-${localIdx}-${ti}`, tool: t });
       });
       if ((msg.text && msg.text.trim()) || msg.deliverables.length > 0) {
-        flushActivity(buf, chunks, `${startIdx}-${localIdx}`);
+        flushActivity(buf, chunks);
         const isLastStreamingMsg = running && endIdx === lastNonUserIdx && localIdx === items.length - 1;
         chunks.push({
           kind: "text",
@@ -337,7 +339,7 @@ export function buildTurnSegments(messages: MessageItem[], running: boolean): Tu
         });
       }
     });
-    flushActivity(buf, chunks, `${startIdx}-end`);
+    flushActivity(buf, chunks);
 
     const isLastSegmentRunning = running && endIdx === lastNonUserIdx;
     if (isLastSegmentRunning && items.length > 0 && items[items.length - 1].role === "user") {

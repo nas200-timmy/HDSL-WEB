@@ -798,7 +798,7 @@ textarea.mm-input { height: auto; padding: 8px 10px; line-height: 1.5; resize: v
 /* ---------------- 消息流与首页 Hero ---------------- */
 
 .mm-timeline-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
-.mm-timeline { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 18px; }
+.mm-timeline { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 18px; overflow-anchor: none; }
 .mm-timeline.is-home { display: flex; flex-direction: column; justify-content: flex-start; }
 
 .mm-hero { max-width: 768px; width: 100%; margin: clamp(28px, 10vh, 96px) auto 24px; display: flex; flex-direction: column; align-items: center; text-align: center; }
