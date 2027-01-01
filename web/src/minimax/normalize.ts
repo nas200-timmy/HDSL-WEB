@@ -1,6 +1,7 @@
 import type {
   AccountState,
   MessageItem,
+  ModelProviderRef,
   MessageUsage,
   ModelInfo,
   PermissionItem,
@@ -105,6 +106,8 @@ export function normalizeModel(raw: unknown): ModelInfo {
     displayName: str(first(o, "display_name", "displayName"), str(first(o, "model_id", "modelId"))),
     providerName: str(first(o, "provider_name", "providerName"), str(first(o, "provider_id", "providerId"))),
     providerKind: str(first(o, "provider_kind", "providerKind")),
+    providerSource: str(first(o, "provider_source", "providerSource")),
+    configurationSource: str(first(o, "configuration_source", "configurationSource")),
     selected: bool(o.selected),
     variant: str(o.variant),
     supportedVariants: strList(first(o, "supported_variants", "supportedVariants")),
@@ -119,6 +122,20 @@ export function normalizeModel(raw: unknown): ModelInfo {
     defaultContextLimit: num(first(o, "default_context_limit", "defaultContextLimit")),
     advisorRecommended: bool(first(o, "advisor_recommended", "advisorRecommended")),
     imageInput: inputs.includes("image") || bool(first(o, "attachment")),
+    enabled: bool(o.enabled, true),
+  };
+}
+
+/** 供应商列表条目：模型选择器靠 source / kind 区分官方账号、面板账号与自建供应商。 */
+export function normalizeProvider(raw: unknown): ModelProviderRef {
+  const o = rec(raw);
+  const id = str(first(o, "provider_id", "providerId", "id"));
+  return {
+    providerId: id,
+    name: str(first(o, "name", "display_name", "provider_name"), id),
+    source: str(first(o, "source", "provider_source", "providerSource")),
+    kind: str(first(o, "kind", "provider_kind", "providerKind")),
+    baseUrl: str(first(o, "base_url", "baseUrl", "baseURL")),
     enabled: bool(o.enabled, true),
   };
 }

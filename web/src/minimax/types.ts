@@ -17,6 +17,10 @@ export interface ModelInfo {
   displayName: string;
   providerName: string;
   providerKind: string;
+  /** 上游来源：provider（config.yaml 供应商）/ minimax_api（官方 API Key）/ custom_provider（自建）。 */
+  providerSource: string;
+  /** 模型条目是手工填写（manual）还是从接口发现（discovered）。 */
+  configurationSource: string;
   selected: boolean;
   variant: string;
   supportedVariants: string[];
@@ -199,6 +203,18 @@ export interface ModelProviderItem {
   raw: Record<string, unknown>;
 }
 
+/** `/model-providers/list` 归一化后的供应商：模型选择器按它区分三类来源。 */
+export interface ModelProviderRef {
+  providerId: string;
+  name: string;
+  /** provider / minimax_api / custom_provider。 */
+  source: string;
+  /** minimax-managed（登录账号）/ minimax-api-key / custom / oauth。 */
+  kind: string;
+  baseUrl: string;
+  enabled: boolean;
+}
+
 export interface PanelAccountOption {
   key: string;
   label: string;
@@ -208,6 +224,8 @@ export interface PanelAccountOption {
   maskedKey: string;
   models: string[];
   defaultModel: string;
+  /** 后端若直接给出已接入的 provider_id 就用它，否则前端按名称 + 接口地址匹配。 */
+  providerId?: string;
 }
 
 export interface LinkPanelAccountResult {

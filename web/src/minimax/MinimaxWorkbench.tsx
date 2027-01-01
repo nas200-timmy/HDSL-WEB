@@ -27,6 +27,7 @@ import {
   normalizeMessage,
   normalizeModel,
   normalizePermission,
+  normalizeProvider,
   normalizeQuestionnaire,
   normalizeSession,
   rec,
@@ -43,6 +44,7 @@ import type {
   MessageItem,
   PanelAccountOption,
   ModelInfo,
+  ModelProviderRef,
   PermissionItem,
   QuestionItem,
   SessionItem,
@@ -118,6 +120,30 @@ function writeDrafts(instanceId: string, drafts: Record<string, string>): void {
   }
 }
 
+/** accountKey -> provider_id：接入面板账号时后端返回的映射，跨会话记住以便选择器归类。 */
+function readPanelLinks(instanceId: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(`mm.panelLinks.${instanceId}`);
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && v) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writePanelLinks(instanceId: string, value: Record<string, string>): void {
+  try {
+    localStorage.setItem(`mm.panelLinks.${instanceId}`, JSON.stringify(value));
+  } catch {
+    // 隐私模式下忽略持久化失败：选择器会退回按名称 + 接口地址匹配。
+  }
+}
+
 function readSidebarCollapsed(): boolean {
   try {
     return localStorage.getItem("mm.sidebarCollapsed") === "1";
@@ -178,6 +204,9 @@ export function MinimaxWorkbench() {
   const [account, setAccount] = useState<AccountState | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [panelAccounts, setPanelAccounts] = useState<PanelAccountOption[]>([]);
+  const [providers, setProviders] = useState<ModelProviderRef[]>([]);
+  const [panelLinks, setPanelLinks] = useState<Record<string, string>>(() => readPanelLinks(instanceId));
+  useEffect(() => { setPanelLinks(readPanelLinks(instanceId)); }, [instanceId]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -264,6 +293,17 @@ export function MinimaxWorkbench() {
     } catch {
       // 运行时未就绪或模型服务暂不可用时保留旧列表。
       return [];
+    }
+  }, [api]);
+
+  // 供应商列表决定模型来源：官方账号 / 面板账号 / TUI 自建。拿不到时选择器退回模型自带字段。
+  const loadProviders = useCallback(async (): Promise<void> => {
+    try {
+      const r = await api.get("/minimax-desktop/api/v1/model-providers/list");
+      const list = listFrom(r, ["providers"]).map(normalizeProvider).filter((p) => p.providerId);
+      if (mountedRef.current) setProviders(list);
+    } catch {
+      // 保留旧列表。
     }
   }, [api]);
 
@@ -487,11 +527,12 @@ export function MinimaxWorkbench() {
   const bootstrapAfterStart = useCallback(() => {
     void loadAccount();
     void loadModels();
+    void loadProviders();
     void loadPanelAccounts();
     void loadSessions();
     void loadPermissionOptions();
     void loadPermissions();
-  }, [loadAccount, loadModels, loadPanelAccounts, loadSessions, loadPermissionOptions, loadPermissions]);
+  }, [loadAccount, loadModels, loadProviders, loadPanelAccounts, loadSessions, loadPermissionOptions, loadPermissions]);
 
   const startRuntime = useCallback(async (region?: string) => {
     setStartError("");
@@ -759,6 +800,8 @@ export function MinimaxWorkbench() {
         displayName: p.displayName || p.modelId,
         providerName: "",
         providerKind: "",
+        providerSource: "",
+        configurationSource: "",
         selected: false,
         variant: "",
         supportedVariants: [],
@@ -1346,6 +1389,7 @@ export function MinimaxWorkbench() {
           setLoginPrompt(null);
           setLoginError("");
           void loadModels();
+          void loadProviders();
           void loadSessions();
           toast("success", "MiniMax 账号登录成功，登录态已保存在实例目录中");
           return;
@@ -1357,7 +1401,7 @@ export function MinimaxWorkbench() {
       });
     }, 1500);
     return () => window.clearInterval(t);
-  }, [loginModalOpen, loginPrompt, closeLoginModal, loadAccount, loadModels, loadSessions]);
+  }, [loginModalOpen, loginPrompt, closeLoginModal, loadAccount, loadModels, loadProviders, loadSessions]);
 
   const handleSelectPanelModel = async (accountKey: string, modelId: string): Promise<boolean> => {
     try {
@@ -1369,6 +1413,7 @@ export function MinimaxWorkbench() {
         return false;
       }
       const fresh = await loadModels();
+      void loadProviders();
       const targetId = res.modelId || modelId;
       const found = fresh.find((m) => m.providerId === res.providerId && m.modelId === targetId);
       const target: ModelInfo = found ?? {
@@ -1377,6 +1422,8 @@ export function MinimaxWorkbench() {
         displayName: targetId,
         providerName: panelAccounts.find((a) => a.key === accountKey)?.label || "面板账号",
         providerKind: "custom",
+        providerSource: "custom_provider",
+        configurationSource: "",
         selected: false,
         variant: "",
         supportedVariants: [],
@@ -1393,6 +1440,11 @@ export function MinimaxWorkbench() {
         imageInput: false,
         enabled: true,
       };
+      setPanelLinks((prev) => {
+        const next = { ...prev, [accountKey]: res.providerId as string };
+        writePanelLinks(instanceId, next);
+        return next;
+      });
       await handleSelectModel(target);
       await loadPanelAccounts();
       toast("success", `已使用面板账号切换到 ${targetId}`);
@@ -1408,6 +1460,7 @@ export function MinimaxWorkbench() {
       await ensureServerReady();
       const res = await api.linkPanelAccount();
       await loadModels();
+      await loadProviders();
       await loadPanelAccounts();
       if (res.failed > 0) {
         toast("info", `同步完成：成功 ${res.synced} 个、失败 ${res.failed} 个${res.errors[0] ? "（" + res.errors[0] + "）" : ""}`);
@@ -1537,7 +1590,7 @@ export function MinimaxWorkbench() {
           onToggleTheme={() => updateMinimaxAppearance({ mode: theme.isDark ? "light" : "dark" })}
           onLoginClick={openLoginModal}
           onLogout={() => { void handleLogout(); }}
-          onRefresh={() => { void loadSessions(); void loadModels(); void loadAccount(); }}
+          onRefresh={() => { void loadSessions(); void loadModels(); void loadProviders(); void loadAccount(); }}
           onBackToPanel={backToPanelOrClose}
         />
 
@@ -1665,6 +1718,10 @@ export function MinimaxWorkbench() {
             onSelectModel={handleSelectModel}
             onSelectContextLimit={handleSelectContextLimit}
             panelAccounts={panelAccounts}
+            providers={providers}
+            panelLinks={panelLinks}
+            accountLoggedIn={account ? loggedIn : null}
+            onOpenLogin={openLoginModal}
             onSelectPanelModel={handleSelectPanelModel}
             onSyncAllPanelAccounts={handleSyncAllPanelAccounts}
             onOpenProviders={() => openSettings("providers")}
@@ -1710,6 +1767,7 @@ export function MinimaxWorkbench() {
         status={serverStatus}
         isDark={theme.isDark}
         running={anyRunning}
+        panelLinks={panelLinks}
         onRegionChange={async (region) => {
           if (blockIfRunning("切换区服")) return;
           try {
@@ -1742,7 +1800,7 @@ export function MinimaxWorkbench() {
             toast("error", "停止后端运行时失败：" + (e as Error).message);
           }
         }}
-        onModelsChanged={async () => { await loadModels(); }}
+        onModelsChanged={async () => { await loadModels(); await loadProviders(); }}
       />
 
       <MmModal

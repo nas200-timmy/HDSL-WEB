@@ -5,6 +5,7 @@ import {
 } from "../../components/icons";
 import type { ChatModelInfo } from "../../types";
 import { ModelCaps } from "./ModelCaps";
+import { FAMILY_ORDER, modelFamily } from "./modelFamily";
 
 export interface ModelGroup {
   name: string;
@@ -18,13 +19,6 @@ export interface ModelGroup {
 const EXPANDED_SOURCES_KEY = "chat.modelPicker.expandedSources";
 const EXPANDED_FAMILIES_KEY = "chat.modelPicker.expandedFamilies";
 const HIDDEN_KEY = "chat.modelPicker.hidden";
-
-const FAMILY_ORDER = [
-  "Qwen", "DeepSeek", "Kimi", "GLM", "MiniMax", "混元", "豆包", "MiMo",
-  "StepFun", "LongCat", "Claude", "Gemini", "OpenAI", "Grok", "Llama",
-  "Mistral", "Cohere", "文心", "Yi", "Baichuan", "InternLM", "Pangu",
-  "SenseNova", "Spark", "其他",
-];
 
 function readSet(key: string): Set<string> {
   try {
@@ -41,39 +35,6 @@ function writeSet(key: string, value: Set<string>) {
   } catch {
     // A blocked storage must not make the picker unusable.
   }
-}
-
-/// Model families are inferred from the id, not from another directory: the account page may be
-/// offline, and the ids are stable enough — `qwen3.8-max`, `glm-5.3`, `kimi-k3`, `MiniMax-M3`.
-export function modelFamily(id: string): string {
-  const leaf = id.split("/").pop()?.toLowerCase() ?? id.toLowerCase();
-  if (leaf.includes("qwen") || leaf.includes("qwq")) return "Qwen";
-  if (leaf.includes("deepseek")) return "DeepSeek";
-  if (leaf.includes("kimi") || leaf.includes("moonshot")) return "Kimi";
-  if (leaf.includes("glm") || leaf.includes("zhipu")) return "GLM";
-  if (leaf.includes("minimax")) return "MiniMax";
-  if (leaf.includes("hunyuan") || /^hy[0-9]/.test(leaf)) return "混元";
-  if (leaf.includes("doubao")) return "豆包";
-  if (leaf.includes("mimo")) return "MiMo";
-  if (leaf.includes("step")) return "StepFun";
-  if (leaf.includes("longcat")) return "LongCat";
-  if (leaf.includes("claude")) return "Claude";
-  if (leaf.includes("gemini") || leaf.includes("gemma")) return "Gemini";
-  if (/^(gpt|o[1-9]|chatgpt)/.test(leaf)) return "OpenAI";
-  if (leaf.includes("grok")) return "Grok";
-  if (leaf.includes("llama")) return "Llama";
-  if (leaf.includes("mistral") || leaf.includes("mixtral")
-      || leaf.includes("codestral") || leaf.includes("devstral")
-      || leaf.includes("magistral") || leaf.includes("pixtral")) return "Mistral";
-  if (leaf.includes("command") || leaf.includes("cohere")) return "Cohere";
-  if (leaf.includes("ernie") || leaf.includes("wenxin")) return "文心";
-  if (/^yi[-.]/.test(leaf)) return "Yi";
-  if (leaf.includes("baichuan")) return "Baichuan";
-  if (leaf.includes("internlm")) return "InternLM";
-  if (leaf.includes("pangu")) return "Pangu";
-  if (leaf.includes("sensenova") || leaf.includes("sensechat")) return "SenseNova";
-  if (leaf.includes("spark")) return "Spark";
-  return "其他";
 }
 
 function familiesOf(group: ModelGroup): Array<{ name: string; models: ChatModelInfo[] }> {

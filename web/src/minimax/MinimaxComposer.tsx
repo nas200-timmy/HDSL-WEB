@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "../store";
-import type { ContextSnapshot, ModelInfo, PanelAccountOption } from "./types";
+import type { ContextSnapshot, ModelInfo, ModelProviderRef, PanelAccountOption } from "./types";
 import { PillDropdown } from "./MinimaxUi";
 import { ContextMeter, type LastCompactionSummary } from "./ContextMeter";
 import { MinimaxModelPicker } from "./MinimaxModelPicker";
@@ -40,6 +40,10 @@ interface Props {
   onSelectModel: (m: ModelInfo, extra?: Record<string, unknown>) => Promise<void>;
   onSelectContextLimit?: (m: ModelInfo, limit: number) => Promise<void>;
   panelAccounts: PanelAccountOption[];
+  providers: ModelProviderRef[];
+  panelLinks: Record<string, string>;
+  accountLoggedIn: boolean | null;
+  onOpenLogin?: () => void;
   onSelectPanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
   onSyncAllPanelAccounts: () => Promise<void>;
   onOpenProviders: () => void;
@@ -386,7 +390,11 @@ export function MinimaxComposer(props: Props) {
 
             <MinimaxModelPicker
               models={props.models}
+              providers={props.providers}
               panelAccounts={props.panelAccounts}
+              panelLinks={props.panelLinks}
+              accountLoggedIn={props.accountLoggedIn}
+              onOpenLogin={props.onOpenLogin}
               currentModel={props.currentModel}
               busy={modelBusy}
               align="right"

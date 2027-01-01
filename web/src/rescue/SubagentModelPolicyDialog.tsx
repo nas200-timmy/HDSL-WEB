@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Dialog } from "../components/Dialog";
 import { KeyboardArrowDownIcon, SearchIcon, StorageIcon } from "../components/icons";
 import { ModelCaps } from "../pages/chat/ModelCaps";
-import { modelFamily } from "../pages/chat/ModelPicker";
+import { modelFamily } from "../pages/chat/modelFamily";
 import type { ChatModelCapabilities } from "../types";
 import type { RescueConnection, RescueSession } from "./rescueApi";
 import { rescueApi } from "./rescueApi";

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { RefreshIcon, CloseIcon, FolderIcon } from "../components/icons";
 import { toast } from "../store";
 import type { MinimaxApi } from "./api";
-import { rec, str } from "./normalize";
+import { normalizeProvider, rec, str } from "./normalize";
+import { isOfficialAccountSource, matchPanelAccount, officialAccountBadge } from "./modelSources";
+import type { ModelProviderRef, PanelAccountOption } from "./types";
 import { prettyJson, MmModal } from "./MinimaxUi";
 import { MinimaxAppearancePanel } from "./MinimaxAppearancePanel";
 
@@ -338,6 +340,7 @@ export function MinimaxSettingsModal({
   status,
   isDark,
   running,
+  panelLinks,
   onRegionChange,
   onRestartServer,
   onStopServer,
@@ -351,6 +354,8 @@ export function MinimaxSettingsModal({
   isDark: boolean;
   /** 有会话正在执行任务：重启 / 停止 / 切换区服要等回合结束。 */
   running?: boolean;
+  /** accountKey -> provider_id：接入面板账号时记住的映射，用来把供应商归到「面板账号」。 */
+  panelLinks?: Record<string, string>;
   onRegionChange: (region: string) => Promise<void>;
   onRestartServer: () => Promise<void>;
   onStopServer: () => Promise<void>;
@@ -368,7 +373,7 @@ export function MinimaxSettingsModal({
       </div>
       <div className="mm-settings-body">
         {tab === "appearance" && <MinimaxAppearancePanel isDark={isDark} />}
-        {tab === "providers" && <ProvidersPanel api={api} onModelsChanged={onModelsChanged} />}
+        {tab === "providers" && <ProvidersPanel api={api} panelLinks={panelLinks} onModelsChanged={onModelsChanged} />}
         {tab === "runtime" && (
           <RuntimePanel
             api={api}
@@ -384,7 +389,16 @@ export function MinimaxSettingsModal({
   );
 }
 
-function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsChanged: () => Promise<void> }) {
+function ProvidersPanel({
+  api,
+  panelLinks,
+  onModelsChanged,
+}: {
+  api: MinimaxApi;
+  panelLinks?: Record<string, string>;
+  onModelsChanged: () => Promise<void>;
+}) {
+  const [allProviders, setAllProviders] = useState<ModelProviderRef[]>([]);
   const [providers, setProviders] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
@@ -395,7 +409,7 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
   const [modelsText, setModelsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [discoverMap, setDiscoverMap] = useState<Record<string, string>>({});
-  const [panelAccounts, setPanelAccounts] = useState<import("./types").PanelAccountOption[]>([]);
+  const [panelAccounts, setPanelAccounts] = useState<PanelAccountOption[]>([]);
   const [linkBusy, setLinkBusy] = useState(false);
 
   const loadPanelAccounts = useCallback(async () => {
@@ -410,12 +424,18 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
     setLoading(true);
     try {
       const r = await api.get("/minimax-desktop/api/v1/model-providers/user/list");
-      const list = extractList(r, ["providers", "user_providers", "items", "custom_providers"]);
-      setProviders(list);
+      setProviders(extractList(r, ["providers", "user_providers", "items", "custom_providers"]));
     } catch (e) {
       toast("error", (e as Error).message);
     } finally {
       setLoading(false);
+    }
+    // 全量供应商列表只用来区分来源（官方账号 / 面板账号 / 自建），拿不到就按旧列表展示。
+    try {
+      const all = await api.get("/minimax-desktop/api/v1/model-providers/list");
+      setAllProviders(extractList(all, ["providers"]).map(normalizeProvider).filter((p) => p.providerId));
+    } catch {
+      setAllProviders([]);
     }
   }, [api]);
 
@@ -449,6 +469,29 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
     }
   };
 
+  const knownProviderIds = new Set(allProviders.map((p) => p.providerId));
+  const officialProviders = allProviders.filter((p) => isOfficialAccountSource({
+    providerId: p.providerId,
+    source: p.source,
+    kind: p.kind,
+  }));
+  // 面板账号同步出来的供应商：优先用记住的 provider_id，其次按名称 + 接口地址匹配。
+  const linkedPanelProviders = new Map<string, ModelProviderRef>();
+  for (const p of allProviders) {
+    const account = matchPanelAccount(
+      { providerId: p.providerId, name: p.name, baseUrl: p.baseUrl, source: p.source },
+      panelAccounts,
+      panelLinks ?? {},
+      knownProviderIds,
+    );
+    if (account) linkedPanelProviders.set(account.key, p);
+  }
+  const linkedProviderIds = new Set([...linkedPanelProviders.values()].map((p) => p.providerId));
+  const tuiProviders = providers.filter((p) => {
+    const id = str(p.provider_id ?? p.providerId ?? p.id ?? p.name);
+    return !linkedProviderIds.has(id);
+  });
+
   return (
     <div className="mm-providers-panel">
       <div className="mm-panel-toolbar">
@@ -460,43 +503,68 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
         </button>
       </div>
       <p className="mm-panel-hint">
-        这里管理的是 MiniMax Code 自己的模型供应商配置（保存在该实例的 config.yaml）。下方「面板账号」直接复用面板账户管理里已保存的密钥——同步由后端在内部完成，密钥不会发送到浏览器。
+        模型来源分三类：MiniMax 账号（登录授权或官方 API Key）、面板账号（复用面板账户管理里的密钥）、MiniMax Code 供应商（在 TUI 或这里自己配的 BYOK）。模型选择器按这三类分区。
       </p>
 
       <div className="mm-list-card">
-        <div className="mm-list-card-head">面板模型账号（{panelAccounts.length}）</div>
-        {panelAccounts.length === 0 && (
+        <div className="mm-list-card-head">MiniMax 账号（{officialProviders.length}）</div>
+        {officialProviders.length === 0 ? (
           <div className="mm-muted-text" style={{ marginTop: 6 }}>
-            面板账户管理里还没有可用 API 账号。可先到 <a href="/accounts" target="_blank" rel="noopener noreferrer">面板账户页</a> 添加，或用手工 BYOK 表单新增。
+            这个实例还没有官方账号模型。点顶栏「登录」授权 MiniMax 账号后，官方模型会出现在模型选择器的「MiniMax 账号」分区。
           </div>
-        )}
-        {panelAccounts.map((a) => (
-          <div key={a.key} className="mm-panel-acct-row">
+        ) : officialProviders.map((p) => (
+          <div key={p.providerId} className="mm-panel-acct-row">
             <div className="mm-panel-acct-info">
-              <span>{a.label} <em className="mm-mini-tag">{a.models.length} 个模型</em></span>
-              <small>{a.maskedKey} · {a.baseUrl}</small>
+              <span>
+                {p.name} <em className="mm-mini-tag">{officialAccountBadge(p.kind, p.source)}</em>
+                {p.kind === "minimax-managed" && <em className="mm-mini-tag">未登录时不可用</em>}
+              </span>
+              <small>{p.baseUrl || p.providerId}</small>
             </div>
-            <button
-              type="button"
-              className="mm-btn mm-btn-secondary mm-small-btn"
-              disabled={linkBusy}
-              onClick={() => {
-                setLinkBusy(true);
-                void api.linkPanelAccount(a.key)
-                  .then(async (r) => {
-                    if (r.failed > 0) toast("error", r.errors[0] || "同步失败");
-                    else toast("success", `已接入面板账号「${a.label}」`);
-                    await load();
-                    await onModelsChanged();
-                  })
-                  .catch((e: Error) => toast("error", e.message))
-                  .finally(() => setLinkBusy(false));
-              }}
-            >
-              接入
-            </button>
           </div>
         ))}
+      </div>
+
+      <div className="mm-list-card">
+        <div className="mm-list-card-head">面板账号（{panelAccounts.length}）</div>
+        {panelAccounts.length === 0 && (
+          <div className="mm-muted-text" style={{ marginTop: 6 }}>
+            面板账户管理里还没有可用 API 账号。可先到 <a href="/accounts" target="_blank" rel="noopener noreferrer">面板账户页</a> 添加，或在下方手工新增 BYOK 供应商。
+          </div>
+        )}
+        {panelAccounts.map((a) => {
+          const linked = linkedPanelProviders.get(a.key);
+          return (
+            <div key={a.key} className="mm-panel-acct-row">
+              <div className="mm-panel-acct-info">
+                <span>
+                  {a.label} <em className="mm-mini-tag">{a.models.length} 个模型</em>
+                  <em className="mm-mini-tag">{linked ? "已接入" : "未接入"}</em>
+                </span>
+                <small>{a.maskedKey} · {a.baseUrl}</small>
+              </div>
+              <button
+                type="button"
+                className="mm-btn mm-btn-secondary mm-small-btn"
+                disabled={linkBusy}
+                onClick={() => {
+                  setLinkBusy(true);
+                  void api.linkPanelAccount(a.key)
+                    .then(async (r) => {
+                      if (r.failed > 0) toast("error", r.errors[0] || "同步失败");
+                      else toast("success", `已接入面板账号「${a.label}」`);
+                      await load();
+                      await onModelsChanged();
+                    })
+                    .catch((e: Error) => toast("error", e.message))
+                    .finally(() => setLinkBusy(false));
+                }}
+              >
+                {linked ? "重新同步" : "接入"}
+              </button>
+            </div>
+          );
+        })}
         {panelAccounts.length > 0 && (
           <div className="mm-list-card-foot">
             <button
@@ -522,9 +590,9 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
         )}
       </div>
 
-      <div className="mm-sub-caption">手工 BYOK 供应商</div>
+      <div className="mm-sub-caption">MiniMax Code 供应商（{tuiProviders.length}）</div>
       <p className="mm-panel-hint">
-        支持 OpenAI、Anthropic、Gemini 协议与多模型列表，保存在该实例的 config.yaml 中。
+        在 TUI 里用 /provider 配置的供应商、以及这里手工新增的 BYOK 供应商都落在这个实例的 config.yaml 里。密钥只在后端流转，不会回到浏览器。
       </p>
 
       {showCreate && (
@@ -549,8 +617,10 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
         </div>
       )}
 
-      {providers.length === 0 && !loading && <div className="mm-empty-hint">尚未配置自定义供应商；官方 MiniMax 模型请直接登录 MiniMax 账号。</div>}
-      {providers.map((p, i) => {
+      {tuiProviders.length === 0 && !loading && (
+        <div className="mm-empty-hint">还没有自建供应商；官方模型请登录 MiniMax 账号，面板账号在上方接入。</div>
+      )}
+      {tuiProviders.map((p, i) => {
         const id = str(p.provider_id ?? p.providerId ?? p.id ?? p.name);
         const pname = str(p.name ?? p.display_name ?? p.provider_name, id);
         const purl = str(p.base_url ?? p.baseUrl, "");
