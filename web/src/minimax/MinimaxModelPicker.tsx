@@ -149,7 +149,8 @@ export function MinimaxModelPicker(props: Props) {
     [tree, current?.providerId, current?.modelId],
   );
 
-  // 默认只展开当前模型所在的分区 / 来源 / 品牌，其余靠用户点开（点过的分支会被记住）。
+  // 默认展开策略：MiniMax 账号分区整段展开（登录账号的模型一打开就要看得见），
+  // 其余分区只展开当前模型所在的来源 / 品牌，点过的分支会被记住。
   const autoOpen = useMemo(() => {
     const keys = new Set<string>();
     if (location) {
@@ -198,8 +199,10 @@ export function MinimaxModelPicker(props: Props) {
         nodes.push({ t: "notice", key: `${sKey}/empty`, text: section.empty, action, depth: 1 });
         continue;
       }
+      // 账号分区默认整段展开：付费订阅的官方模型不能藏在折叠的分支里。
+      const expandAll = section.kind === "account";
       for (const source of sources) {
-        const srcDefault = autoOpen.has(source.key) || sources.length === 1;
+        const srcDefault = expandAll || autoOpen.has(source.key) || sources.length === 1;
         const srcOpen = isOpen(source.key, srcDefault);
         nodes.push({ t: "source", key: source.key, source, open: srcOpen, defaultOpen: srcDefault });
         if (!srcOpen) continue;
@@ -212,7 +215,7 @@ export function MinimaxModelPicker(props: Props) {
         }
         for (const family of source.families) {
           const fKey = familyKey(source.key, family.name);
-          const fDefault = autoOpen.has(fKey);
+          const fDefault = expandAll || autoOpen.has(fKey);
           const fOpen = isOpen(fKey, fDefault);
           nodes.push({ t: "family", key: fKey, sourceKey: source.key, name: family.name, count: family.models.length, open: fOpen, defaultOpen: fDefault });
           if (!fOpen) continue;
@@ -231,10 +234,11 @@ export function MinimaxModelPicker(props: Props) {
     setHighlightIndex(0);
     setShowHidden(false);
     keyboardNavRef.current = false;
+    // 不把选中项滚进视口：当前模型常在树底部（面板 / TUI），一滚就把最上面的
+    // MiniMax 账号分区顶出去了。菜单每次重挂载，列表本来就从顶部开始。
     const t = window.setTimeout(() => {
       searchRef.current?.focus();
-      const sel = bodyRef.current?.querySelector('[data-selected="true"]') as HTMLElement | null;
-      sel?.scrollIntoView({ block: "nearest" });
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
     }, 25);
     return () => window.clearTimeout(t);
   }, [open]);
@@ -461,6 +465,9 @@ export function MinimaxModelPicker(props: Props) {
                 }
                 if (node.t === "source") {
                   const { source } = node;
+                  const badge = source.kind === "account" && source.badge === "登录账号" && props.accountLoggedIn === true
+                    ? "已登录"
+                    : source.badge;
                   return (
                     <div className="mm-mp-src-row" key={node.key}>
                       <button
@@ -471,7 +478,7 @@ export function MinimaxModelPicker(props: Props) {
                       >
                         <span className={`mm-mp-caret${node.open ? " open" : ""}`}>›</span>
                         <span className="mm-mp-group-title">{source.label}</span>
-                        {source.badge && <span className="mm-mp-panel-badge">{source.badge}</span>}
+                        {badge && <span className="mm-mp-panel-badge">{badge}</span>}
                         <span className="mm-mp-group-count">{source.count}</span>
                       </button>
                       <button
