@@ -271,6 +271,7 @@ export function MinimaxSidebar(props: Props) {
                 setBusyAction(true);
                 void props.onRename(renameTarget, renameText.trim())
                   .then(() => setRenameTarget(null))
+                  .catch(() => { /* 失败提示已由调用方弹出，保留弹窗便于重试。 */ })
                   .finally(() => setBusyAction(false));
               }}
             >
@@ -306,6 +307,7 @@ export function MinimaxSidebar(props: Props) {
                 setBusyAction(true);
                 void props.onDelete(deleteTarget)
                   .then(() => setDeleteTarget(null))
+                  .catch(() => { /* 失败提示已由调用方弹出，保留弹窗便于重试。 */ })
                   .finally(() => setBusyAction(false));
               }}
             >

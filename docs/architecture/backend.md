@@ -28,6 +28,7 @@ flowchart LR
     chat["chat<br/>ChatStore · TurnManager<br/>Attachments · Endpoints · Backup"]
     plain["plain<br/>无 JavaScript 表面"]
     pi["pi<br/>PiNativeManager · PiHostProcess · PiRpcProcess<br/>原生 Pi 工作台（Host/RPC）· 会话/key/模型"]
+    minimax["minimax（web/minimax 包）<br/>MiniMaxAppServerManager · MiniMaxServerProcess<br/>app-server --stdio 隧道"]
     rescue["rescue（web/rescue 包）<br/>RescueService · RescueApiServlet<br/>工具适配 · 会话/权限/检查点 · SSE"]
     rescuecore[":rescue Gradle 子项目<br/>org.hdsl.rescue.core / model / tool / tui<br/>AgentLoop · PermissionGate · 纯 Java 工具"]
     comfy["comfy<br/>ComfyUI 组件清单 · 安装计划"]
@@ -67,6 +68,7 @@ flowchart LR
   server --> plain
   server --> pi
   server --> rescue
+  server --> minimax
   server --> comfy
   server --> studio
   server --> tls
@@ -85,6 +87,12 @@ flowchart LR
   http --> developer
   http --> plain
   http --> pi
+  minimax --> brand
+  minimax --> config
+  minimax --> dsh
+  minimax --> emergency
+  minimax --> terminal
+  minimax -.->|"Json / 错误契约"| http
   rescue --> rescuecore
   rescue --> http
   rescue --> auth
@@ -238,6 +246,7 @@ flowchart LR
 | 聊天 | `chat` | 纯 Java H2 会话/助手/附件（v0.7.30 起弃用 SQLite）、turn 状态机、OpenAI/Anthropic 协议、端点解析与 probe、能力覆盖、备份与保留。只依赖 `config`/`event`/`http.Json`/`setting` 的账户记录，不碰实例运行时 |
 | 共享 / 遗留 | `setting` | `LauncherSettings`、`SettingsManager`、`GameDirectory`、`DshInstanceRepository`——HMCL 遗留，被 dsh 与品牌两侧共用 |
 | Pi 原生 | `pi` | 原生 Pi 界面（`/pi/<id>`）：`PiNativeManager` 按 `piFrontend` 管 `PiAgegrProcess`（默认 agegr，127.0.0.1 随机 HTTP 端口，由 `/api/pi-native/<id>/agegr/*` 流式反代）与 `PiRpcProcess`（`legacy` 手搓 RPC 版）两类子进程，负责账户注入、key/models/settings 写入、默认工作区与 SDK 链接（旧 `PiHostProcess`/pi-desktop 不再由页面挂载）；不经 `/i/` 反代 |
+| MiniMax 工作台 | `web/minimax` | 面板内的 MiniMax Code 网页桥：`MiniMaxAppServerManager` 按实例以 agent 身份拉起并回收 `mcode app-server --stdio` 子进程（与实例 PTY 互斥、空闲 30 分钟、E-Stop 钩子），`MiniMaxServerProcess` 用 `desktopService/transport` 帧隧道承载 HTTP/SSE 与流控，`MiniMaxWebApiServlet` 暴露 `/api/minimax/*`；机器票硬封闭（`AgentScopes.forbidden`），仅浏览器会话 + 开发者提权 PROXY |
 | 应急 Agent | `web/rescue` + Gradle 子项目 `:rescue` | `web/rescue` 是 HTTP/SSE、附件、会话归档（`<data>/rescue/sessions/archived-sessions.json`）、面板账户/实例/托管运行时（`RuntimeManageTool`）/转码双工具（`TranscodeInspectTool`/`TranscodeManageTool`，进程内复用 `TranscodeModule.shared()`）与面板权限的适配层；`:rescue`（`org.hdsl.rescue.*`）是独立纯 Java 子项目，打包时合并进同一个 fat jar，含 `AgentLoop`、三档 `PermissionGate`（含 `RuntimePolicy`）、`ShellPolicy`/`ShellDanger`（结构化命令与操作数解析）、纯 Java 文件/Git/`ArchiveEngine` 归档引擎（zip/7z/tar/ar/deb/rpm 与压缩流，自举与 `FfmpegArchive` 亦复用）/包管理/root 工具与 TUI；可降权时 9 个文件工具（含 Patch/JsonEdit/Archive/CopyDir）经 `AgentToolRunner` helper 以 agent uid 运行。它直接依赖面板类路径里的模型协议与聊天搜索设置（通过宿主的连接/适配器），不属于 `http` 包 |
 | 基础设施 | `config`、`event`、`audit`、`logs`、`system`、`tls`、`ws`、`node`、`emergency`、`acp` | 配置、事件、审计、日志、指标（含 GPU）、TLS、WebSocket、Node 消费者视图、急停（`EmergencyStop` 的 `onEngage` 钩子由装配层登记各运行时清理）、ACP |
 

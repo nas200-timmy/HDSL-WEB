@@ -16,7 +16,7 @@ flowchart LR
     api["REST API<br/>/api/*"]
     proxy["实例反代<br/>/i/{id}/*"]
     ws["事件 / 终端 WebSocket<br/>/ws/*"]
-    control["控制面核心<br/>认证 · 实例 · 品牌 · MC<br/>转码/媒体 · 聊天 · Pi 原生 · 插件治理 · 任务"]
+    control["控制面核心<br/>认证 · 实例 · 品牌 · MC<br/>转码/媒体 · 聊天 · Pi 原生 · MiniMax 工作台 · 插件治理 · 任务"]
     rescue["应急 Agent（:rescue 子项目）<br/>AgentLoop · 权限门 · 检查点 · 子 Agent"]
     boot["自举与运行时<br/>闭包 · CA · CPython<br/>构建工具链 · uv"]
   end
@@ -26,6 +26,7 @@ flowchart LR
     brands["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · Pi TUI / 旧 pi-web 网页 · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · ZCode<br/>loopback（Pi 原生不经 /i/）"]
     pihost["Pi agegr Host（127.0.0.1 随机端口）<br/>或经典 pi --mode rpc（stdio）<br/>Node 子进程（面板反代）"]
     rescuework["救援工具执行<br/>Bash / 文件 helper（agent uid）<br/>root 工具（root:system scope）"]
+    minimaxapp["MiniMax app-server（--stdio）<br/>Node 子进程（agent uid）<br/>无监听端口，经 /api/minimax 帧隧道"]
     zcode["ZCode 构建 / 运行<br/>loopback"]
     mc["Minecraft 服务端<br/>Java + RCON<br/>游戏端口对玩家开放"]
     ffmpeg["ffmpeg / ffprobe<br/>转码队列拉起"]
@@ -68,6 +69,7 @@ flowchart LR
   control --> dsh
   control --> brands
   control --> pihost
+  control --> minimaxapp
   control --> zcode
   rescue --> rescuework
   control --> mc
@@ -99,6 +101,7 @@ flowchart LR
     **例外**：Pi 默认打开面板原生 `/pi/<id>`（默认 `agegr` Host 监听 127.0.0.1 随机回环端口，浏览器只走
     `/api/pi-native/<id>/agegr/*` 同源反代，不经 `/i/` 也不启动旧 pi-web gateway；切到 `legacy` 经典版则走
     `pi --mode rpc` + `/api/pi-native/<id>/command` 与 SSE `/events`；仅手选旧版 pi-web 网页才走 `/i/<id>/`）；Studio 的界面也是面板内 `/studio/<id>` 页（内部 API 经面板转发带启动令牌）；
+  - **MiniMax 工作台（`/minimax/<id>`）是面板 SPA 路由而不是 `/i/` 反代**：面板按实例以 agent 身份拉起 `mcode app-server --stdio` 子进程（无监听端口），浏览器经 `/api/minimax/<id>/*` 走 `desktopService/transport` 帧隧道；它与实例 PTY TUI 共用 `<home>/.minimax` 而互斥，空闲 30 分钟或紧急停机时回收；
   - **应急 Agent（`:rescue`）是面板 JVM 内的子系统**，不是外部品牌实例：会话、归档集合
     （`sessions/archived-sessions.json`）与策略落 `<data>/rescue/`，Bash 与文件 helper（9 个文件工具）
     以 agent uid 运行（容器缺 util-linux `setpriv` 时 fail-closed 拒写），root 工具与托管运行时安装/卸载另需

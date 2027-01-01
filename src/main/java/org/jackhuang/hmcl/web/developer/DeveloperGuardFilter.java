@@ -240,6 +240,16 @@ public final class DeveloperGuardFilter implements Filter {
         return path.equals("/api/minimax") || path.startsWith("/api/minimax/");
     }
 
+    /// `POST /api/minimax/{id}/stop` — the servlet's explicit E-Stop exemption.
+    static boolean isMiniMaxStop(String path, String method) {
+        if (!"POST".equals(method) || !path.startsWith("/api/minimax/")) {
+            return false;
+        }
+        String rest = path.substring("/api/minimax/".length());
+        int slash = rest.indexOf('/');
+        return slash > 0 && "/stop".equals(rest.substring(slash));
+    }
+
     /// Every `/api/rescue*` request, including reads and the SSE stream.
     private static boolean isRescueApi(String path) {
         return path.equals("/api/rescue") || path.startsWith("/api/rescue/");
@@ -256,6 +266,13 @@ public final class DeveloperGuardFilter implements Filter {
     /// developer routes stay open — the status has to be readable, and the
     /// release button has to reach the server.
     static boolean blockedByEmergency(String path, String method) {
+        // Stopping the workbench runtime is the one mutation the emergency stop
+        // still lets through: it only tears a process down, and the MiniMax
+        // servlet has its own `stop` branch that expects to answer during the
+        // freeze instead of being refused here first.
+        if (isMiniMaxStop(path, method)) {
+            return false;
+        }
         if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path) || isMiniMaxPage(path)) {
             return true;
         }

@@ -832,7 +832,9 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
   并按 Rescue/Pi 同标准接入开发者提权 `PROXY` 档位与紧急停机冻结。
 - **互斥与联动**：与 PTY TUI 共用 `<home>/.minimax`，两者不并发运行。启动工作台会关闭该实例 PTY；
   在面板打开 PTY、删除实例、切换实例版本或点击实例停止时都会停掉网页 `app-server`；终端弹窗关闭后工作台会自动恢复拉起。
-  进程空闲 30 分钟且无活动流时由回收器自动停止。
+  进程空闲 30 分钟且无活动流时由回收器自动停止。紧急停机时装配期钩子会调用 `stopAllRunning` 回收全部运行中的
+  `app-server`，停机期间工作台的写操作与 HTTP 隧道冻结，唯独 `POST /api/minimax/{id}/stop` 仍放行（只停不启，
+  `MiniMaxWebApiServlet` 与前置 `DeveloperGuardFilter` 口径一致）。
 - **权限与问卷**：权限待办读 V2 原生 `/mavis/api/permission/requests`、回复走 `/mavis/api/permission/batch-reply`
   （`decision: allowOnce/allowAlways/deny`）；注意 `default` 模式下 `ls`/`touch` 等静态策略会快速放行或改写 mavis-trash，
   只有真正命中策略 `ask` 的命令（如 `node -e`、工作区外读取）才会弹审批卡，这是上游设计。问卷不依赖 0.8.9 未挂好的

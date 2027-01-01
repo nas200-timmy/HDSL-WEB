@@ -728,16 +728,26 @@ export function MinimaxWorkbench() {
   // ---------------- 会话侧栏操作 ----------------
 
   const handleRename = async (s: SessionItem, title: string) => {
-    await api.patch(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}`, { title });
-    void loadSessions();
+    try {
+      await api.patch(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}`, { title });
+      void loadSessions();
+    } catch (e) {
+      toast("error", "重命名失败：" + (e as Error).message);
+      throw e;
+    }
   };
 
   const handleDelete = async (s: SessionItem) => {
-    await api.del(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}`);
-    promptControllersRef.current.get(s.sessionId)?.abort();
-    if (activeSessionId === s.sessionId) setActiveSessionId(null);
-    setSessions((prev) => prev.filter((x) => x.sessionId !== s.sessionId));
-    toast("info", "会话已删除");
+    try {
+      await api.del(`/minimax-desktop/api/v1/session/${encodeURIComponent(s.sessionId)}`);
+      promptControllersRef.current.get(s.sessionId)?.abort();
+      if (activeSessionId === s.sessionId) setActiveSessionId(null);
+      setSessions((prev) => prev.filter((x) => x.sessionId !== s.sessionId));
+      toast("info", "会话已删除");
+    } catch (e) {
+      toast("error", "删除会话失败：" + (e as Error).message);
+      throw e;
+    }
   };
 
   const handleArchive = async (s: SessionItem, archived: boolean) => {
@@ -972,7 +982,7 @@ export function MinimaxWorkbench() {
           onOpenSettings={() => openSettings("runtime")}
           onOpenAppearance={() => openSettings("appearance")}
           onLoginClick={openLoginModal}
-          onLogout={() => void handleLogout}
+          onLogout={() => { void handleLogout(); }}
           onRefresh={() => { void loadSessions(); void loadModels(); void loadAccount(); }}
         />
 
@@ -1132,10 +1142,14 @@ export function MinimaxWorkbench() {
           }
         }}
         onStopServer={async () => {
-          await api.stop();
-          setPhase("stopped");
-          setServerStatus((prev) => (prev ? { ...prev, running: false, ready: false, pid: 0 } : prev));
-          toast("info", "后端运行时已停止");
+          try {
+            await api.stop();
+            setPhase("stopped");
+            setServerStatus((prev) => (prev ? { ...prev, running: false, ready: false, pid: 0 } : prev));
+            toast("info", "后端运行时已停止");
+          } catch (e) {
+            toast("error", "停止后端运行时失败：" + (e as Error).message);
+          }
         }}
         onModelsChanged={loadModels}
       />

@@ -214,6 +214,14 @@ class DeveloperGuardFilterTest {
         assertTrue(DeveloperGuardFilter.blockedByEmergency("/minimax/abc", "GET"));
         assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/start", "POST"));
         assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/status", "GET"));
+        // The servlet lets POST stop through while the rest of the workbench is
+        // frozen; the filter must not turn that answer into a 503 first.
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/stop", "POST"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/restart", "POST"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency(
+                "/api/minimax/abc/http/mavis/api/permission/batch-reply", "POST"));
+        assertFalse(DeveloperGuardFilter.isMiniMaxStop("/api/minimax/abc/stop/", "POST"));
+        assertFalse(DeveloperGuardFilter.isMiniMaxStop("/api/minimax/abc/stop", "GET"));
 
         assertTrue(AgentScopes.forbidden("GET", "/api/minimax/abc/status"));
         assertTrue(AgentScopes.forbidden("POST", "/api/minimax/abc/start"));
