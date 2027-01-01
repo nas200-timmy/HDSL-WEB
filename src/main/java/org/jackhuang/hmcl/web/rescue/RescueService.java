@@ -340,7 +340,7 @@ public final class RescueService {
 
     /// One live session: its history, model connection, loop, approval broker,
     /// event subscribers, and the flag that serializes turns.
-    private record QueuedPrompt(String text, @Nullable List<String> images,
+    private record QueuedPrompt(String stagedId, String text, @Nullable List<String> images,
                                 @Nullable List<Message.Attachment> attachments,
                                 @Nullable String origin) { }
 
@@ -1433,7 +1433,7 @@ public final class RescueService {
                 java.util.Iterator<QueuedPrompt> it = session.queued.iterator();
                 while (it.hasNext()) {
                     QueuedPrompt q = it.next();
-                    if (target.text.equals(q.text())) { session.queued.remove(q); break; }
+                    if (target.id.equals(q.stagedId())) { session.queued.remove(q); break; }
                 }
             }
         }
@@ -1442,6 +1442,103 @@ public final class RescueService {
         out.addProperty("removed", target != null);
         out.add("stagedQueue", stagedQueueJson(session));
         return out;
+    }
+
+    /// Moves pending queue items (`kind="queue"`, or specific `itemIds`) into the
+    /// live turn's `injections` so the model reads ALL of them together at the next
+    /// tool-round boundary. If the turn is not running anymore, starts a new turn
+    /// immediately with the selected messages combined in order.
+    public JsonObject injectQueuedItems(String sessionId, @Nullable List<String> itemIds) {
+        if (!isRunning()) throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止");
+        RescueSession session = sessions.get(sessionId);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + sessionId);
+        List<QueuedPrompt> selected = new ArrayList<>();
+        boolean idleMergedTurn = false;
+        synchronized (session) {
+            boolean wantAll = itemIds == null || itemIds.isEmpty();
+            java.util.Set<String> idSet = wantAll ? Set.of() : new java.util.LinkedHashSet<>(itemIds);
+            java.util.Iterator<QueuedPrompt> it = session.queued.iterator();
+            while (it.hasNext()) {
+                QueuedPrompt q = it.next();
+                if (wantAll || idSet.contains(q.stagedId())) {
+                    it.remove();
+                    selected.add(q);
+                }
+            }
+            if (selected.isEmpty()) {
+                JsonObject out = new JsonObject();
+                out.addProperty("injected", 0);
+                out.addProperty("running", session.running.get());
+                out.add("stagedQueue", stagedQueueJson(session));
+                return out;
+            }
+            if (session.running.get() && !session.cancelled.get()) {
+                synchronized (session.staged) {
+                    for (QueuedPrompt q : selected) {
+                        session.injections.add(Message.user(q.text(), q.images(), q.attachments(), q.origin()));
+                        // Switch staged kind to "steer" so userMessageInjected cleanup removes it when model reads it
+                        for (int i = 0; i < session.staged.size(); i++) {
+                            StagedItem st = session.staged.get(i);
+                            if (st.id.equals(q.stagedId())) {
+                                session.staged.set(i, new StagedItem(st.id, "steer", st.text, st.addedAt));
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Turn just finished (or not running): submit immediately as one merged turn in original order
+                idleMergedTurn = true;
+            }
+        }
+        if (idleMergedTurn) {
+            StringBuilder merged = new StringBuilder();
+            List<String> mergedImages = new ArrayList<>();
+            List<Message.Attachment> mergedAtt = new ArrayList<>();
+            for (QueuedPrompt q : selected) {
+                if (merged.length() > 0) merged.append("\n\n");
+                merged.append(q.text());
+                if (q.images() != null) mergedImages.addAll(q.images());
+                if (q.attachments() != null) mergedAtt.addAll(q.attachments());
+            }
+            submitTurn(session, merged.toString(),
+                    mergedImages.isEmpty() ? null : mergedImages,
+                    mergedAtt.isEmpty() ? null : mergedAtt, null);
+            for (QueuedPrompt q : selected) {
+                markStagedConsumedById(session, q.stagedId(), "queue", q.text());
+            }
+        } else {
+            broadcast(session, event("notice", "message", "已将 " + selected.size() + " 条排队消息注入当前回合，模型将在下一步读取"));
+            broadcastStaged(session);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("injected", selected.size());
+        out.addProperty("running", session.running.get());
+        out.addProperty("startedTurn", idleMergedTurn);
+        out.add("stagedQueue", stagedQueueJson(session));
+        return out;
+    }
+
+    private void markStagedConsumedById(RescueSession session, @Nullable String stagedId, String fallbackKind, String fallbackText) {
+        StagedItem removed = null;
+        synchronized (session.staged) {
+            for (int i = 0; i < session.staged.size(); i++) {
+                StagedItem it = session.staged.get(i);
+                if ((stagedId != null && it.id.equals(stagedId))
+                        || (stagedId == null && it.kind.equals(fallbackKind) && it.text.equals(fallbackText))) {
+                    removed = session.staged.remove(i);
+                    break;
+                }
+            }
+        }
+        if (removed != null) {
+            JsonObject ev = new JsonObject();
+            ev.addProperty("type", "staged_consumed");
+            ev.addProperty("id", removed.id);
+            ev.addProperty("kind", removed.kind);
+            ev.addProperty("text", removed.text);
+            broadcast(session, ev);
+            broadcastStaged(session);
+        }
     }
 
     private JsonObject sessionBootstrap(RescueSession session) {
@@ -1654,7 +1751,7 @@ public final class RescueService {
                 synchronized (session.staged) {
                     session.staged.add(new StagedItem(qidItem, "queue", messageText, System.currentTimeMillis()));
                 }
-                session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments, origin));
+                session.queued.add(new QueuedPrompt(qidItem, messageText, finalImages, finalAttachments, origin));
                 broadcastStaged(session);
                 return true;
             }
@@ -1898,6 +1995,7 @@ public final class RescueService {
             } else {
                 Message injected = session.injections.poll();
                 if (injected != null) {
+                    markStagedConsumedById(session, null, "steer", injected.content());
                     submitTurn(session, injected.content(), injected.images(), injected.attachments(),
                             injected.origin());
                 }
@@ -3402,7 +3500,7 @@ public final class RescueService {
 
         @Override
         public void userMessageInjected(String text, @Nullable List<String> images) {
-            markStagedConsumedByText(session, "steer", text == null ? "" : text);
+            markStagedConsumedById(session, null, "steer", text == null ? "" : text);
             JsonObject o = event("user_injected", "text", text == null ? "" : text);
             if (images != null && !images.isEmpty()) {
                 JsonArray arr = new JsonArray();

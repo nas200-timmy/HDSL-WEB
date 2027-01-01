@@ -39,6 +39,8 @@ export interface ComposerProps {
   /** 底部工具栏右侧非发送部分（模型选择等）。 */
   modelTools?: React.ReactNode;
   onSubmit: (text: string, delivery: "queue" | "steer") => void;
+  /** 预备队列中是否有排队下轮的消息（有则允许空输入框点「注入」一键全注入）。 */
+  hasQueuedStaged?: boolean;
   /** 执行斜杠命令；返回 "keep" 表示命令已把文本回填到输入框，父组件不要再清空。 */
   onRunCommand: (command: string) => string | void | Promise<string | void>;
   /** 空闲且输入框为空时双击 Esc / Ctrl+- 请求打开撤回（Kimi Code 习惯）。 */
@@ -57,7 +59,7 @@ function isImeComposing(e: { nativeEvent: KeyboardEvent }): boolean {
 export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(function RescueComposer(props, ref) {
   const {
     disabled, running, sending, stopping, sessionId, hasAttachments,
-    topSlot, leftTools, modelTools,
+    topSlot, leftTools, modelTools, hasQueuedStaged,
     onSubmit, onRunCommand, onRequestUndo, onFilesSelected, onUploadLongText, onStop, placeholder,
   } = props;
 
@@ -196,9 +198,13 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
 
   const submit = useCallback((delivery: "queue" | "steer" = "queue") => {
     const text = (textareaRef.current ? textareaRef.current.value : draft).trim();
+    if (delivery === "steer" && !text && !hasAttachments && hasQueuedStaged && running && !disabled) {
+      onSubmit("", "steer");
+      return;
+    }
     if ((!text && !hasAttachments) || sending || disabled) return;
     onSubmit(text, delivery);
-  }, [disabled, draft, hasAttachments, onSubmit, sending]);
+  }, [disabled, draft, hasAttachments, hasQueuedStaged, onSubmit, running, sending]);
 
   const canSend = !disabled && !sending && (draft.trim().length > 0 || hasAttachments);
 
@@ -383,8 +389,8 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
               <button
                 type="button"
                 className="btn btn-text rescue-inject-btn"
-                disabled={stopping || (!draft.trim() && !hasAttachments)}
-                title="注入当前运行中的回合 (Ctrl+S)"
+                disabled={stopping || (!draft.trim() && !hasAttachments && !hasQueuedStaged)}
+                title={hasQueuedStaged && !draft.trim() && !hasAttachments ? "把预备队列中的排队消息全部立即注入当前回合 (Ctrl+S)" : "注入当前运行中的回合 (Ctrl+S)"}
                 onClick={() => submit("steer")}
               >
                 注入

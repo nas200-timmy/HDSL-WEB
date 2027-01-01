@@ -405,6 +405,15 @@ public final class RescueApiServlet extends HttpServlet {
                         out.addProperty("started", started);
                         send(resp, out);
                     }
+                    case "inject-staged" -> {
+                        List<String> itemIds = new ArrayList<>();
+                        if (body.has("itemIds") && body.get("itemIds").isJsonArray()) {
+                            for (var el : body.getAsJsonArray("itemIds")) {
+                                if (el.isJsonPrimitive()) itemIds.add(el.getAsString());
+                            }
+                        }
+                        send(resp, service.injectQueuedItems(id, itemIds));
+                    }
                     case "cancel" -> {
                         service.cancel(id);
                         send(resp, ok());

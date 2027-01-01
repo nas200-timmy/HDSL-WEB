@@ -426,6 +426,10 @@ export const rescueApi = {
     request<{ removed: boolean; stagedQueue: import("./rescueApi").StagedQueueItem[] }>(
       `/api/rescue/sessions/${encodeURIComponent(sessionId)}/staged/${encodeURIComponent(itemId)}`,
       { method: "DELETE" }),
+  injectQueued: (sessionId: string, itemIds?: string[]) =>
+    request<{ injected: number; running: boolean; startedTurn?: boolean; stagedQueue: StagedQueueItem[] }>(
+      `/api/rescue/sessions/${encodeURIComponent(sessionId)}/inject-staged`,
+      jsonInit("POST", itemIds && itemIds.length > 0 ? { itemIds } : {})),
   sshStopCard: (id: string) =>
     request<import("./SshHostCards").SshCardInfo>(`/api/rescue/ssh/cards/${encodeURIComponent(id)}/stop`, jsonInit("POST", {})),
   sshBrowse: (path: string) =>

@@ -1431,6 +1431,18 @@ export function RescueWorkbench() {
   };
 
   const send = async (delivery: "queue" | "steer" = "queue", textOverride?: string) => {
+    // 输入框为空时点「注入」/ Ctrl+S：若预备队列里已有排队项，直接全部立即注入当前回合
+    if (delivery === "steer" && !(textOverride ?? "").trim() && attachments.length === 0
+        && current?.running && stagedQueue.some((it) => it.kind === "queue")) {
+      try {
+        const res = await rescueApi.injectQueued(current.id);
+        if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+        if (res?.injected) toast("success", `已将 ${res.injected} 条排队消息立即注入当前回合`);
+      } catch (e) {
+        toast("error", "注入失败：" + (e instanceof Error ? e.message : ""));
+      }
+      return;
+    }
     const text = (textOverride ?? "").trim();
     if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
     if (text.startsWith("/") && attachments.length === 0 && !current?.running) {
@@ -2778,13 +2790,46 @@ export function RescueWorkbench() {
               <div className="rw-staged-box" aria-label="待发送预备队列">
                 <div className="rw-staged-head">
                   <span>预备队列（{stagedQueue.length} 条等待处理）</span>
-                  <span className="rw-staged-hint">被模型读取后自动转入正式对话，未读前可撤回</span>
+                  {stagedQueue.some((it) => it.kind === "queue") && (
+                    <button
+                      type="button"
+                      className="btn btn-raised btn-sm rw-staged-inject-all"
+                      disabled={!current?.running}
+                      title="把预备队列里的全部排队消息一次性注入当前回合，模型在下一个工具步边界一起读取"
+                      onClick={() => {
+                        if (!current) return;
+                        void rescueApi.injectQueued(current.id).then((res) => {
+                          if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+                          if (res?.injected) toast("success", `已将 ${res.injected} 条排队消息注入当前回合`);
+                        }).catch((e) => toast("error", "注入失败：" + (e instanceof Error ? e.message : "")));
+                      }}
+                    >
+                      ⚡ 全部立即注入
+                    </button>
+                  )}
+                  <span className="rw-staged-hint">被模型读取后自动转入正式对话，未读前可撤回或立即注入</span>
                 </div>
                 {stagedQueue.map((it) => (
                   <div key={it.id} className="rw-staged-item">
                     <span className="rw-staged-badge">{it.kind === "steer" ? "回合注入" : "排队下轮"}</span>
                     <span className="rw-staged-text" title={it.text}>{it.text}</span>
                     <span className="rw-staged-status">待读取</span>
+                    {it.kind === "queue" && (
+                      <button
+                        type="button"
+                        className="btn btn-text rw-staged-inject-one"
+                        disabled={!current?.running}
+                        title="不等当前回合结束，立即把这条消息插入当前回合"
+                        onClick={() => {
+                          if (!current) return;
+                          void rescueApi.injectQueued(current.id, [it.id]).then((res) => {
+                            if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+                          }).catch((e) => toast("error", "注入失败：" + (e instanceof Error ? e.message : "")));
+                        }}
+                      >
+                        立即注入
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-text rw-staged-cancel"
@@ -2896,6 +2941,7 @@ export function RescueWorkbench() {
               {dragOver && <div className="chat-drop-hint">松开上传附件</div>}
               <RescueComposer
                 ref={composerRef}
+                hasQueuedStaged={stagedQueue.some((it) => it.kind === "queue")}
                 disabled={!status?.running}
                 running={!!current?.running}
                 sending={sending}

@@ -3907,3 +3907,16 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   padding: 0 6px;
   min-height: 24px;
 }
+
+.rw-root .rw-staged-inject-all {
+  height: 26px !important;
+  font-size: 12px !important;
+  padding: 0 10px !important;
+}
+.rw-root .rw-staged-hint { flex: 1 1 auto; text-align: right; }
+.rw-root .rw-staged-inject-one {
+  height: 24px !important;
+  font-size: 11.5px !important;
+  padding: 0 6px !important;
+  color: var(--monet-primary) !important;
+}
