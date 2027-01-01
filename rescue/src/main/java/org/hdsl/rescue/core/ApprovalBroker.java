@@ -136,6 +136,20 @@ public final class ApprovalBroker {
         }
     }
 
+    /// Rejects ONLY the given pending approval ids without touching the
+    /// broker's cancellation latch or other loops' approvals. Used when a
+    /// sub-agent loop is cancelled while sharing the parent's broker.
+    public void cancelIds(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        synchronized (pending) {
+            for (String id : ids) {
+                CompletableFuture<Answer> future = pending.remove(id);
+                pendingApprovals.remove(id);
+                if (future != null) future.complete(Answer.reject("cancelled"));
+            }
+        }
+    }
+
     /// Clears the cancellation latch and any leftover state for a new turn.
     ///
     /// A parallel tool batch can still have workers of the previous turn

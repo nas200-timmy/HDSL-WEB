@@ -12,6 +12,7 @@ import { ArrowForwardIcon } from "../components/icons";
 import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS } from "../pages/chat/attachmentLimits";
 import { rescueApi } from "./rescueApi";
 import { clearDraft, loadDraft, saveDraft } from "./draftStore";
+import { findSecrets, hasSecret } from "./secretPatterns";
 
 import { COMPOSER_SLASH_COMMANDS } from "./slashCommands";
 export { COMPOSER_SLASH_COMMANDS };
@@ -68,6 +69,28 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
   const [mentionItems, setMentionItems] = useState<string[]>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const [secretRevealed, setSecretRevealed] = useState(false);
+  const draftHasSecret = useMemo(() => hasSecret(draft), [draft]);
+  const secretOverlay = useMemo(() => {
+    if (!draftHasSecret || secretRevealed) return null;
+    const matches = findSecrets(draft);
+    if (matches.length === 0) return null;
+    const nodes: React.ReactNode[] = [];
+    let cursor = 0;
+    matches.forEach((m, i) => {
+      if (m.start > cursor) nodes.push(draft.slice(cursor, m.start));
+      // 用毛玻璃模糊原文（不改变字符数/宽度，光标与换行位置 100% 对齐，截图录屏不可读）
+      nodes.push(
+        <span key={i} className="rw-input-secret-blur">
+          {m.value}
+        </span>,
+      );
+      cursor = m.end;
+    });
+    if (cursor < draft.length) nodes.push(draft.slice(cursor));
+    return nodes;
+  }, [draft, draftHasSecret, secretRevealed]);
   const composingRef = useRef(false);
   const lastEscAtRef = useRef(0);
 
@@ -222,13 +245,32 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
       )}
       {topSlot}
       <div className="rescue-composer-box">
+        <div className={`rescue-composer-input-wrap${secretOverlay ? " has-secret-mask" : ""}`}>
+        {secretOverlay && (
+          <div
+            ref={overlayRef}
+            className="rescue-input-secret-overlay"
+            aria-hidden="true"
+            onMouseUp={() => {
+              // 保留用户在 textarea 中的选择操作（overlay 本身不拦截鼠标）
+            }}
+          >
+            {secretOverlay}
+          </div>
+        )}
         <textarea
           ref={textareaRef}
-          className="chat-input rescue-composer-input"
+          className={`chat-input rescue-composer-input${secretOverlay ? " is-secret-masked" : ""}`}
           rows={2}
           placeholder={placeholder}
           disabled={disabled}
           value={draft}
+          onScroll={() => {
+            if (overlayRef.current && textareaRef.current) {
+              overlayRef.current.scrollTop = textareaRef.current.scrollTop;
+              overlayRef.current.scrollLeft = textareaRef.current.scrollLeft;
+            }
+          }}
           onChange={(e) => {
             updateDraft(e.target.value);
             setSlashClosed(false);
@@ -303,6 +345,21 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
             }
           }}
         />
+      {draftHasSecret && (
+        <div className="rw-input-secret-bar">
+          <span className="rw-input-secret-hint">
+            {secretRevealed ? "🔓 密钥/私钥正在明文显示，注意防窥" : "🔒 已检测到密钥/私钥并自动模糊保护（发送后气泡同样隐藏原文）"}
+          </span>
+          <button
+            type="button"
+            className="btn btn-text rw-input-secret-toggle"
+            onClick={() => setSecretRevealed((v) => !v)}
+          >
+            {secretRevealed ? "🙈 隐藏" : "👁 显示"}
+          </button>
+        </div>
+      )}
+        </div>
         <div className="chat-composer-bar">
           <div className="rescue-bar-primary">
             <input

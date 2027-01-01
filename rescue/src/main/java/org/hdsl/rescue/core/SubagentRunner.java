@@ -26,15 +26,22 @@ public interface SubagentRunner {
                    @Nullable String resume,
                    boolean runInBackground,
                    @Nullable String model,
-                   @Nullable String modelConnectionId) {
+                   @Nullable String modelConnectionId,
+                   int foregroundTimeoutSeconds) {
 
-        /// Convenience constructor keeping the single-connection (same account)
-        /// call shape used by existing callers.
         public Request(String description, @Nullable String subagentType, String prompt,
                        @Nullable String parentToolCallId, @Nullable String resume,
                        boolean runInBackground, @Nullable String model) {
             this(description, subagentType, prompt, parentToolCallId, resume,
-                    runInBackground, model, null);
+                    runInBackground, model, null, 0);
+        }
+
+        public Request(String description, @Nullable String subagentType, String prompt,
+                       @Nullable String parentToolCallId, @Nullable String resume,
+                       boolean runInBackground, @Nullable String model,
+                       @Nullable String modelConnectionId) {
+            this(description, subagentType, prompt, parentToolCallId, resume,
+                    runInBackground, model, modelConnectionId, 0);
         }
     }
 

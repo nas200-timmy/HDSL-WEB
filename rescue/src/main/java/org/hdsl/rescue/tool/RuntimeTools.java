@@ -14,6 +14,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.hdsl.rescue.core.Message;
 import org.hdsl.rescue.core.SessionRuntime;
+import org.hdsl.rescue.core.SubagentControl;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolCall;
 import org.hdsl.rescue.core.ToolContext;
@@ -284,7 +285,7 @@ public final class RuntimeTools {
             JsonObject payload = new JsonObject();
             payload.addProperty("id", id);
             payload.add("questions", questions.deepCopy());
-            var future = rt.questions().await(id, payload);
+            var future = rt.questions().await(id, payload, rt.subagentOwnerId());
             JsonObject askEvent = payload.deepCopy();
             askEvent.addProperty("type", "question_request");
             askEvent.addProperty("id", id);
@@ -450,7 +451,10 @@ public final class RuntimeTools {
                     + "parallel. Provide prompt and description; subagent_type defaults to coder. With "
                     + "run_in_background=true, return immediately and let the completion notification wake you in a "
                     + "later turn; continue other work instead of polling. When the next step needs the result, use the "
-                    + "foreground. Every result includes agent_id. To continue the same agent with its prior context, "
+                    + "foreground. Every result includes agent_id. Set timeout_seconds on foreground calls so a "
+                    + "slow child detaches to background instead of blocking your turn forever. To steer, stop or "
+                    + "take over a running sub-agent use AgentControl (steer / stop / handover) by agent_id. To continue "
+                    + "the same agent with its prior context, "
                     + "call Agent(resume=agent_id, prompt=...); do not pass subagent_type or model when resuming. "
                     + "Model choice: a new sub-agent uses the session's preferred sub-agent model if set, else your own "
                     + "current model (omit `model`). When "
@@ -473,6 +477,11 @@ public final class RuntimeTools {
                     "Existing agent_id to resume with its preserved context; do not combine with subagent_type or model"));
             props.add("run_in_background", ToolSupport.prop("boolean",
                     "Return immediately; the result arrives automatically in a later turn"));
+            props.add("timeout_seconds", ToolSupport.prop("integer",
+                    "Optional foreground wait limit (seconds, 1-600). If a foreground sub-agent has not "
+                            + "finished by then, it is NOT killed: it switches to a detached background task "
+                            + "and returns task_id + agent_id immediately so your turn is not blocked. Use "
+                            + "AgentControl to steer, stop or hand over the running agent."));
             props.add("model", ToolSupport.prop("string",
                     "Optional sub-agent model id (defaults to the session's forced sub-agent model if set, else your "
                             + "current model). Use a cheap flash model for mechanical execution; list via SubagentModels"));
@@ -510,11 +519,73 @@ public final class RuntimeTools {
                         + "Resumed subagents keep their existing model (unless the session model policy forbids it).");
             }
             String callId = ctx.activeCallId();
+            int timeoutSeconds = 0;
+            if (args.has("timeout_seconds") && args.get("timeout_seconds").isJsonPrimitive()) {
+                try {
+                    timeoutSeconds = args.get("timeout_seconds").getAsInt();
+                } catch (NumberFormatException ignored) {
+                }
+                if (timeoutSeconds < 0 || timeoutSeconds > 600) {
+                    throw new ToolException("timeout_seconds must be between 0 and 600 (0 = no limit)");
+                }
+            }
             return runner.run(new org.hdsl.rescue.core.SubagentRunner.Request(
                     description == null ? "subagent" : description,
                     type == null || type.isBlank() ? "coder" : type,
                     prompt, callId, resume,
-                    ToolSupport.boolOr(args, "run_in_background", false), model, modelConnectionId));
+                    ToolSupport.boolOr(args, "run_in_background", false), model, modelConnectionId,
+                    timeoutSeconds));
+        }
+    }
+
+    public static final class AgentControlTool implements Tool {
+        @Override public String name() { return "AgentControl"; }
+        @Override public String description() {
+            return "Manage or take over a sub-agent by agent_id (the sub-xxxxxxxx id returned by Agent, NOT task_id). "
+                    + "action='steer': send a steering message to a RUNNING sub-agent (it reads your message at its "
+                    + "next step boundary without losing its context — preferred before killing it when it drifts). "
+                    + "action='stop': cancel its current run and its owned background shell tasks; set wait=true "
+                    + "(default) to wait until it fully exits before you resume or edit files yourself. "
+                    + "action='handover': stop it (if still running) and return a structured takeover report with "
+                    + "the files it modified (touched_files), its recent tool calls and its last partial conclusion "
+                    + "so you can take over the task yourself. Read-only on its own transcript; "
+                    + "mutates only the target sub-agent's running state.";
+        }
+        @Override public JsonObject parametersSchema() {
+            JsonObject p = new JsonObject();
+            p.add("action", ToolSupport.prop("string", "steer | stop | handover"));
+            p.add("agent_id", ToolSupport.prop("string", "Sub-agent id (sub-xxxxxxxx). Do NOT pass task-N here."));
+            p.add("message", ToolSupport.prop("string", "Steering instruction to deliver (required for action=steer)"));
+            p.add("wait", ToolSupport.prop("boolean", "For stop: wait for the worker to exit (default true)"));
+            p.add("wait_seconds", ToolSupport.prop("integer", "Max seconds to wait for exit (default 10, max 30)"));
+            p.add("reason", ToolSupport.prop("string", "Optional reason recorded for a stop"));
+            return ToolSupport.objectSchema(p, "action", "agent_id");
+        }
+        @Override public boolean mutates() { return true; }
+        @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+            SessionRuntime rt = runtime(ctx);
+            SubagentControl control = rt.subagentControl();
+            if (control == null) throw new ToolException("agent control is not available in this host");
+            String action = ToolSupport.str(args, "action");
+            String agentId = ToolSupport.str(args, "agent_id");
+            if (action == null || action.isBlank()) throw new ToolException("action is required");
+            if (agentId == null || agentId.isBlank()) throw new ToolException("agent_id is required");
+            switch (action.trim()) {
+                case "steer" -> {
+                    String message = ToolSupport.str(args, "message");
+                    if (message == null || message.isBlank()) throw new ToolException("message is required for steer");
+                    return control.steer(agentId.trim(), message);
+                }
+                case "stop" -> {
+                    int waitSeconds = Math.max(1, Math.min(30, ToolSupport.intOr(args, "wait_seconds", 10)));
+                    String reason = ToolSupport.str(args, "reason");
+                    return control.stop(agentId.trim(), ToolSupport.boolOr(args, "wait", true),
+                            waitSeconds, reason == null || reason.isBlank() ? "stopped by AgentControl" : reason);
+                }
+                case "handover" -> { return control.handover(agentId.trim(), true); }
+                default -> throw new ToolException("Unknown AgentControl action: " + action
+                        + " (expected steer, stop, or handover)");
+            }
         }
     }
 
@@ -615,6 +686,20 @@ public final class RuntimeTools {
             if (task.agentId != null) {
                 JsonObject progress = rt.subagentProgress(task.agentId);
                 if (progress != null) o.add("progress", progress);
+                if ("running".equals(task.status)) {
+                    SubagentControl control = rt.subagentControl();
+                    String live = control == null ? null : control.liveOutput(task.agentId);
+                    if (live != null && !live.isBlank()) {
+                        ToolSupport.BoundedResult boundedLive = ToolSupport.boundWithLog(live, 12000, ctx, "task-" + id);
+                        o.addProperty("output", boundedLive.preview());
+                        o.addProperty("liveOutputNote",
+                                "Live partial output of a running sub-agent (use AgentControl steer/stop/handover to control it)");
+                        if (boundedLive.logFile() != null) {
+                            o.addProperty("outputFile", boundedLive.logFile().toAbsolutePath().normalize().toString());
+                        }
+                        return o.toString();
+                    }
+                }
             }
             if (!"running".equals(task.status)) task.reportedToModel = true;
             o.addProperty("exitCode", task.exitCode);
@@ -659,7 +744,7 @@ public final class RuntimeTools {
 
     public static final class TaskStopTool implements Tool {
         @Override public String name() { return "TaskStop"; }
-        @Override public String description() { return "Stop a running background task."; }
+        @Override public String description() { return "Stop a running background task (or a sub-agent run by its task_id). To steer, stop or get a handover report by agent_id, use AgentControl."; }
         @Override public JsonObject parametersSchema() {
             JsonObject p = new JsonObject();
             p.add("task_id", ToolSupport.prop("string", "Background task id"));
@@ -671,6 +756,11 @@ public final class RuntimeTools {
             var task = runtime(ctx).tasks().find(id);
             if (task == null) return "unknown task: " + id;
             boolean ok = runtime(ctx).tasks().stop(id);
+            if (ok && task.agentId != null) {
+                // A sub-agent may have launched its own background shells; stop
+                // them too so the caller never inherits orphaned processes.
+                runtime(ctx).tasks().stopOwnedBy(task.agentId);
+            }
             return ok ? "stopped " + id : "task is not running: " + id + " (status=" + task.status + ")";
         }
     }
@@ -731,7 +821,13 @@ public final class RuntimeTools {
                     if (t == null) throw new ToolException("unknown task: " + id);
                     if (!"running".equals(t.status)) {
                         t.reportedToModel = true;
-                        return taskSummary(t.id, t.kind, t.status, t.exitCode, tail(rt.tasks().output(t.id), 4000));
+                        String tail = rt.tasks().output(t.id);
+                        if ("agent".equals(t.kind) && t.agentId != null) {
+                            SubagentControl ctl = rt.subagentControl();
+                            String live = ctl == null ? null : ctl.liveOutput(t.agentId);
+                            if (live != null && !live.isBlank()) tail = live;
+                        }
+                        return taskSummary(t.id, t.kind, t.status, t.exitCode, tail(tail, 4000));
                     }
                 } else {
                     boolean anyRunning = false;
@@ -753,8 +849,14 @@ public final class RuntimeTools {
             }
             if (specific) {
                 var t = rt.tasks().find(id);
+                String tailText = rt.tasks().output(t.id);
+                if ("agent".equals(t.kind) && t.agentId != null) {
+                    SubagentControl ctl = rt.subagentControl();
+                    String live = ctl == null ? null : ctl.liveOutput(t.agentId);
+                    if (live != null && !live.isBlank()) tailText = live;
+                }
                 return "等待超时（任务仍在运行）: " + taskSummary(t.id, t.kind, t.status, t.exitCode,
-                        tail(rt.tasks().output(t.id), 2000));
+                        tail(tailText, 2000));
             }
             return "等待超时；当前运行中任务: " + rt.tasks().summaryJson(true, 15).toString();
         }

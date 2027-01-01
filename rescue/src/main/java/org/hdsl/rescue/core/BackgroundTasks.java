@@ -38,7 +38,11 @@ public final class BackgroundTasks {
         public final @Nullable String agentId;
         public final @Nullable String subagentType;
         public final @Nullable String parentToolCallId;
-        public final boolean detached;
+        /// Owner sub-agent id when a shell background task was started BY a
+        /// sub-agent (so cancelling/handover of that sub-agent can clean up its
+        /// own background processes without touching the parent's tasks).
+        public volatile @Nullable String ownerAgentId;
+        public volatile boolean detached;
         public volatile long startedAt = System.currentTimeMillis();
         public volatile long finishedAt;
         public volatile String status = "running";
@@ -420,6 +424,8 @@ public final class BackgroundTasks {
             if (t.description != null) o.addProperty("description", t.description);
             else if (t.command != null) o.addProperty("command",
                     t.command.length() > 120 ? t.command.substring(0, 120) + "…" : t.command);
+            if (t.agentId != null) o.addProperty("agentId", t.agentId);
+            if (t.ownerAgentId != null) o.addProperty("ownerAgentId", t.ownerAgentId);
             if (!"running".equals(t.status)) o.addProperty("exitCode", t.exitCode);
             arr.add(o);
         }
@@ -435,6 +441,7 @@ public final class BackgroundTasks {
             o.addProperty("command", t.command);
             if (t.description != null) o.addProperty("description", t.description);
             if (t.agentId != null) o.addProperty("agentId", t.agentId);
+            if (t.ownerAgentId != null) o.addProperty("ownerAgentId", t.ownerAgentId);
             if (t.subagentType != null) o.addProperty("subagentType", t.subagentType);
             if (t.parentToolCallId != null) o.addProperty("callId", t.parentToolCallId);
             o.addProperty("detached", t.detached);
@@ -519,6 +526,20 @@ public final class BackgroundTasks {
                 stop(t.id);
             }
         }
+    }
+
+    /// Stops every still-running shell/worker task started by one sub-agent.
+    /// Returns the ids that were stopped.
+    public List<String> stopOwnedBy(String ownerAgentId) {
+        List<String> stopped = new ArrayList<>();
+        if (ownerAgentId == null || ownerAgentId.isBlank()) return stopped;
+        for (Task t : tasks.values()) {
+            if ("running".equals(t.status) && !"agent".equals(t.kind)
+                    && ownerAgentId.equals(t.ownerAgentId)) {
+                if (stop(t.id)) stopped.add(t.id);
+            }
+        }
+        return stopped;
     }
 
     private static void destroy(Task t) {

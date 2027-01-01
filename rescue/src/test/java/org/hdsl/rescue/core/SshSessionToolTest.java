@@ -197,7 +197,7 @@ class SshSessionToolTest {
         args.addProperty("passphrase", "dummy-passphrase-abcdef99");
         args.addProperty("keyPassword", "kp-secret");
         String s = org.hdsl.rescue.core.SshSessionBridge.sanitizeArgs(args).toString();
-        assertFalse(s.contains("pw-secret") || s.contains("abc125478") || s.contains("kp-secret"), s);
+        assertFalse(s.contains("pw-secret") || s.contains("abcdef99") || s.contains("kp-secret"), s);
         assertEquals("connect", org.hdsl.rescue.core.SshSessionBridge.sanitizeArgs(args).get("action").getAsString());
     }
 

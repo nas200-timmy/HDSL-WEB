@@ -196,6 +196,7 @@ public final class RunCommandTool implements Tool {
                 startedCommand = inner;
             }
             var task = ctx.runtime().tasks().start(startedCommand, workDir, backgroundTimeout, ctx);
+            task.ownerAgentId = ctx.runtime().subagentOwnerId();
             JsonObject started = new JsonObject();
             started.addProperty("background", true);
             started.addProperty("taskId", task.id);

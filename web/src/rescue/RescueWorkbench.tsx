@@ -6,6 +6,8 @@
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
 import type { SshCardInfo } from "./SshHostCards";
+import { MaskedMarkdown, maskPlainText } from "./SecretChip";
+import { redactToMaskString } from "./secretPatterns";
 const SshHostCards = lazy(() => import("./SshHostCards").then((m) => ({ default: m.SshHostCards })));
 const SubagentModelPolicyDialog = lazy(() => import("./SubagentModelPolicyDialog").then((m) => ({ default: m.SubagentModelPolicyDialog })));
 import {lazy, Suspense,  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -37,7 +39,7 @@ import { TranscodeQueuePanel, useTranscodeQueue } from "./TranscodeQueuePanel";
 import { AccountsManager } from "../components/AccountsManager";
 import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
-import { Markdown, StreamingMarkdown } from "../pages/chat/Markdown";
+import { Markdown } from "../pages/chat/Markdown";
 import { ContextMeter } from "../pages/chat/ContextMeter";
 import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
 import { ThinkingPicker, thinkingLabel } from "../pages/chat/ThinkingPicker";
@@ -3906,7 +3908,7 @@ export function RescueWorkbench() {
                     {it.attachments?.length ? ` · 含 ${it.attachments.length} 个附件` : ""}
                   </span>
                   <span className="rw-undo-choice-text">
-                    {(it.text || "（仅图片/附件）").replace(/\s+/g, " ").trim().slice(0, 80) || "（空消息）"}
+                    {redactToMaskString((it.text || "（仅图片/附件）").replace(/\s+/g, " ").trim().slice(0, 80)) || "（空消息）"}
                   </span>
                 </button>
               ))}
@@ -3931,9 +3933,11 @@ const UserPromptText = memo(function UserPromptText({ text }: { text: string }) 
         </div>
       )}
       {raw ? (
-        <span style={{ whiteSpace: "pre-wrap" }}>{text}</span>
+        <span style={{ whiteSpace: "pre-wrap" }}>{maskPlainText(text, "raw")}</span>
       ) : (
-        <StreamingMarkdown content={text} breaks className="md-user-md" />
+        <div className="chat-markdown md-preserve-breaks md-user-md">
+          <MaskedMarkdown text={text} breaks />
+        </div>
       )}
     </div>
   );

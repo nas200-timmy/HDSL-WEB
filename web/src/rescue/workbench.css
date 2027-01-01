@@ -3814,3 +3814,96 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   line-height: 1.55;
   color: var(--monet-on-surface-variant);
 }
+
+/* ---------------- 密钥 / 私钥防窥与气泡胶囊 ---------------- */
+.rw-root .rw-secret-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: baseline;
+  margin: 0 2px;
+  padding: 1px 6px 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--monet-primary) 35%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--monet-primary) 10%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.rw-root .rw-secret-chip.is-revealed {
+  white-space: normal;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.rw-root .rw-secret-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--monet-primary);
+  flex: 0 0 auto;
+}
+.rw-root .rw-secret-mask,
+.rw-root .rw-secret-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: transparent;
+  padding: 0;
+  color: var(--monet-on-surface);
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+.rw-root .rw-secret-value { user-select: text; }
+.rw-root .rw-secret-eye,
+.rw-root .rw-secret-copy {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+  line-height: 1.4;
+}
+.rw-root .rw-secret-eye:hover,
+.rw-root .rw-secret-copy:hover { color: var(--monet-primary); }
+
+.rw-root .rescue-composer-input-wrap { position: relative; }
+.rw-root .rescue-composer-input.is-secret-masked {
+  color: transparent !important;
+  caret-color: var(--monet-primary);
+}
+.rw-root .rescue-composer-input.is-secret-masked::placeholder { color: transparent !important; }
+.rw-root .rescue-composer-input.is-secret-masked::selection { background: transparent; }
+.rw-root .rescue-input-secret-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  padding: 8px 6px 10px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  color: var(--monet-on-surface);
+  background: transparent;
+  border-radius: 0;
+}
+.rw-root .rw-input-secret-blur {
+  filter: blur(6px);
+  user-select: none;
+}
+.rw-root .rw-input-secret-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 4px;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+}
+.rw-root .rw-input-secret-toggle {
+  font-size: 12px;
+  padding: 0 6px;
+  min-height: 24px;
+}

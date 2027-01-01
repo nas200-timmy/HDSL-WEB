@@ -28,6 +28,7 @@ import org.hdsl.rescue.core.PermissionGate;
 import org.hdsl.rescue.core.PermissionMode;
 import org.hdsl.rescue.core.SessionStore;
 import org.hdsl.rescue.core.SessionRuntime;
+import org.hdsl.rescue.core.SubagentControl;
 import org.hdsl.rescue.core.SubagentRunner;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolActivation;
@@ -456,6 +457,9 @@ public final class RescueService {
         // it starts and again when it ends, so a reopened session replays the
         // whole transcript (thinking + tools + answer), not only the result.
         final Map<String, JsonObject> subagents = new ConcurrentHashMap<>();
+        /// Live run handles keyed by sub-agent id. One handle per in-flight
+        /// run; replaced on resume so stale handles never steer/stop a newer run.
+        final Map<String, SubagentRunHandle> subagentHandles = new ConcurrentHashMap<>();
         // Partial thinking/assistant text of the model call that is streaming
         // right now. It is not in [history] until the step's assistant message
         // is committed, so a snapshot taken mid-turn (a client reconnecting
@@ -464,6 +468,42 @@ public final class RescueService {
         private final StringBuilder liveThinking = new StringBuilder();
         private final StringBuilder liveText = new StringBuilder();
         String permissionModeId;
+
+        private static final class SubagentRunHandle {
+            final String agentId;
+            final String taskId;
+            final AtomicBoolean stopRequested = new AtomicBoolean(false);
+            final java.util.concurrent.atomic.AtomicLong runSeq = new java.util.concurrent.atomic.AtomicLong();
+            final java.util.concurrent.atomic.AtomicReference<Thread> worker =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            final java.util.concurrent.ConcurrentLinkedQueue<Message> injections =
+                    new java.util.concurrent.ConcurrentLinkedQueue<>();
+            final java.util.Set<String> touchedFiles =
+                    java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            volatile String resultFormatted = "";
+            volatile String stopReason = "running";
+
+            SubagentRunHandle(String agentId, String taskId) {
+                this.agentId = agentId;
+                this.taskId = taskId;
+            }
+
+            void requestStop(String reason) {
+                stopRequested.set(true);
+                Thread t = worker.get();
+                if (t != null) t.interrupt();
+            }
+
+            boolean awaitFinished(long millis) {
+                try {
+                    return done.await(millis, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return done.getCount() == 0;
+                }
+            }
+        }
 
         private static final class TurnControl {
             final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -1766,6 +1806,20 @@ public final class RescueService {
                 JsonObject record = session.subagents.get(agentId);
                 return record == null ? null : subagentProgress(record);
             });
+            session.runtime.setSubagentControl(new SubagentControl() {
+                @Override public String steer(String agentId, String message) {
+                    return subagentSteer(session, agentId, message);
+                }
+                @Override public String stop(String agentId, boolean wait, int waitSeconds, String reason) {
+                    return subagentStop(session, agentId, wait, waitSeconds, reason);
+                }
+                @Override public String handover(String agentId, boolean stopFirst) {
+                    return subagentHandover(session, agentId, stopFirst);
+                }
+                @Override public @Nullable String liveOutput(String agentId) {
+                    return subagentLiveOutput(session, agentId);
+                }
+            });
             // The CompactContext tool: the model asks for compaction, the loop
             // calls this between tool rounds, so the rewrite lands at a step
             // boundary and the base pointer moves with it.
@@ -2607,7 +2661,14 @@ public final class RescueService {
     /// cancelling the parent turn or its sibling agents.
     public boolean stopTask(String id, String taskId) {
         RescueSession session = sessions.get(id);
-        return session != null && session.runtime.tasks().stop(taskId);
+        if (session == null) return false;
+        org.hdsl.rescue.core.BackgroundTasks.Task task = session.runtime.tasks().find(taskId);
+        if (task != null && task.agentId != null && session.runtime.tasks().stop(taskId)) {
+            // Also stop shell tasks spawned BY that sub-agent so nothing is orphaned.
+            session.runtime.tasks().stopOwnedBy(task.agentId);
+            return true;
+        }
+        return session.runtime.tasks().stop(taskId);
     }
 
     /// A human can continue a finished sub-agent from its detail pane. The
@@ -4858,14 +4919,14 @@ public final class RescueService {
             parent.subagents.put(agentId, record);
         }
 
-        AtomicBoolean stopRequested = new AtomicBoolean(false);
-        Thread[] worker = {null};
+        final RescueSession.SubagentRunHandle[] handleRef = new RescueSession.SubagentRunHandle[1];
         org.hdsl.rescue.core.BackgroundTasks.Task task = parent.runtime.tasks().startAgent(
                 request.description(), agentId, type, request.parentToolCallId(), request.runInBackground(), () -> {
-                    stopRequested.set(true);
-                    Thread thread = worker[0];
-                    if (thread != null) thread.interrupt();
+                    if (handleRef[0] != null) handleRef[0].requestStop("stopped");
                 });
+        RescueSession.SubagentRunHandle handle = new RescueSession.SubagentRunHandle(agentId, task.id);
+        handleRef[0] = handle;
+        parent.subagentHandles.put(agentId, handle);
         long startedAt = System.currentTimeMillis();
         markSubagentActivity(record, "model", "等待模型响应");
         synchronized (record) {
@@ -4911,18 +4972,72 @@ public final class RescueService {
         broadcastTasks(parent);
         persistSubagent(parent, record);
 
+        String detachedMessage = "task_id: " + task.id + "\nstatus: running\nagent_id: " + agentId
+                + "\nactual_subagent_type: " + type + "\nautomatic_notification: true\n\n"
+                + "next_step: The completion arrives automatically in a later turn; continue other work or "
+                + "hand back to the user instead of polling TaskOutput. To steer, stop or get a handover report "
+                + "while it runs, use AgentControl(action, agent_id=\"" + agentId + "\") "
+                + "(or steer to message it mid-run without killing it).\n"
+                + "resume_hint: Continue this same sub-agent with Agent(resume=\"" + agentId
+                + "\", prompt=\"...\"). Use agent_id, not task_id; do not set subagent_type or model.";
+
         if (request.runInBackground()) {
             executor.submit(() -> executeSubagent(parent, record, history, connection, request.prompt(),
-                    task.id, stopRequested, worker, true));
-            return "task_id: " + task.id + "\nstatus: running\nagent_id: " + agentId
-                    + "\nactual_subagent_type: " + type + "\nautomatic_notification: true\n\n"
-                    + "next_step: The completion arrives automatically in a later turn; continue other work or "
-                    + "hand back to the user instead of polling TaskOutput.\n"
-                    + "resume_hint: Continue this same sub-agent with Agent(resume=\"" + agentId
-                    + "\", prompt=\"...\"). Use agent_id, not task_id; do not set subagent_type or model.";
+                    task.id, handle, true));
+            return detachedMessage;
+        }
+        long timeoutMs = request.foregroundTimeoutSeconds() > 0
+                ? request.foregroundTimeoutSeconds() * 1000L : 0L;
+        if (timeoutMs > 0) {
+            // Run on the pool so the calling model turn is never stuck forever:
+            // on timeout the SAME running agent detaches to background instead
+            // of being killed mid-edit.
+            java.util.concurrent.CompletableFuture<String> future =
+                    new java.util.concurrent.CompletableFuture<>();
+            executor.submit(() -> {
+                try {
+                    future.complete(executeSubagent(parent, record, history, connection, request.prompt(),
+                            task.id, handle, true));
+                } catch (Throwable t) {
+                    future.completeExceptionally(t);
+                }
+            });
+            String finished = awaitFutureBounded(future, timeoutMs);
+            if (finished != null) return finished;
+            task.detached = true;
+            synchronized (record) {
+                record.addProperty("runInBackground", true);
+                record.addProperty("detachedByTimeout", true);
+            }
+            JsonObject detachedEv = event("subagent_detached", "id", agentId);
+            detachedEv.addProperty("taskId", task.id);
+            broadcast(parent, detachedEv);
+            persistSubagent(parent, record);
+            return "task_id: " + task.id + "\nstatus: running (foreground wait timed out; agent kept running in background)\n"
+                    + "agent_id: " + agentId + "\nactual_subagent_type: " + type
+                    + "\nautomatic_notification: true\n\n"
+                    + "note: Your agent was NOT killed. It is still running as a background task and will wake "
+                    + "you on completion. Use AgentControl steer/stop/handover on agent_id if you want to change "
+                    + "its direction, stop it or take over its work.\n" + detachedMessage;
         }
         return executeSubagent(parent, record, history, connection, request.prompt(),
-                task.id, stopRequested, worker, false);
+                task.id, handle, false);
+    }
+
+    private static @Nullable String awaitFutureBounded(
+            java.util.concurrent.CompletableFuture<String> future, long timeoutMs) {
+        try {
+            return future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof RuntimeException re) throw re;
+            throw new IllegalStateException(String.valueOf(cause.getMessage()), cause);
+        }
     }
 
     private ModelConnection subagentConnection(RescueSession parent, @Nullable JsonObject record,
@@ -5058,9 +5173,39 @@ public final class RescueService {
 
     private String executeSubagent(RescueSession parent, JsonObject record, List<Message> history,
                                    ModelConnection connection, String prompt, String taskId,
-                                   AtomicBoolean stopRequested, Thread[] worker, boolean background) {
-        worker[0] = Thread.currentThread();
-        String agentId = record.get("id").getAsString();
+                                   RescueSession.SubagentRunHandle handle, boolean background) {
+        Thread self = Thread.currentThread();
+        handle.worker.set(self);
+        String formatted = "";
+        try {
+            formatted = runSubagentInner(parent, record, history, connection, prompt, taskId,
+                    handle, background);
+        } finally {
+            // Never leave orphaned background shells behind after this sub-agent run ends.
+            parent.runtime.tasks().stopOwnedBy(handle.agentId);
+            handle.worker.compareAndSet(self, null);
+            handle.stopReason = stopReasonOf(record);
+            handle.resultFormatted = formatted != null ? formatted : "";
+            parent.subagentHandles.remove(handle.agentId, handle);
+            handle.done.countDown();
+            Thread.interrupted();
+        }
+        return formatted;
+    }
+
+    private static String stopReasonOf(JsonObject record) {
+        synchronized (record) {
+            return record.has("stopReason") && record.get("stopReason").isJsonPrimitive()
+                    ? record.get("stopReason").getAsString() : "";
+        }
+    }
+
+    private String runSubagentInner(RescueSession parent, JsonObject record, List<Message> history,
+                                    ModelConnection connection, String prompt, String taskId,
+                                    RescueSession.SubagentRunHandle handle, boolean background) {
+        AtomicBoolean stopRequested = handle.stopRequested;
+        Thread[] worker = {Thread.currentThread()};
+        String agentId = handle.agentId;
         String type = record.get("subagentType").getAsString();
         Path parentWs = parent.workspace == null ? workspace : parent.workspace;
         int entriesStart;
@@ -5072,6 +5217,8 @@ public final class RescueService {
         try {
             ToolRegistry registry = subagentRegistry(type);
             SessionRuntime rt = new SessionRuntime();
+            rt.setTasks(parent.runtime.tasks());
+            rt.setSubagentOwnerId(agentId);
             boolean readOnlyAgent = "plan".equals(type) || "explore".equals(type);
             rt.setPlanMode(parent.runtime.planMode() || readOnlyAgent);
             rt.setPlanContent(parent.runtime.planContent());
@@ -5090,7 +5237,10 @@ public final class RescueService {
             DefaultToolContext ctx = new DefaultToolContext(parentWs, cancelled, rt,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
-                    this::handWrittenFile);
+                    path -> {
+                        this.handWrittenFile(path);
+                        if (path != null) handle.touchedFiles.add(path.toString());
+                    });
             ctx.setPanelApi(panelApiBase(), () -> validPanelToken(parent));
             ctx.setPreviewGate(gate);
             boolean readOnlySubagent = "explore".equals(type) || "plan".equals(type);
@@ -5100,13 +5250,15 @@ public final class RescueService {
                     + "硬约束（任何模式都不可绕过）：面板进程与运行中的 jar 不可杀、不可覆盖；"
                     + "auth/、certs/、server.yaml、.env、SSH 私钥和账户文件硬阻断。"
                     + "不编造工具结果或文件内容；不确定就明确标注。"
+                    + "若收到标注为主 Agent 发来的新 user 消息，那是主 Agent 对你运行方向的实时纠偏，"
+                    + "请在当前步骤完成后立即调整执行方向。"
                     + (readOnlySubagent
                     ? "你是只读子 Agent：不要修改文件或执行会改变系统的命令。最终消息就是你的结论，只输出一次。"
                     : "工具优先级：改文件用 Read/Edit/Write/JsonEdit/Patch（不要在 Bash 里用 python/sed 改文件），"
                     + "无系统 git 用 Git(JGit)，无 lsof/ss 用 NetInfo，解压/打包用 Archive，备份目录用 CopyDir。"
                     + "你的最终消息就是交给主 Agent 的全部交接内容，写清改了什么、路径、验证结果与剩余事项。");
             AgentLoop loop = new AgentLoop(registry, ctx, gate, parent.approvals,
-                    cancelled, parent.sessionAllowed, sys, null, false);
+                    cancelled, parent.sessionAllowed, sys, handle.injections, false);
             history.add(Message.user(prompt));
             history.add(Message.user(SYSTEM_REMINDER_START
                     + "运行时上下文：工作区 " + parentWs + "；权限模式 " + permissionModeText(parent.mode)
@@ -5189,7 +5341,6 @@ public final class RescueService {
             stopReason = "error";
         } finally {
             worker[0] = null;
-            Thread.interrupted();
         }
 
         StringBuilder partial = new StringBuilder();
@@ -5259,6 +5410,166 @@ public final class RescueService {
         parent.runtime.tasks().finishAgent(taskId, status, formatted);
         broadcastTasks(parent);
         return formatted;
+    }
+
+    // ------------------------------------------------------- SubagentControl
+
+    private String subagentSteer(RescueSession parent, String agentId, String message) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) {
+            return "{\"error\":\"unknown_agent\",\"message\":\"Sub-agent not found: " + agentId + "\"}";
+        }
+        RescueSession.SubagentRunHandle handle = parent.subagentHandles.get(agentId);
+        synchronized (record) {
+            if (!"running".equals(String.valueOf(record.get("status").getAsString())) || handle == null) {
+                String status = String.valueOf(record.get("status").getAsString());
+                return "{\"error\":\"agent_not_running\",\"status\":\"" + status
+                        + "\",\"message\":\"Sub-agent is not running (status=" + status
+                        + "). Use Agent(resume=\\\"\" + agentId + \"\\\", prompt=...) to give it new instructions on a new run.\"}";
+            }
+        }
+        handle.injections.add(Message.user("[主 Agent 实时纠偏] " + message));
+        JsonObject out = new JsonObject();
+        out.addProperty("steered", true);
+        out.addProperty("agent_id", agentId);
+        out.addProperty("queued_messages", handle.injections.size());
+        out.addProperty("note", "Message queued. The sub-agent reads it at its next tool-round boundary without "
+                + "losing its current context. Continue your own work or WaitFor(task_id=" + handle.taskId + ").");
+        return out.toString();
+    }
+
+    private String subagentStop(RescueSession parent, String agentId, boolean wait, int waitSeconds, String reason) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) {
+            return "{\"error\":\"unknown_agent\",\"message\":\"Sub-agent not found: " + agentId + "\"}";
+        }
+        RescueSession.SubagentRunHandle handle = parent.subagentHandles.get(agentId);
+        boolean wasRunning;
+        synchronized (record) {
+            wasRunning = "running".equals(String.valueOf(record.get("status").getAsString()));
+        }
+        boolean stoppedTask = parent.runtime.tasks().stop(handle != null ? handle.taskId : "");
+        List<String> stoppedShells = parent.runtime.tasks().stopOwnedBy(agentId);
+        if (handle != null) {
+            // Ensure stopRequested is set even if the task was already marked stopped
+            handle.requestStop(reason);
+        }
+        // Also release any pending approvals/questions belonging to this sub-agent right now.
+        parent.runtime.questions().dropByOwner(agentId);
+        boolean exited = false;
+        if (wait && handle != null) {
+            exited = handle.awaitFinished(waitSeconds * 1000L);
+        } else if (wasRunning) {
+            exited = handle == null || handle.done.getCount() == 0;
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("agent_id", agentId);
+        out.addProperty("stopped_task", stoppedTask);
+        out.addProperty("exited", exited);
+        out.addProperty("state", exited ? "stopped_and_exited" : (wasRunning ? "stopping" : "not_running"));
+        JsonArray shells = new JsonArray();
+        for (String s : stoppedShells) shells.add(s);
+        out.add("stopped_background_shells", shells);
+        out.addProperty("note", exited
+                ? "Sub-agent run has fully exited. You can now resume it with Agent(resume=\"" + agentId
+                        + "\") or take over its work directly. Call AgentControl(action=\"handover\") for touched files."
+                : "Stop was requested; worker is still unwinding (up to " + waitSeconds
+                        + "s wait budget exhausted). It will exit shortly; do not edit the same files until exited=true.");
+        return out.toString();
+    }
+
+    private String subagentHandover(RescueSession parent, String agentId, boolean stopFirst) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) {
+            return "{\"error\":\"unknown_agent\",\"message\":\"Sub-agent not found: " + agentId + "\"}";
+        }
+        boolean needStop = false;
+        synchronized (record) {
+            needStop = stopFirst && "running".equals(String.valueOf(record.get("status").getAsString()));
+        }
+        String stopInfo = needStop
+                ? subagentStop(parent, agentId, true, 15, "handover to main agent") : null;
+        RescueSession.SubagentRunHandle handle = parent.subagentHandles.get(agentId);
+        JsonObject out = new JsonObject();
+        out.addProperty("agent_id", agentId);
+        if (stopInfo != null) out.add("stop_result", JsonParser.parseString(stopInfo));
+        JsonArray touched = new JsonArray();
+        if (handle != null) {
+            synchronized (handle.touchedFiles) {
+                for (String f : handle.touchedFiles) touched.add(f);
+            }
+        }
+        out.add("touched_files_this_run", touched);
+        synchronized (record) {
+            out.addProperty("status", String.valueOf(record.get("status").getAsString()));
+            out.addProperty("stop_reason", record.has("stopReason") ? String.valueOf(record.get("stopReason").getAsString()) : "");
+            if (record.has("taskId")) out.addProperty("task_id", record.get("taskId").getAsString());
+            JsonArray touchedPersisted = new JsonArray();
+            // Merge files recorded from earlier tool events in the transcript
+            JsonArray entries = record.getAsJsonArray("entries");
+            for (int i = entries.size() - 1, seen = 0; i >= 0 && seen < 12; i--) {
+                JsonObject entry = entries.get(i).getAsJsonObject();
+                if (!"tool".equals(String.valueOf(entry.get("kind").getAsString()))) continue;
+                String name = String.valueOf(entry.get("name").getAsString());
+                if (Set.of("Edit", "Write", "Patch", "JsonEdit").contains(name) && entry.has("args")
+                        && entry.get("args").isJsonObject()) {
+                    JsonObject a = entry.getAsJsonObject("args");
+                    String p = a.has("path") ? a.get("path").getAsString() : a.has("target") ? a.get("target").getAsString() : null;
+                    if (p != null) {
+                        boolean dup = false;
+                        for (JsonElement el : touchedPersisted) {
+                            if (p.equals(el.getAsString())) dup = true;
+                        }
+                        if (!dup) touchedPersisted.add(p);
+                    }
+                }
+                seen++;
+            }
+            out.add("recent_touched_paths_from_calls", touchedPersisted);
+            String result = record.has("result") && record.get("result") != null
+                    && !record.get("result").isJsonNull() ? record.get("result").getAsString() : "";
+            out.addProperty("last_partial_conclusion", result.length() > 6000 ? result.substring(0, 6000) + "…" : result);
+        }
+        String live = subagentLiveOutput(parent, agentId);
+        if (live != null && !live.isBlank()) {
+            out.addProperty("recent_live_activity", live.length() > 4000 ? live.substring(0, 4000) + "…" : live);
+        }
+        out.addProperty("handover_hint", "You are taking over. First verify touched_files with git diff or Read "
+                + "before making further edits — the sub-agent may have left files partially edited.");
+        return out.toString();
+    }
+
+    private @Nullable String subagentLiveOutput(RescueSession parent, String agentId) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) return null;
+        StringBuilder out = new StringBuilder();
+        synchronized (record) {
+            JsonArray entries = record.getAsJsonArray("entries");
+            // Last 6 non-trivial entries (assistant text + tool results) in chronological order.
+            java.util.List<String> lines = new ArrayList<>();
+            for (int i = entries.size() - 1; i >= 0 && lines.size() < 8; i--) {
+                JsonObject entry = entries.get(i).getAsJsonObject();
+                String kind = entry.has("kind") ? entry.get("kind").getAsString() : "";
+                if ("text".equals(kind) && entry.has("text")) {
+                    String t = entry.get("text").getAsString().strip();
+                    if (!t.isEmpty()) lines.add("[assistant] " + (t.length() > 1500 ? t.substring(0, 1500) + "…" : t));
+                } else if ("tool".equals(kind) && !entry.has("pending")) {
+                    String name = entry.has("name") ? entry.get("name").getAsString() : "tool";
+                    String r = entry.has("result") ? entry.get("result").getAsString() : "";
+                    r = r.replace('\n', ' ');
+                    if (r.length() > 500) r = r.substring(0, 500) + "…";
+                    lines.add("[tool " + name + "] " + r);
+                } else if ("tool".equals(kind) && entry.has("pending")) {
+                    String name = entry.has("name") ? entry.get("name").getAsString() : "tool";
+                    lines.add("[running tool] " + name);
+                }
+            }
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                if (out.length() > 0) out.append("\n\n");
+                out.append(lines.get(i));
+            }
+        }
+        return out.length() == 0 ? null : out.toString();
     }
 
     private static void markSubagentActivity(JsonObject record, String phase, String detail) {

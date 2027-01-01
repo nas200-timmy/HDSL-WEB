@@ -154,6 +154,7 @@ class ExternalSessionPolicyTest {
                     "legacy propose is now a session-approval alias: " + tool);
         }
         assertNotNull(ExternalSessionPolicy.checkToolCallForTier("execute", "Agent", json("{}")));
+        assertNotNull(ExternalSessionPolicy.checkToolCallForTier("execute", "AgentControl", json("{}")));
         assertNotNull(ExternalSessionPolicy.checkToolCallForTier("execute", "SshSession", json("{}")));
         assertNotNull(ExternalSessionPolicy.checkToolCallForTier("propose", "Agent", json("{}")));
 

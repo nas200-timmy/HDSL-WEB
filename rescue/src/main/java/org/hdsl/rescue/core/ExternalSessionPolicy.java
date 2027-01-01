@@ -43,6 +43,7 @@ public final class ExternalSessionPolicy {
     /// 整工具禁用名单（不区分 action）。
     private static final Set<String> ALWAYS_DISABLED_TOOLS = Set.of(
             "Agent",                  // 子代理派发：防外部→Rescue→子代理套娃扇出
+            "AgentControl",           // 子代理接管/终止：防外部票干预主会话内部子代理
             "SshSession",             // 出站 SSH/SFTP：防借面板身份横向移动
             "panel_instance_action",  // 实例启停/修复：外部会话一律不允许碰实例生命周期
             "panel_mc_action",        // MC 实例启停：外部会话一律不允许碰实例生命周期（只读由 READONLY 档黑名单管）
@@ -81,7 +82,7 @@ public final class ExternalSessionPolicy {
 
     /// 会话审批档（execute；旧 propose 同义）仍固定禁用的工具：
     /// 子代理不继承外部会话策略、SSH 是横向移动面，即使有 scope 也不由外部票直接放开。
-    private static final Set<String> SESSION_APPROVAL_DISABLED_TOOLS = Set.of("Agent", "SshSession");
+    private static final Set<String> SESSION_APPROVAL_DISABLED_TOOLS = Set.of("Agent", "AgentControl", "SshSession");
 
     /// 按档位做前置硬策略（接入真实工具执行链路：PermissionGate 钩子调用）。
     ///

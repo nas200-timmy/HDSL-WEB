@@ -30,7 +30,8 @@ public final class SessionRuntime {
     private volatile boolean planMode;
     private volatile String planContent = "";
     private volatile CompletableFuture<JsonObject> pendingPlan = null;
-    private final BackgroundTasks tasks = new BackgroundTasks();
+    private BackgroundTasks tasks = new BackgroundTasks();
+    private volatile String subagentOwnerId;
     private volatile QuestionBroker questions = new QuestionBroker();
     private @Nullable SubagentRunner subagents;
     private volatile @Nullable Consumer<JsonObject> eventSink;
@@ -51,6 +52,15 @@ public final class SessionRuntime {
     private volatile @Nullable ToolActivation toolActivation;
     /// Host-owned live sub-agent transcript lookup for TaskOutput progress.
     private volatile @Nullable java.util.function.Function<String, JsonObject> subagentProgress;
+    private volatile @Nullable SubagentControl subagentControl;
+
+    public void setSubagentControl(@Nullable SubagentControl control) {
+        this.subagentControl = control;
+    }
+
+    public @Nullable SubagentControl subagentControl() {
+        return subagentControl;
+    }
     /// Host-provided catalog of callable sub-agent models (JSON array of
     /// `{connectionId, connectionLabel, model, default}` items). Null when the
     /// host only supports same-connection model switching.
@@ -280,6 +290,22 @@ public final class SessionRuntime {
         return tasks;
     }
 
+    /// Lets a sub-agent runtime share its parent's task table so background
+    /// shells started by sub-agents appear in TaskList and can be stopped.
+    public void setTasks(BackgroundTasks shared) {
+        this.tasks = shared;
+    }
+
+    /// Non-null when this runtime belongs to a sub-agent; background shell
+    /// tasks started through it are tagged with this owner id.
+    public @Nullable String subagentOwnerId() {
+        return subagentOwnerId;
+    }
+
+    public void setSubagentOwnerId(@Nullable String ownerId) {
+        this.subagentOwnerId = ownerId;
+    }
+
     public QuestionBroker questions() {
         return questions;
     }
@@ -331,13 +357,26 @@ public final class SessionRuntime {
     }
 
     /// Resolves an AskUserQuestion request from a surface.
+    private static final class PendingQ {
+        final CompletableFuture<JsonArray> future;
+        final @Nullable String ownerAgentId;
+        PendingQ(CompletableFuture<JsonArray> future, @Nullable String ownerAgentId) {
+            this.future = future;
+            this.ownerAgentId = ownerAgentId;
+        }
+    }
+
     public static final class QuestionBroker {
-        private final Map<String, CompletableFuture<JsonArray>> pending = new ConcurrentHashMap<>();
+        private final Map<String, PendingQ> pending = new ConcurrentHashMap<>();
         private final Map<String, JsonObject> payloads = new ConcurrentHashMap<>();
 
         public CompletableFuture<JsonArray> await(String id, JsonObject payload) {
+            return await(id, payload, null);
+        }
+
+        public CompletableFuture<JsonArray> await(String id, JsonObject payload, @Nullable String ownerAgentId) {
             CompletableFuture<JsonArray> f = new CompletableFuture<>();
-            pending.put(id, f);
+            pending.put(id, new PendingQ(f, ownerAgentId));
             if (payload != null) {
                 payloads.put(id, payload);
             }
@@ -346,11 +385,11 @@ public final class SessionRuntime {
 
         public boolean resolve(String id, JsonArray answers) {
             payloads.remove(id);
-            CompletableFuture<JsonArray> f = pending.remove(id);
-            if (f == null) {
+            PendingQ entry = pending.remove(id);
+            if (entry == null) {
                 return false;
             }
-            f.complete(answers == null ? new JsonArray() : answers);
+            entry.future.complete(answers == null ? new JsonArray() : answers);
             return true;
         }
 
@@ -360,15 +399,24 @@ public final class SessionRuntime {
         /// future empty in case another thread waits on the same id.
         public void drop(String id) {
             payloads.remove(id);
-            CompletableFuture<JsonArray> f = pending.remove(id);
-            if (f != null) {
-                f.complete(new JsonArray());
+            PendingQ entry = pending.remove(id);
+            if (entry != null) {
+                entry.future.complete(new JsonArray());
+            }
+        }
+
+        public void dropByOwner(String ownerAgentId) {
+            if (ownerAgentId == null) return;
+            for (Map.Entry<String, PendingQ> e : pending.entrySet()) {
+                if (ownerAgentId.equals(e.getValue().ownerAgentId)) {
+                    drop(e.getKey());
+                }
             }
         }
 
         public void cancelAll() {
-            for (CompletableFuture<JsonArray> f : pending.values()) {
-                f.complete(new JsonArray());
+            for (PendingQ entry : pending.values()) {
+                entry.future.complete(new JsonArray());
             }
             pending.clear();
             payloads.clear();
