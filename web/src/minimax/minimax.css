@@ -1780,15 +1780,22 @@ textarea.mm-input { height: auto; padding: 8px 10px; line-height: 1.5; resize: v
 .mm-avatar-img > svg, .mm-rail-avatar > svg { display: block; border-radius: 50%; }
 .mm-rail-avatar { width: 26px; height: 26px; }
 
-/* 首页：Hero 头像+粗标语与 Composer 紧成一组居中堆叠在屏幕中上部 */
+/* 首页：顶栏留在最顶部；Hero 头像+粗标语与 Composer 紧成一组，落在顶栏下方的中上部 */
 .mm-main-card.is-home {
   overflow-y: auto;
-  padding-top: clamp(28px, 19vh, 185px);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
 }
-.mm-main-card.is-home .mm-timeline-wrap { flex: 0 0 auto; }
+/* 首页主区自身是滚动容器：顶栏必须吸顶，不能被内容一起顶下去，也不能随内容滚走 */
+.mm-main-card.is-home .mm-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--mm-bg-scrim);
+}
+/* 这段下移距离原先挂在主区上，会把顶栏一起推走；改成只推内容区 */
+.mm-main-card.is-home .mm-timeline-wrap { flex: 0 0 auto; padding-top: clamp(28px, 19vh, 185px); }
 .mm-main-card.is-home .mm-timeline { flex: 0 0 auto; overflow: visible; padding: 0 24px; }
 .mm-hero { margin: 0 auto; }
 .mm-hero-avatar { display: flex; align-items: center; justify-content: center; margin-bottom: 20px; }
@@ -2032,7 +2039,7 @@ textarea.mm-input { height: auto; padding: 8px 10px; line-height: 1.5; resize: v
 .mm-list-card { border-radius: 12px; }
 
 @media (max-width: 860px) {
-  .mm-main-card.is-home { padding-top: 28px; }
+  .mm-main-card.is-home .mm-timeline-wrap { padding-top: 28px; }
   .mm-hero-title { font-size: 22px; line-height: 30px; }
   .mm-main-card.is-home .mm-composer-outer { padding-top: 22px; }
   .mm-suggest-strip { margin-top: 12px; }
