@@ -854,6 +854,14 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
   只有真正命中策略 `ask` 的命令（如 `node -e`、工作区外读取）才会弹审批卡，这是上游设计。问卷不依赖 0.8.9 未挂好的
   `/questionnaire/pending` REST 路由，改由全局 SSE 事件流 `/minimax-desktop/api/v1/events` 的 `questionnaire.ask` 驱动，
   提交时 `schema_version` 必须为 2。
+- **上下文占用与压缩**：上下文占用数据取自 `context_usage`（流式 `agent_message_chunk` 顶层以及消息顶层或 `raw_json` 内的
+  `context_window_tokens` / `used_tokens` / `total_count_source` / `components`，与官方 `getContextSnapshot` 从最近消息倒序取值同口径）。
+  输入框右下角圆环**只打开上下文详情浮层**（显示已用/剩余/总量、系统提示/记忆/工具/技能/消息等构成占比与来源徽标，绝不直接触发压缩）。
+  手动压缩（详情浮层内「压缩上下文 → 确认压缩」二次确认，或显式输入 `/compact`）调用的是官方 `/compact` 对应的同步接口
+  `POST /minimax-desktop/api/v1/agent/{name}/session/{id}/request-compaction`（body `{reason:"ui_request"}`）；前端按会话做防重入锁，
+  对 `NOTHING_TO_COMPACT`（无可压缩内容）、`local_session_compacting`（正在压缩）、`local_session_busy`（会话忙）与超时分别给出中文提示，
+  后端桥对该路径的响应头超时放宽到 10 分钟。**切勿用 `POST /session/:id/compress` 做压缩**：实测该端点在上游是
+  `setArchived`（传 `{}` 会把会话归档并移除置顶，返回 `{"success":true}`），与上下文压缩无关。
 
 ### 极限环境的两个边界（2026-11-27）
 

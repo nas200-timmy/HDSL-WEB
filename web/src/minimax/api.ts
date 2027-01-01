@@ -44,8 +44,13 @@ async function parseErrorResponse(res: Response): Promise<MinimaxApiError> {
         message = String((errVal as Record<string, unknown>).message);
       }
       if (typeof msgVal === "string" && errVal === undefined) message = msgVal;
-      if (typeof (data as Record<string, unknown>).code === "string") {
-        code = (data as Record<string, unknown>).code as string;
+      const codeVal = (data as Record<string, unknown>).code;
+      const keyVal = (data as Record<string, unknown>).key;
+      if (typeof codeVal === "string") {
+        code = codeVal;
+      } else if (typeof keyVal === "string") {
+        // 上游 application error 的错误体是 {code: <status number>, key: "local_session_compacting", message: "..."}。
+        code = keyVal;
       }
     }
   } catch {

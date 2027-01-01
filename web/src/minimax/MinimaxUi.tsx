@@ -123,49 +123,6 @@ export function toolStatusLabel(status: number): string {
   }
 }
 
-export function ContextRing({
-  used,
-  total,
-  size = 24,
-  onClick,
-}: {
-  used?: number;
-  total?: number;
-  size?: number;
-  onClick?: () => void;
-}) {
-  const ratio = used && total && total > 0 ? Math.min(1, Math.max(0, used / total)) : 0;
-  const pct = used && total && total > 0 ? Math.round((used / total) * 100) : null;
-  const r = 10;
-  const c = 2 * Math.PI * r;
-  const dash = ratio * c;
-  const stroke = pct !== null && pct >= 90 ? "var(--mm-danger)" : "var(--mm-text-secondary)";
-  const title = pct !== null
-    ? `上下文占用 ${pct}%（${used} / ${total} tokens）${onClick ? " · 点击压缩上下文" : ""}`
-    : `上下文占用将在首轮回复后显示${onClick ? " · 点击压缩上下文" : ""}`;
-  return (
-    <button type="button" className="mm-context-ring" title={title} aria-label={title} onClick={onClick}>
-      <svg width={size} height={size} viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r={r} fill="none" stroke="var(--mm-border)" strokeWidth="2.2" />
-        {ratio > 0 && (
-          <circle
-            cx="12"
-            cy="12"
-            r={r}
-            fill="none"
-            stroke={stroke}
-            strokeWidth="2.2"
-            strokeDasharray={`${dash} ${c}`}
-            transform="rotate(-90 12 12)"
-            strokeLinecap="round"
-          />
-        )}
-      </svg>
-      {pct !== null && <span className="mm-context-pct">{pct}%</span>}
-    </button>
-  );
-}
-
 export interface MmModalProps {
   open: boolean;
   title: ReactNode;

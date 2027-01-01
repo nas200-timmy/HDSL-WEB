@@ -64,6 +64,19 @@ export interface MessageUsage {
   outputTokens?: number;
 }
 
+export interface ContextComponent {
+  kind: string;
+  tokens: number;
+}
+
+export interface ContextSnapshot {
+  usedTokens: number;
+  contextWindowTokens: number;
+  /** PROVIDER_USAGE_ANCHORED / LOCAL_ESTIMATE / FALLBACK_INPUT / COMPACTION_RESULT */
+  source?: string;
+  components: ContextComponent[];
+}
+
 export interface MessageItem {
   id: string;
   role: string;
@@ -78,6 +91,8 @@ export interface MessageItem {
   usage?: MessageUsage;
   contextUsed?: number;
   contextWindow?: number;
+  contextSource?: string;
+  contextComponents?: ContextComponent[];
   deliverables: string[];
   canFork: boolean;
   canRewind: boolean;

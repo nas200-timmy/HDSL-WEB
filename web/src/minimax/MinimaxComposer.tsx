@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "../store";
-import type { ModelInfo, PanelAccountOption } from "./types";
-import { ContextRing, PillDropdown } from "./MinimaxUi";
+import type { ContextSnapshot, ModelInfo, PanelAccountOption } from "./types";
+import { PillDropdown } from "./MinimaxUi";
+import { ContextMeter, type LastCompactionSummary } from "./ContextMeter";
 import { MinimaxModelPicker } from "./MinimaxModelPicker";
 import {
   IconArrowUp,
@@ -39,8 +40,10 @@ interface Props {
   onSelectPanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
   onSyncAllPanelAccounts: () => Promise<void>;
   onOpenProviders: () => void;
-  contextUsed?: number;
-  contextWindow?: number;
+  contextSnapshot: ContextSnapshot | null;
+  compressing: boolean;
+  lastCompaction: LastCompactionSummary | null;
+  onRefreshContext: () => Promise<void>;
   text: string;
   onTextChange: (v: string) => void;
   onSend: (p: ComposerSendPayload) => Promise<boolean>;
@@ -67,6 +70,7 @@ export function MinimaxComposer(props: Props) {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [modelBusy, setModelBusy] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [ctxOpen, setCtxOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -139,6 +143,14 @@ export function MinimaxComposer(props: Props) {
   const submitSend = async () => {
     if (props.sending) return;
     if (props.text.trim() === "/compact" && attachments.length === 0) {
+      if (props.compressing) {
+        toast("info", "正在压缩上下文中，请稍候");
+        return;
+      }
+      if (props.isDraft) {
+        toast("info", "请先发送一条消息创建会话，再压缩上下文");
+        return;
+      }
       props.onTextChange("");
       props.onCompress();
       return;
@@ -281,8 +293,13 @@ export function MinimaxComposer(props: Props) {
                     <button type="button" className="mm-am-item" onClick={() => { setPlusOpen(false); fileRef.current?.click(); }}>
                       <IconImage size={14.5} /> 添加图片附件
                     </button>
-                    <button type="button" className="mm-am-item" onClick={() => { setPlusOpen(false); props.onCompress(); }}>
-                      <IconRefresh size={14} /> 压缩上下文
+                    <button
+                      type="button"
+                      className="mm-am-item"
+                      onClick={() => { setPlusOpen(false); setCtxOpen(true); }}
+                      title="查看上下文占用详情与构成，可在详情卡中压缩"
+                    >
+                      <IconRefresh size={14} /> 上下文占用与压缩…
                     </button>
                     <div className="mm-plus-hint">支持直接粘贴或拖入图片</div>
                   </div>
@@ -334,7 +351,17 @@ export function MinimaxComposer(props: Props) {
               />
             )}
 
-            <ContextRing used={props.contextUsed} total={props.contextWindow} size={22} onClick={props.onCompress} />
+            <ContextMeter
+              snapshot={props.contextSnapshot}
+              isDraft={props.isDraft}
+              running={props.running}
+              compressing={props.compressing}
+              lastCompaction={props.lastCompaction}
+              open={ctxOpen}
+              onOpenChange={setCtxOpen}
+              onCompress={props.onCompress}
+              onRefresh={props.onRefreshContext}
+            />
 
             {props.running && hasText && (
               <div className="mm-run-acts">

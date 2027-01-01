@@ -326,7 +326,10 @@ public final class MiniMaxWebApiServlet extends HttpServlet {
 
         boolean committed = false;
         try (exchange) {
-            MiniMaxServerProcess.HttpHead head = exchange.awaitHead(60_000);
+            // Manual compaction (/request-compaction) blocks until the summarizer LLM finishes;
+            // giving it only the 60s default head timeout made browsers see a false 502 and retry.
+            long headTimeoutMs = upstreamTarget.contains("/request-compaction") ? 600_000L : 60_000L;
+            MiniMaxServerProcess.HttpHead head = exchange.awaitHead(headTimeoutMs);
             String contentType = head.headers().get("content-type");
             boolean isSse = contentType != null && contentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
 

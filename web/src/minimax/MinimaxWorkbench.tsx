@@ -17,7 +17,8 @@ import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalW
 import { withBase } from "../base";
 import { toast } from "../store";
 import type { MinimaxApi } from "./api";
-import { createMinimaxApi } from "./api";
+import { createMinimaxApi, MinimaxApiError } from "./api";
+import { classifyCompactionError, formatTokenCount, snapshotFromMessages } from "./contextUsage";
 import {
   bool,
   isAccountLoggedIn,
@@ -52,6 +53,7 @@ import { MinimaxTimeline } from "./MinimaxTimeline";
 import { MinimaxComposer, type ComposerSendPayload } from "./MinimaxComposer";
 import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
 import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
+import type { LastCompactionSummary } from "./ContextMeter";
 import "./minimax.css";
 
 type Phase = "loading" | "starting" | "ready" | "stopped" | "error";
@@ -175,6 +177,9 @@ export function MinimaxWorkbench() {
   const [drafts, setDrafts] = useState<Record<string, string>>(() => readDrafts(instanceId));
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [sending, setSending] = useState(false);
+  const [compressing, setCompressing] = useState(false);
+  const compressingRef = useRef(false);
+  const [lastCompactionBySession, setLastCompactionBySession] = useState<Record<string, LastCompactionSummary>>({});
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>("files");
@@ -626,17 +631,22 @@ export function MinimaxWorkbench() {
   const messages = activeSessionId ? cache[activeSessionId] ?? [] : [];
   const isRunning = activeSessionId ? Boolean(runningIds[activeSessionId]) : false;
 
-  const contextInfo = useMemo(() => {
+  const contextSnapshot = useMemo(() => {
+    const snap = snapshotFromMessages(messages, currentModel?.contextLimit);
+    if (snap) return snap;
+    // 兼容未挂 context_usage 的旧消息：退而用最后一次输入 token 估算（弹层里标明「输入估算」）。
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
-      if (m.contextUsed && (m.contextWindow || currentModel?.contextLimit)) {
-        return { used: m.contextUsed, total: m.contextWindow || currentModel?.contextLimit };
-      }
       if (m.usage?.inputTokens && (m.usage.contextWindow || currentModel?.contextLimit)) {
-        return { used: m.usage.inputTokens, total: m.usage.contextWindow || currentModel?.contextLimit };
+        return {
+          usedTokens: m.usage.inputTokens,
+          contextWindowTokens: m.usage.contextWindow || currentModel?.contextLimit || 0,
+          source: "FALLBACK_INPUT",
+          components: [],
+        };
       }
     }
-    return { used: undefined as number | undefined, total: currentModel?.contextLimit || undefined };
+    return null;
   }, [messages, currentModel]);
 
   const modelSelectionBody = useCallback((): Record<string, unknown> | undefined => {
@@ -806,15 +816,92 @@ export function MinimaxWorkbench() {
     })();
   };
 
+  // 真正压缩上下文走 /request-compaction（对应官方 /compact）。
+  // 切勿调用 /session/:id/compress：该路由在上游实现为 setArchived（归档会话并移除置顶），并非压缩！
   const handleCompress = () => {
-    if (!activeSessionId) {
+    const sid = activeSessionId;
+    if (!sid) {
       toast("info", "请先进入一个已有会话再压缩上下文");
       return;
     }
-    void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/compress`, {})
-      .then(() => toast("info", "已开始压缩上下文"))
-      .catch((e: Error) => toast("error", e.message));
+    if (compressingRef.current) {
+      toast("info", "正在压缩上下文中，请稍候，不要重复提交");
+      return;
+    }
+    if (runningIdsRef.current[sid]) {
+      toast("info", "会话正在执行任务，请等当前回合结束或先点停止后再压缩");
+      return;
+    }
+    const agentName = encodeURIComponent(activeSession?.agentName || "mavis");
+    compressingRef.current = true;
+    setCompressing(true);
+    toast("info", "已开始压缩上下文，请稍候…");
+
+    void (async () => {
+      try {
+        const r = rec(await api.post(
+          `/minimax-desktop/api/v1/agent/${agentName}/session/${encodeURIComponent(sid)}/request-compaction`,
+          { reason: "ui_request" },
+        ));
+        const rawBefore = r.tokens_before ?? r.tokensBefore;
+        const rawAfter = r.tokens_after ?? r.tokensAfter;
+        const tokensBefore = typeof rawBefore === "number" && Number.isFinite(rawBefore) ? rawBefore : undefined;
+        const tokensAfter = typeof rawAfter === "number" && Number.isFinite(rawAfter) ? rawAfter : undefined;
+        const rawMb = r.messages_before ?? r.messagesBefore;
+        const rawMa = r.messages_after ?? r.messagesAfter;
+        setLastCompactionBySession((prev) => ({
+          ...prev,
+          [sid]: {
+            tokensBefore,
+            tokensAfter,
+            messagesBefore: typeof rawMb === "number" ? rawMb : undefined,
+            messagesAfter: typeof rawMa === "number" ? rawMa : undefined,
+            atMs: Date.now(),
+          },
+        }));
+        // 先用压缩返回的 tokens_after 即时更新本地占用显示，再用服务端落库快照覆盖。
+        if (tokensAfter !== undefined) {
+          updateCache(sid, (items) => {
+            const next = items.slice();
+            for (let i = next.length - 1; i >= 0; i--) {
+              if (next[i].role !== "user") {
+                next[i] = { ...next[i], contextUsed: tokensAfter };
+                break;
+              }
+            }
+            return next;
+          });
+        }
+        if (tokensBefore !== undefined && tokensAfter !== undefined) {
+          toast("success", `上下文压缩完成：${formatTokenCount(tokensBefore)} → ${formatTokenCount(tokensAfter)} tokens`);
+        } else {
+          toast("success", "上下文压缩完成");
+        }
+        await loadMessages(sid, true);
+        void loadSessions();
+      } catch (e) {
+        const err = e as Error;
+        const info = classifyCompactionError(
+          e instanceof MinimaxApiError ? e.status : undefined,
+          e instanceof MinimaxApiError ? e.code : undefined,
+          err?.message || String(e),
+        );
+        if (info.kind === "error") toast("error", info.message);
+        else toast("info", info.message);
+        if (info.kind === "compacting" || info.kind === "timeout") {
+          void loadMessages(sid, true);
+        }
+      } finally {
+        compressingRef.current = false;
+        setCompressing(false);
+      }
+    })();
   };
+
+  const handleRefreshContext = useCallback(async () => {
+    if (!activeSessionId) return;
+    await loadMessages(activeSessionId, true);
+  }, [activeSessionId, loadMessages]);
 
   const handleSelectModel = async (m: ModelInfo, extra?: Record<string, unknown>) => {
     try {
@@ -1365,8 +1452,10 @@ export function MinimaxWorkbench() {
             onSelectPanelModel={handleSelectPanelModel}
             onSyncAllPanelAccounts={handleSyncAllPanelAccounts}
             onOpenProviders={() => openSettings("providers")}
-            contextUsed={contextInfo.used}
-            contextWindow={contextInfo.total}
+            contextSnapshot={contextSnapshot}
+            compressing={compressing}
+            lastCompaction={activeSessionId ? lastCompactionBySession[activeSessionId] ?? null : null}
+            onRefreshContext={handleRefreshContext}
             text={composerText}
             onTextChange={setComposerText}
             onSend={handleSend}

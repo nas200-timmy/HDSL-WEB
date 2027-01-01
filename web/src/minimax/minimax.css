@@ -1343,6 +1343,121 @@ textarea.mm-input { height: auto; padding: 8px 10px; line-height: 1.5; resize: v
 .mm-context-ring:hover { background: var(--mm-bg-hover); }
 .mm-context-pct { font-size: 11px; color: var(--mm-text-tertiary); font-variant-numeric: tabular-nums; }
 
+/* 上下文占用详情弹层：点击圆环只打开详情，压缩需单独按钮 + 二次确认 */
+.mm-context-meter { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; margin: 0 2px; }
+.mm-context-meter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mm-text-secondary);
+  cursor: pointer;
+}
+.mm-context-meter-btn:hover, .mm-context-meter-btn.open { background: var(--mm-bg-hover); color: var(--mm-text); }
+.mm-context-meter-btn.compressing svg { animation: mm-rotate 1.4s linear infinite; }
+.mm-context-meter-pct { font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--mm-text-secondary); }
+.mm-ctx-card {
+  position: absolute;
+  bottom: 38px;
+  right: 0;
+  z-index: 120;
+  width: 312px;
+  max-width: calc(100vw - 32px);
+  border-radius: 16px;
+  padding: 14px 15px 12px;
+  color: var(--mm-text);
+}
+.mm-ctx-head { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+.mm-ctx-title { font-size: 13px; font-weight: 600; color: var(--mm-text); }
+.mm-ctx-source {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--mm-bg-secondary);
+  color: var(--mm-text-secondary);
+}
+.mm-ctx-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mm-text-tertiary);
+  cursor: pointer;
+}
+.mm-ctx-icon-btn:hover:not(:disabled) { background: var(--mm-bg-hover); color: var(--mm-text); }
+.mm-ctx-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.mm-spin-slow { animation: mm-rotate 0.9s linear infinite; }
+.mm-ctx-budget { display: flex; align-items: center; gap: 12px; margin-bottom: 11px; }
+.mm-ctx-pct-big {
+  font-size: 27px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--mm-text);
+  font-variant-numeric: tabular-nums;
+  min-width: 56px;
+}
+.mm-ctx-pct-big.warn { color: var(--mm-danger); }
+.mm-ctx-budget-nums { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--mm-text); min-width: 0; }
+.mm-ctx-budget-nums b { font-weight: 600; }
+.mm-ctx-muted { color: var(--mm-text-secondary); font-size: 11.5px; }
+.mm-ctx-muted.small { font-size: 11px; }
+.mm-ctx-bar-track {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--mm-bg-secondary);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.mm-ctx-bar-track > div { height: 100%; flex-shrink: 0; }
+.mm-ctx-seg-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.mm-ctx-seg-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+.mm-ctx-dot { width: 7px; height: 7px; border-radius: 2px; flex-shrink: 0; }
+.mm-ctx-seg-name { color: var(--mm-text); }
+.mm-ctx-seg-val { margin-left: auto; color: var(--mm-text); font-variant-numeric: tabular-nums; }
+.mm-ctx-seg-pct { width: 42px; text-align: right; color: var(--mm-text-tertiary); font-variant-numeric: tabular-nums; }
+.mm-ctx-last-compact {
+  font-size: 11px;
+  color: var(--mm-text-secondary);
+  background: var(--mm-bg-secondary);
+  border-radius: 8px;
+  padding: 6px 9px;
+  margin-bottom: 10px;
+}
+.mm-ctx-busy-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--mm-accent);
+  background: var(--mm-accent-soft);
+  border-radius: 8px;
+  padding: 7px 9px;
+  margin-bottom: 10px;
+}
+.mm-ctx-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 30px;
+  border-top: 0.5px solid var(--mm-border-light);
+  padding-top: 10px;
+  gap: 8px;
+}
+.mm-ctx-confirm-box { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.mm-ctx-confirm-text { font-size: 11.5px; line-height: 1.5; color: var(--mm-text-secondary); }
+.mm-ctx-confirm-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
 .mm-send-circle {
   width: 30px;
   height: 30px;

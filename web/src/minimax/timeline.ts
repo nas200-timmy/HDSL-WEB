@@ -1,5 +1,6 @@
-import type { MessageItem, ToolCallItem } from "./types.ts";
-import { bool, normalizeMessage, normalizeToolCall, num, rec, str } from "./normalize.ts";
+import type { MessageItem, MessageUsage, ToolCallItem } from "./types.ts";
+import { bool, first, normalizeMessage, normalizeToolCall, num, rec, str } from "./normalize.ts";
+import { extractContextUsage } from "./contextUsage.ts";
 
 /** 合并工具调用增量：tool_call_args_delta 片段拼接，完整 tool_call_args / 结果到达时覆盖。 */
 export function applyToolCallDelta(existing: ToolCallItem[], rawTools: unknown): ToolCallItem[] {
@@ -43,6 +44,18 @@ export function applyStreamChunk(list: MessageItem[], rawChunk: unknown): Messag
   if (str(c.role) === "user") return list;
   const textDelta = str(c.msg_content ?? c.msgContent);
   const thinkDelta = str(c.thinking_content ?? c.thinkingContent);
+  // 上游流式装饰器会在每个模型步骤的 agent_message_chunk 顶层附带 context_usage，
+  // 这是上下文占用环能实时自动刷新的关键来源。
+  const cu = extractContextUsage(c);
+  const uRaw = rec(c.usage);
+  const chunkUsage: MessageUsage | undefined = Object.keys(uRaw).length > 0
+    ? {
+        totalTokens: num(first(uRaw, "total_tokens", "totalTokens", "total")) || undefined,
+        contextWindow: num(first(uRaw, "context_window", "contextWindow")) || undefined,
+        inputTokens: num(first(uRaw, "input_tokens", "inputTokens", "input")) || undefined,
+        outputTokens: num(first(uRaw, "output_tokens", "outputTokens", "output")) || undefined,
+      }
+    : undefined;
   const idx = list.findIndex((m) => m.id === id);
   if (idx < 0) {
     const created: MessageItem = {
@@ -55,6 +68,11 @@ export function applyStreamChunk(list: MessageItem[], rawChunk: unknown): Messag
       turnId: str(c.turn_id ?? c.turnId) || undefined,
       kind: str(c.kind) || undefined,
       finishReason: bool(c.finish) ? str(c.finish_reason ?? c.finishReason, "stop") : undefined,
+      usage: chunkUsage,
+      contextUsed: cu?.usedTokens,
+      contextWindow: cu?.contextWindowTokens,
+      contextSource: cu?.source,
+      contextComponents: cu?.components,
       deliverables: [],
       canFork: false,
       canRewind: false,
@@ -63,6 +81,14 @@ export function applyStreamChunk(list: MessageItem[], rawChunk: unknown): Messag
   }
   const prev = list[idx];
   const nextTurn = str(c.turn_id ?? c.turnId);
+  const mergedUsage: MessageUsage | undefined = chunkUsage
+    ? {
+        totalTokens: chunkUsage.totalTokens ?? prev.usage?.totalTokens,
+        contextWindow: chunkUsage.contextWindow ?? prev.usage?.contextWindow,
+        inputTokens: chunkUsage.inputTokens ?? prev.usage?.inputTokens,
+        outputTokens: chunkUsage.outputTokens ?? prev.usage?.outputTokens,
+      }
+    : prev.usage;
   const updated: MessageItem = {
     ...prev,
     text: prev.text + textDelta,
@@ -71,6 +97,11 @@ export function applyStreamChunk(list: MessageItem[], rawChunk: unknown): Messag
     toolCalls: applyToolCallDelta(prev.toolCalls, c.tool_calls ?? c.toolCalls),
     turnId: prev.turnId ?? (nextTurn || undefined),
     finishReason: bool(c.finish) ? str(c.finish_reason ?? c.finishReason, "stop") : prev.finishReason,
+    usage: mergedUsage,
+    contextUsed: cu ? cu.usedTokens : prev.contextUsed,
+    contextWindow: cu ? cu.contextWindowTokens : prev.contextWindow,
+    contextSource: cu ? cu.source : prev.contextSource,
+    contextComponents: cu ? cu.components : prev.contextComponents,
   };
   const next = list.slice();
   next[idx] = updated;
@@ -88,6 +119,13 @@ export function applyCompleteMessage(list: MessageItem[], rawMsg: unknown): Mess
     thinking: full.thinking || prev.thinking,
     text: full.text || prev.text,
     toolCalls: full.toolCalls.length > 0 ? full.toolCalls : prev.toolCalls,
+    usage: full.usage ?? prev.usage,
+    contextUsed: full.contextUsed ?? prev.contextUsed,
+    contextWindow: full.contextWindow ?? prev.contextWindow,
+    contextSource: full.contextSource ?? prev.contextSource,
+    contextComponents: full.contextComponents && full.contextComponents.length > 0
+      ? full.contextComponents
+      : prev.contextComponents,
   };
   const next = list.slice();
   next[idx] = merged;
@@ -131,6 +169,13 @@ export function mergeServerMessages(
       text: live.text.length > srv.text.length ? live.text : srv.text,
       thinking: live.thinking.length > srv.thinking.length ? live.thinking : srv.thinking,
       toolCalls: mergeServerToolLists(srv.toolCalls, live.toolCalls),
+      usage: live.usage ?? srv.usage,
+      contextUsed: live.contextUsed ?? srv.contextUsed,
+      contextWindow: live.contextWindow ?? srv.contextWindow,
+      contextSource: live.contextSource ?? srv.contextSource,
+      contextComponents: live.contextComponents && live.contextComponents.length > 0
+        ? live.contextComponents
+        : srv.contextComponents,
     };
   });
   for (const live of liveItems) {

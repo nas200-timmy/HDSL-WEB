@@ -10,6 +10,7 @@ import type {
   SessionItem,
   ToolCallItem,
 } from "./types.ts";
+import { extractContextUsage } from "./contextUsage.ts";
 
 export type Dict = Record<string, unknown>;
 
@@ -112,35 +113,22 @@ export function normalizeToolCall(raw: unknown): ToolCallItem {
 
 export function normalizeMessage(raw: unknown): MessageItem {
   const o = rec(raw);
-  let contextUsed: number | undefined;
-  let contextWindow: number | undefined;
-  const ctxDirect = rec(first(o, "context_usage", "contextUsage"));
-  if (Object.keys(ctxDirect).length > 0) {
-    contextUsed = num(first(ctxDirect, "used_tokens", "usedTokens")) || undefined;
-    contextWindow = num(first(ctxDirect, "context_window_tokens", "contextWindowTokens")) || undefined;
-  }
-  const rawJson = str(first(o, "raw_json", "rawJson"));
-  if ((!contextUsed || !contextWindow) && rawJson) {
-    try {
-      const parsed = rec(JSON.parse(rawJson));
-      const cu = rec(first(parsed, "context_usage", "contextUsage"));
-      if (!contextUsed) contextUsed = num(first(cu, "used_tokens", "usedTokens")) || undefined;
-      if (!contextWindow) contextWindow = num(first(cu, "context_window_tokens", "contextWindowTokens")) || undefined;
-    } catch {
-      // raw_json 不是合法 JSON 时忽略，不阻塞消息显示。
-    }
-  }
+  const cu = extractContextUsage(o);
+  const contextUsed = cu?.usedTokens;
+  const contextWindow = cu?.contextWindowTokens;
+  const contextSource = cu?.source;
+  const contextComponents = cu?.components;
   const u = rec(o.usage);
   let usage: MessageUsage | undefined;
   if (Object.keys(u).length > 0) {
     usage = {
-      totalTokens: num(first(u, "total_tokens", "totalTokens")) || undefined,
+      totalTokens: num(first(u, "total_tokens", "totalTokens", "total")) || undefined,
       contextWindow: num(first(u, "context_window", "contextWindow")) || undefined,
-      inputTokens: num(first(u, "input_tokens", "inputTokens")) || undefined,
-      outputTokens: num(first(u, "output_tokens", "outputTokens")) || undefined,
+      inputTokens: num(first(u, "input_tokens", "inputTokens", "input")) || undefined,
+      outputTokens: num(first(u, "output_tokens", "outputTokens", "output")) || undefined,
     };
   }
-  if (!contextWindow && usage?.contextWindow) contextWindow = usage.contextWindow;
+  const resolvedContextWindow = contextWindow ?? usage?.contextWindow;
   const actions = rec(o.actions);
   const toolsRaw = first(o, "tool_calls", "toolCalls");
   const toolCalls = Array.isArray(toolsRaw) ? toolsRaw.map(normalizeToolCall) : [];
@@ -177,7 +165,9 @@ export function normalizeMessage(raw: unknown): MessageItem {
     turnId: str(first(o, "turn_id", "turnId")) || undefined,
     usage,
     contextUsed,
-    contextWindow,
+    contextWindow: resolvedContextWindow,
+    contextSource,
+    contextComponents,
     deliverables,
     canFork: bool(actions.fork),
     canRewind: bool(actions.rewind),
