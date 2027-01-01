@@ -18,6 +18,7 @@ import { withBase } from "../base";
 import { toast } from "../store";
 import type { MinimaxApi } from "./api";
 import { createMinimaxApi, MinimaxApiError } from "./api";
+import { extractLoginDescriptor } from "./loginFlow";
 import { classifyCompactionError, formatContextWindowLabel, formatTokenCount, snapshotFromMessages } from "./contextUsage";
 import {
   bool,
@@ -228,6 +229,10 @@ export function MinimaxWorkbench() {
   const promptControllersRef = useRef<Map<string, AbortController>>(new Map());
   const mountedRef = useRef(true);
   const autoStartedRef = useRef(false);
+  const bootstrappedPidRef = useRef(0);
+  const accountInflightRef = useRef<Promise<AccountState | null> | null>(null);
+  const loginAttemptRef = useRef(0);
+  const loginStartingRef = useRef(false);
   const eventAbortRef = useRef<AbortController | null>(null);
   const sessionsTimerRef = useRef<number | null>(null);
 
@@ -271,15 +276,24 @@ export function MinimaxWorkbench() {
     }
   }, [api]);
 
-  const loadAccount = useCallback(async (): Promise<AccountState | null> => {
-    try {
-      const r = await api.control("account/read");
-      const a = normalizeAccount(r);
-      if (mountedRef.current) setAccount(a);
-      return a;
-    } catch {
-      return null;
-    }
+  const loadAccount = useCallback((): Promise<AccountState | null> => {
+    // 并发去重：登录弹窗 1.5s 轮询、全局轮询、登录流程同时触发时共用同一个在途请求，
+    // 避免在进程重启/握手锁期间堆积几十个等待中的 control("account/read")。
+    if (accountInflightRef.current) return accountInflightRef.current;
+    const p = (async () => {
+      try {
+        const r = await api.control("account/read", undefined, 30_000);
+        const a = normalizeAccount(r);
+        if (mountedRef.current) setAccount(a);
+        return a;
+      } catch {
+        return null;
+      } finally {
+        accountInflightRef.current = null;
+      }
+    })();
+    accountInflightRef.current = p;
+    return p;
   }, [api]);
 
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
@@ -485,8 +499,10 @@ export function MinimaxWorkbench() {
     try {
       const s = normalizeStatusAndCache(await api.start(region));
       if (!s.running) throw new Error("后端进程未能保持运行，请查看日志");
+      const pidChanged = bootstrappedPidRef.current !== s.pid;
+      bootstrappedPidRef.current = s.pid;
       setPhase("ready");
-      bootstrapAfterStart();
+      if (pidChanged) bootstrapAfterStart();
     } catch (e) {
       const msg = (e as Error).message || String(e);
       setStartError(msg);
@@ -503,6 +519,7 @@ export function MinimaxWorkbench() {
       try {
         const s = normalizeStatusAndCache(await api.status());
         if (s.running) {
+          bootstrappedPidRef.current = s.pid;
           setPhase("ready");
           bootstrapAfterStart();
         } else if (!autoStartedRef.current) {
@@ -528,6 +545,39 @@ export function MinimaxWorkbench() {
     };
     // 仅随实例切换初始化一次。
   }, [instanceId]);
+
+  // 独立于 phase 的生命周期对账轮询（3s）：即使页面曾进入 stopped 关闭 SSE/业务轮询，
+  // 也能感知后端被「重新启动」、登录/接口请求自动拉起或外部重启，按真实 pid 恢复 ready 与初始化；
+  // 只读 status，绝不主动拉起进程，因此手动停止后不会被它自动拉活。
+  useEffect(() => {
+    let disposed = false;
+    const tick = async () => {
+      try {
+        const s = normalizeStatusAndCache(await api.status());
+        if (disposed || !mountedRef.current) return;
+        if (s.running) {
+          const pidChanged = bootstrappedPidRef.current !== s.pid;
+          if (pidChanged) bootstrappedPidRef.current = s.pid;
+          if (phaseRef.current !== "ready") {
+            setStartError("");
+            setPhase("ready");
+          }
+          if (pidChanged) bootstrapAfterStart();
+        } else if (phaseRef.current === "ready") {
+          bootstrappedPidRef.current = 0;
+          setPhase("stopped");
+        }
+      } catch {
+        // 状态接口暂不可达时维持当前 phase。
+      }
+    };
+    const timer = window.setInterval(() => { void tick(); }, 3000);
+    void tick();
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [api, bootstrapAfterStart, normalizeStatusAndCache]);
 
   // 获取实例显示名称（面板品牌实例列表）。
   useEffect(() => {
@@ -1232,34 +1282,51 @@ export function MinimaxWorkbench() {
     setLoginModalOpen(true);
   };
 
+  const closeLoginModal = useCallback(() => {
+    loginAttemptRef.current += 1;
+    loginStartingRef.current = false;
+    setLoginStarting(false);
+    setLoginModalOpen(false);
+  }, []);
+
   const startLoginFlow = async () => {
     // 选中的区服与当前不同会重启后端；运行中登录也会让正在输出的回合换令牌。
     if (blockIfRunning("登录或切换区服")) return;
+    if (loginStartingRef.current) return;
+    loginStartingRef.current = true;
+    const attempt = ++loginAttemptRef.current;
     setLoginStarting(true);
     setLoginError("");
     try {
-      if ((serverStatus?.region || "cn") !== loginRegion) {
-        const st = await api.restart(loginRegion);
-        normalizeStatusAndCache(st);
+      // 关键：先通过 startRuntime 把运行时真正拉起并同步 phase/bootstrap，
+      // 不再直接 api.restart 或裸 control（后者会在后台拉起进程却让 phase 一直停在 stopped）。
+      if ((serverStatus?.region || "cn") !== loginRegion || phaseRef.current !== "ready") {
+        await startRuntime(loginRegion);
       }
-      const r = rec(await api.control("account/login/start", { region: loginRegion }));
-      const loginId = str(r.login_id ?? r.loginId ?? rec(r.pending_login).login_id);
-      const userCode = str(r.user_code ?? r.userCode);
-      const url = str(r.verification_uri_complete ?? r.verificationUriComplete ?? r.verification_uri ?? r.verificationUri);
-      const expiresAtMs = Number(r.expires_at_ms ?? r.expiresAtMs ?? (Date.now() + 300_000));
-      if (r.state === "authorizing" && url) {
-        setLoginPrompt({ url, userCode, loginId, expiresAtMs });
-        window.open(url, "_blank", "noopener,noreferrer");
+      if (attempt !== loginAttemptRef.current) return;
+
+      const raw = await api.control("account/login/start", { region: loginRegion }, 35_000);
+      if (attempt !== loginAttemptRef.current) return;
+      const d = extractLoginDescriptor(raw);
+      const r = rec(raw);
+      if (d && d.state === "authorizing" && d.url) {
+        setLoginPrompt({ url: d.url, userCode: d.userCode, loginId: d.loginId, expiresAtMs: d.expiresAtMs });
+        window.open(d.url, "_blank", "noopener,noreferrer");
       } else {
         await loadAccount();
-        if (isAccountLoggedIn(normalizeAccount(r))) setLoginModalOpen(false);
+        if (attempt !== loginAttemptRef.current) return;
+        if (isAccountLoggedIn(normalizeAccount(r))) closeLoginModal();
         else setLoginError("登录服务未返回授权链接，请查看运行时日志。");
       }
-      await loadAccount();
+      if (attempt === loginAttemptRef.current) await loadAccount();
     } catch (e) {
+      if (attempt !== loginAttemptRef.current) return;
       setLoginError((e as Error).message || "启动登录失败");
     } finally {
-      setLoginStarting(false);
+      if (attempt === loginAttemptRef.current) {
+        loginStartingRef.current = false;
+        setLoginStarting(false);
+      }
     }
   };
 
@@ -1269,13 +1336,13 @@ export function MinimaxWorkbench() {
     const t = window.setInterval(() => {
       if (loginPrompt && loginPrompt.expiresAtMs > 0 && loginPrompt.expiresAtMs < Date.now()) {
         setLoginPrompt(null);
-        setLoginError("授权码已过期，请重新点击「开始授权登录」。");
+        setLoginError("授权码已过期，请重新点击「登录」。");
         return;
       }
       void loadAccount().then((a) => {
         if (!a) return;
         if (isAccountLoggedIn(a)) {
-          setLoginModalOpen(false);
+          closeLoginModal();
           setLoginPrompt(null);
           setLoginError("");
           void loadModels();
@@ -1290,7 +1357,7 @@ export function MinimaxWorkbench() {
       });
     }, 1500);
     return () => window.clearInterval(t);
-  }, [loginModalOpen, loginPrompt, loadAccount, loadModels, loadSessions]);
+  }, [loginModalOpen, loginPrompt, closeLoginModal, loadAccount, loadModels, loadSessions]);
 
   const handleSelectPanelModel = async (accountKey: string, modelId: string): Promise<boolean> => {
     try {
@@ -1681,7 +1748,7 @@ export function MinimaxWorkbench() {
       <MmModal
         open={loginModalOpen}
         title="MiniMax 账号"
-        onClose={() => setLoginModalOpen(false)}
+        onClose={closeLoginModal}
         footer={
           <>
             {loginPrompt && (
@@ -1698,7 +1765,7 @@ export function MinimaxWorkbench() {
                 取消授权
               </button>
             )}
-            <button type="button" className="mm-btn mm-btn-secondary" onClick={() => setLoginModalOpen(false)}>关闭</button>
+            <button type="button" className="mm-btn mm-btn-secondary" onClick={closeLoginModal}>关闭</button>
           </>
         }
       >
@@ -1713,8 +1780,8 @@ export function MinimaxWorkbench() {
           </p>
           <div className="mm-login-region-row">
             <div className="mm-segmented">
-              <button type="button" className={`mm-seg-btn${loginRegion === "cn" ? " active" : ""}`} disabled={anyRunning} onClick={() => setLoginRegion("cn")}>国内版</button>
-              <button type="button" className={`mm-seg-btn${loginRegion === "global" ? " active" : ""}`} disabled={anyRunning} onClick={() => setLoginRegion("global")}>国际版</button>
+              <button type="button" className={`mm-seg-btn${loginRegion === "cn" ? " active" : ""}`} disabled={anyRunning || loginStarting} onClick={() => setLoginRegion("cn")}>国内版</button>
+              <button type="button" className={`mm-seg-btn${loginRegion === "global" ? " active" : ""}`} disabled={anyRunning || loginStarting} onClick={() => setLoginRegion("global")}>国际版</button>
             </div>
           </div>
           {anyRunning && (

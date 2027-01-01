@@ -227,7 +227,10 @@ public final class MiniMaxWebApiServlet extends HttpServlet {
         try {
             JsonObject reply = server.callRpc(method, params, 45_000);
             if (reply.has("error") && !reply.get("error").isJsonNull()) {
-                Json.error(response, 400, "账号操作失败：" + reply.get("error"));
+                JsonObject errObj = reply.get("error") instanceof JsonObject o ? o : null;
+                String detail = errObj != null && errObj.get("message") instanceof com.google.gson.JsonPrimitive mp
+                        ? mp.getAsString() : String.valueOf(reply.get("error"));
+                Json.error(response, 400, "账号操作失败：" + detail);
                 return;
             }
             JsonElement result = reply.get("result");

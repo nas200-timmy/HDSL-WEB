@@ -71,7 +71,7 @@ export interface MinimaxApi {
   stop: () => Promise<Record<string, unknown>>;
   restart: (region?: string) => Promise<Record<string, unknown>>;
   logs: (tail?: number) => Promise<{ lines?: string[] }>;
-  control: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  control: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
   get: <T = unknown>(path: string, query?: Record<string, string | number | boolean | undefined>) => Promise<T>;
   post: <T = unknown>(path: string, body?: unknown) => Promise<T>;
   put: <T = unknown>(path: string, body?: unknown) => Promise<T>;
@@ -98,25 +98,37 @@ export function createMinimaxApi(instanceId: string): MinimaxApi {
     return fetch(url, { credentials: "same-origin", ...init });
   }
 
-  async function requestOnce<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = {};
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await rawFetch(path, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    if (!res.ok) throw await parseErrorResponse(res);
-    const text = await res.text();
-    return (text ? JSON.parse(text) : {}) as T;
+  async function requestOnce<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<T> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers: Record<string, string> = {};
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const res = await rawFetch(path, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+      if (!res.ok) throw await parseErrorResponse(res);
+      const text = await res.text();
+      return (text ? JSON.parse(text) : {}) as T;
+    } catch (e) {
+      if (controller.signal.aborted) {
+        throw new MinimaxApiError(0, `请求超时（${Math.round(timeoutMs / 1000)} 秒无响应），请重试或检查后端运行状态`, "request_timeout");
+      }
+      throw e;
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function request<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<T> {
     try {
-      return await requestOnce<T>(method, path, body);
+      return await requestOnce<T>(method, path, body, timeoutMs);
     } catch (e) {
       if (isElevationRequired(e) && (await requestDeveloperPassword())) {
-        return await requestOnce<T>(method, path, body);
+        return await requestOnce<T>(method, path, body, timeoutMs);
       }
       throw e;
     }
@@ -237,12 +249,13 @@ export function createMinimaxApi(instanceId: string): MinimaxApi {
   }
 
   return {
-    status: () => request("GET", `${root}/status`),
-    start: (region) => request("POST", `${root}/start`, region ? { region } : {}),
-    stop: () => request("POST", `${root}/stop`, {}),
-    restart: (region) => request("POST", `${root}/restart`, region ? { region } : {}),
+    status: () => request("GET", `${root}/status`, undefined, 15_000),
+    start: (region) => request("POST", `${root}/start`, region ? { region } : {}, 90_000),
+    stop: () => request("POST", `${root}/stop`, {}, 30_000),
+    restart: (region) => request("POST", `${root}/restart`, region ? { region } : {}, 90_000),
     logs: (tail = 200) => request("GET", `${root}/logs?tail=${encodeURIComponent(String(tail))}`),
-    control: (method, params) => request("POST", `${root}/control`, { method, params: params ?? {} }),
+    control: (method, params, timeoutMs) =>
+      request("POST", `${root}/control`, { method, params: params ?? {} }, timeoutMs ?? 50_000),
     get: (path, query) => upstream("GET", path, undefined, query),
     post: (path, body) => upstream("POST", path, body ?? {}, undefined),
     put: (path, body) => upstream("PUT", path, body ?? {}),
