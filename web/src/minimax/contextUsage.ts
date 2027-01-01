@@ -134,6 +134,14 @@ export function formatTokensExact(n: number | undefined): string {
   return String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
+/** 官方上下文窗口档位文案：400000 → 400K，1000000 → 1M。 */
+export function formatContextWindowLabel(tokens: number | undefined): string {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return "—";
+  if (tokens % 1000000 === 0) return `${tokens / 1000000}M`;
+  if (tokens % 1000 === 0) return `${tokens / 1000}K`;
+  return formatTokenCount(tokens);
+}
+
 const COMPONENT_LABELS: Record<string, string> = {
   SYSTEM_PROMPT: "系统提示",
   MEMORY: "记忆",

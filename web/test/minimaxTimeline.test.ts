@@ -125,12 +125,78 @@ test("服务端旧快照不会冲掉尚未落库的流式文本，结束后以�
     normalizeMessage({ msg_id: "a2", role: "assistant", msg_content: "第二段草稿" }),
   ];
   const merged = mergeServerMessages(server, live, true);
-  // u1 与 a2 未落库时保留在尾部；a1 采用更长的流式草稿，不产生重复气泡。
-  assert.equal(merged.length, 3);
+  // a1 采用更长的流式草稿，不产生重复气泡；a2 排在最后一条已知消息之后，作为未落库草稿保留。
+  // u1 排在第一条已知消息之前：它已经滑出服务端窗口，不能再被搬到末尾。
+  assert.equal(merged.length, 2);
   assert.equal(merged[0].id, "a1");
   assert.equal(merged[0].text, "你好，世界正在生长");
+  assert.equal(merged[1].id, "a2");
   const finalItems = mergeServerMessages(server, live, false);
   assert.equal(finalItems.length, 1);
+});
+
+test("滑出窗口的旧缓存不会倒挂到新消息下面", () => {
+  // 服务端只返回最新一页：窗口往前滑之后，旧缓存必须丢弃，而不是被当成草稿追加到末尾。
+  const server = [
+    normalizeMessage({ msg_id: "n1", role: "assistant", msg_content: "新一" }),
+    normalizeMessage({ msg_id: "n2", role: "assistant", msg_content: "新二" }),
+  ];
+  const live = [
+    normalizeMessage({ msg_id: "old1", role: "user", msg_content: "很久以前的问题" }),
+    normalizeMessage({ msg_id: "old2", role: "assistant", msg_content: "很久以前的回答" }),
+    normalizeMessage({ msg_id: "n1", role: "assistant", msg_content: "新一" }),
+    normalizeMessage({ msg_id: "n2", role: "assistant", msg_content: "新二" }),
+  ];
+  const merged = mergeServerMessages(server, live, true);
+  assert.deepEqual(merged.map((m) => m.id), ["n1", "n2"]);
+});
+
+test("主动加载过的更早历史在刷新快照后仍然保留", () => {
+  const server = [normalizeMessage({ msg_id: "n1", role: "assistant", msg_content: "新一" })];
+  const live = [
+    normalizeMessage({ msg_id: "h1", role: "user", msg_content: "更早的问题" }),
+    normalizeMessage({ msg_id: "n1", role: "assistant", msg_content: "新一" }),
+  ];
+  const merged = mergeServerMessages(server, live, false, { keepHead: true });
+  assert.deepEqual(merged.map((m) => m.id), ["h1", "n1"]);
+});
+
+test("乐观插入的用户消息：服务端未落库时保留，落库后由服务端那条取代", () => {
+  const pending = {
+    ...normalizeMessage({ msg_id: "local-1", role: "user", msg_content: "插话一句" }),
+    pending: true,
+    pendingAt: Date.now(),
+  };
+  const serverBefore = [normalizeMessage({ msg_id: "a1", role: "assistant", msg_content: "回答" })];
+  const live = [...serverBefore, pending];
+  assert.deepEqual(mergeServerMessages(serverBefore, live, true).map((m) => m.id), ["a1", "local-1"]);
+
+  const serverAfter = [
+    normalizeMessage({ msg_id: "a1", role: "assistant", msg_content: "回答" }),
+    normalizeMessage({ msg_id: "u9", role: "user", msg_content: "插话一句", timestamp: Date.now() }),
+  ];
+  assert.deepEqual(mergeServerMessages(serverAfter, live, true).map((m) => m.id), ["a1", "u9"]);
+});
+
+test("官方上下文窗口档位字段归一化", () => {
+  const m = normalizeModel({
+    provider_id: "minimax",
+    model_id: "MiniMax-M4",
+    display_name: "M4",
+    limit: { context: 400000, output: 128000 },
+    context_window_options: [400000, 1000000],
+    context_window_option_hints: { "1000000": "higher_usage" },
+    context_window_option_badges: { "400000": { label: { zh: "推荐" } } },
+    default_context_limit: 400000,
+    advisor_recommended: true,
+  });
+  assert.equal(m.contextLimit, 400000);
+  assert.equal(m.maxOutputTokens, 128000);
+  assert.deepEqual(m.contextWindowOptions, [400000, 1000000]);
+  assert.equal(m.contextWindowOptionHints["1000000"], "higher_usage");
+  assert.equal(m.contextWindowOptionBadges["400000"], "推荐");
+  assert.equal(m.defaultContextLimit, 400000);
+  assert.equal(m.advisorRecommended, true);
 });
 
 test("SSE 帧解析识别流式块、完整消息、[DONE] 与终态", () => {

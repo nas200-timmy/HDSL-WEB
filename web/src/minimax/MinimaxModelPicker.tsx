@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { CheckIcon, RefreshIcon, SearchIcon, SettingsIcon } from "../components/icons";
 import { IconChevronDown, IconPlus } from "./MinimaxIcons";
+import { formatContextWindowLabel } from "./contextUsage";
 import { modelFamily } from "../pages/chat/ModelPicker";
 import type { ModelInfo, PanelAccountOption } from "./types";
 
@@ -14,6 +15,7 @@ interface Props {
   selectedEffort?: string;
   onSelectEffort?: (value: string) => void;
   onSelectRuntime: (m: ModelInfo) => Promise<void>;
+  onSelectContextLimit?: (m: ModelInfo, limit: number) => Promise<void>;
   onSelectPanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
   onSyncAllPanelAccounts: () => Promise<void>;
   onOpenProviders: () => void;
@@ -176,6 +178,21 @@ export function MinimaxModelPicker(props: Props) {
     try {
       const ok = await props.onSelectPanelModel(a.key, modelId);
       if (ok) setOpen(false);
+    } finally {
+      setBusyLabel("");
+    }
+  };
+
+  const contextOptions = props.currentModel?.contextWindowOptions ?? [];
+  const showContextBar = tab === "ready" && contextOptions.length > 1 && Boolean(props.onSelectContextLimit);
+
+  const pickContextLimit = async (limit: number) => {
+    const model = props.currentModel;
+    if (!model || !props.onSelectContextLimit || isBusy) return;
+    if (limit === model.contextLimit) return;
+    setBusyLabel(`上下文窗口 ${formatContextWindowLabel(limit)}`);
+    try {
+      await props.onSelectContextLimit(model, limit);
     } finally {
       setBusyLabel("");
     }
@@ -434,6 +451,32 @@ export function MinimaxModelPicker(props: Props) {
                       {effortShortText(opt)}
                     </button>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {showContextBar && (
+              <div className="mm-mp-ctx-bar">
+                <span className="mm-mp-ctx-title">上下文窗口</span>
+                <div className="mm-mp-ctx-pills">
+                  {contextOptions.map((opt) => {
+                    const badge = props.currentModel?.contextWindowOptionBadges[String(opt)];
+                    const hint = props.currentModel?.contextWindowOptionHints[String(opt)];
+                    return (
+                      <button
+                        type="button"
+                        key={opt}
+                        className={`mm-mp-ctx-pill${opt === props.currentModel?.contextLimit ? " active" : ""}`}
+                        disabled={isBusy}
+                        title={hint === "higher_usage" ? "该档位用量较高" : undefined}
+                        onClick={() => void pickContextLimit(opt)}
+                      >
+                        <span>{formatContextWindowLabel(opt)}</span>
+                        {badge && <em className="mm-mp-ctx-badge">{badge}</em>}
+                        {hint === "higher_usage" && <span className="mm-mp-ctx-hint">用量较高</span>}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

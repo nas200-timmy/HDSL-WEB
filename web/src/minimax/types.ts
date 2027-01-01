@@ -24,6 +24,15 @@ export interface ModelInfo {
   thinkingMode: string;
   contextLimit: number;
   maxOutputTokens: number;
+  /** 官方上下文窗口档位（如 [400000, 1000000]）；空数组表示该模型没有可选档位。 */
+  contextWindowOptions: number[];
+  /** 档位提示，键为档位值，官方枚举目前只有 higher_usage。 */
+  contextWindowOptionHints: Record<string, string>;
+  /** 档位徽标文案（如「推荐」），键为档位值。 */
+  contextWindowOptionBadges: Record<string, string>;
+  /** 官方默认档位；0 表示未提供。 */
+  defaultContextLimit: number;
+  advisorRecommended: boolean;
   imageInput: boolean;
   enabled: boolean;
 }
@@ -97,6 +106,9 @@ export interface MessageItem {
   canFork: boolean;
   canRewind: boolean;
   attachments?: MessageAttachmentItem[];
+  /** 本地乐观插入、服务端快照里还没有的用户消息；服务端出现同文消息后即视为已落库。 */
+  pending?: boolean;
+  pendingAt?: number;
 }
 
 export interface MessageAttachmentItem {

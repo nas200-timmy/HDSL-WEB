@@ -50,6 +50,10 @@ interface Props {
   sessionTitle: string;
   workspace: string;
   isDraft: boolean;
+  /** 服务端还有更早的历史可翻。 */
+  hasMoreHistory?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlder?: () => void;
   onForkMessage: (m: MessageItem) => void;
   onRewindMessage: (m: MessageItem) => void;
 }
@@ -242,6 +246,7 @@ export function MinimaxTimeline(props: Props) {
   const lastUserIntentAtRef = useRef(0);
   const scrollbarPointerRef = useRef(false);
   const pendingAnchorRef = useRef<{ button: HTMLButtonElement; beforeTop: number } | null>(null);
+  const prependRef = useRef<{ scrollHeight: number; scrollTop: number; at: number } | null>(null);
   const [showJump, setShowJump] = useState(false);
 
   const segments = useMemo(() => buildTurnSegments(props.messages, props.running), [props.messages, props.running]);
@@ -253,8 +258,34 @@ export function MinimaxTimeline(props: Props) {
     setShowJump((prev) => (prev === next ? prev : next));
   }, []);
 
+  // 往前翻历史时内容是插在顶部的：按高度差补偿 scrollTop，用户视线里的那条消息不能跳走。
+  const requestOlder = () => {
+    const el = scrollRef.current;
+    if (el) {
+      prependRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, at: Date.now() };
+      // 读历史时不能被后续流式刷新拽回底部。
+      stickRef.current = false;
+    }
+    props.onLoadOlder?.();
+  };
+
   // 在 DOM 提交后、浏览器绘制前执行：优先恢复点击展开/收起的按钮锚点，再处理底部跟随。
   useLayoutEffect(() => {
+    const pre = prependRef.current;
+    if (pre && Date.now() - pre.at < 5000) {
+      const el0 = scrollRef.current;
+      if (el0) {
+        const delta = el0.scrollHeight - pre.scrollHeight;
+        if (delta > 0) {
+          prependRef.current = null;
+          el0.scrollTop = pre.scrollTop + delta;
+          syncJumpButton(el0);
+          return;
+        }
+      }
+    } else if (pre) {
+      prependRef.current = null;
+    }
     const pending = pendingAnchorRef.current;
     const el = scrollRef.current;
     if (!el) return;
@@ -295,6 +326,7 @@ export function MinimaxTimeline(props: Props) {
   useEffect(() => {
     stickRef.current = true;
     setShowJump(false);
+    prependRef.current = null;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [props.resetKey]);
@@ -379,6 +411,13 @@ export function MinimaxTimeline(props: Props) {
           )}
 
           <div className="mm-msg-list" ref={contentListRef}>
+            {props.hasMoreHistory && (
+              <div className="mm-history-more">
+                <button type="button" className="mm-link-btn" disabled={props.loadingOlder} onClick={requestOlder}>
+                  {props.loadingOlder ? "正在加载更早的消息…" : "加载更早的消息"}
+                </button>
+              </div>
+            )}
             {segments.map((seg, segIdx) => {
               if (seg.kind === "user") return <UserBubble key={seg.key} msg={seg.msg} onRewind={() => props.onRewindMessage(seg.msg)} />;
               return (

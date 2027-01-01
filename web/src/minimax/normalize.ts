@@ -50,11 +50,47 @@ function strList(v: unknown): string[] {
   return v.map((x) => str(x)).filter((x) => x.length > 0);
 }
 
+function numList(v: unknown): number[] {
+  if (!Array.isArray(v)) return [];
+  const out: number[] = [];
+  for (const item of v) {
+    const n = num(item);
+    if (n > 0 && out.indexOf(n) < 0) out.push(n);
+  }
+  return out;
+}
+
+function strMap(v: unknown): Record<string, string> {
+  const o = rec(v);
+  const out: Record<string, string> = {};
+  for (const k of Object.keys(o)) {
+    const s = str(o[k]);
+    if (s) out[k] = s;
+  }
+  return out;
+}
+
+/** 官方档位徽标是 {label:{zh:"推荐"}, style, link, tooltip}，这里只取可读文案。 */
+function badgeLabelMap(v: unknown): Record<string, string> {
+  const o = rec(v);
+  const out: Record<string, string> = {};
+  for (const k of Object.keys(o)) {
+    const badge = rec(o[k]);
+    const label = rec(badge.label);
+    const keys = Object.keys(label);
+    const picked = str(first(label, "zh-CN", "zh", "en")) || (keys.length > 0 ? str(label[keys[0]]) : "");
+    if (picked) out[k] = picked;
+  }
+  return out;
+}
+
 export function normalizeModel(raw: unknown): ModelInfo {
   const o = rec(raw);
   const tc = rec(first(o, "thinking_config", "thinkingConfig"));
   const modalities = rec(o.modalities);
   const inputs = strList(modalities.input);
+  // 官方模型条目把窗口/输出上限放在 limit.{context,output}；扁平字段只存在于旧形状。
+  const limit = rec(first(o, "limit"));
   return {
     providerId: str(first(o, "provider_id", "providerId")),
     modelId: str(first(o, "model_id", "modelId")),
@@ -66,8 +102,13 @@ export function normalizeModel(raw: unknown): ModelInfo {
     supportedVariants: strList(first(o, "supported_variants", "supportedVariants")),
     effortOptions: strList(first(o, "effort_options", "effortOptions")),
     thinkingMode: str(first(tc, "mode"), ""),
-    contextLimit: num(first(o, "context_limit", "contextLimit")),
-    maxOutputTokens: num(first(o, "max_output_tokens", "maxOutputTokens")),
+    contextLimit: num(first(o, "context_limit", "contextLimit")) || num(first(limit, "context", "context_limit")),
+    maxOutputTokens: num(first(o, "max_output_tokens", "maxOutputTokens")) || num(first(limit, "output", "output_tokens")),
+    contextWindowOptions: numList(first(o, "context_window_options", "contextWindowOptions", "context_options")),
+    contextWindowOptionHints: strMap(first(o, "context_window_option_hints", "contextWindowOptionHints", "context_option_hints")),
+    contextWindowOptionBadges: badgeLabelMap(first(o, "context_window_option_badges", "contextWindowOptionBadges", "context_option_badges")),
+    defaultContextLimit: num(first(o, "default_context_limit", "defaultContextLimit")),
+    advisorRecommended: bool(first(o, "advisor_recommended", "advisorRecommended")),
     imageInput: inputs.includes("image") || bool(first(o, "attachment")),
     enabled: bool(o.enabled, true),
   };

@@ -152,35 +152,131 @@ function mergeServerToolLists(serverTools: ToolCallItem[], liveTools: ToolCallIt
   return merged;
 }
 
-/** 把服务端 GetMessages 快照与仍在进行的流式草稿合并，避免本地已显示文本被旧快照冲掉或重复追加。 */
+/** 乐观插入的本地用户消息多久没被服务端确认就无条件丢弃（防止永久残留）。 */
+const PENDING_TTL_MS = 15 * 60 * 1000;
+
+function isPendingItem(m: MessageItem): boolean {
+  return m.pending === true;
+}
+
+/** 服务端已出现同文用户消息时，本地乐观副本视为已落库；按时间就近一对一匹配。 */
+function landedPendingIds(serverItems: MessageItem[], liveItems: MessageItem[]): Set<string> {
+  const landed = new Set<string>();
+  const pendings = liveItems.filter((m) => isPendingItem(m) && m.role === "user");
+  if (pendings.length === 0) return landed;
+  const now = Date.now();
+  const pool = serverItems.filter((m) => m.role === "user");
+  for (const p of pendings) {
+    const at = p.pendingAt || p.timestamp || 0;
+    if (at > 0 && now - at > PENDING_TTL_MS) {
+      landed.add(p.id);
+      continue;
+    }
+    const text = p.text.trim();
+    const idx = pool.findIndex((s) => s.text.trim() === text && (at === 0 || s.timestamp === 0 || s.timestamp >= at - 60000));
+    if (idx >= 0) {
+      pool.splice(idx, 1);
+      landed.add(p.id);
+    }
+  }
+  return landed;
+}
+
+function mergeOneMessage(srv: MessageItem, live: MessageItem): MessageItem {
+  return {
+    ...srv,
+    text: live.text.length > srv.text.length ? live.text : srv.text,
+    thinking: live.thinking.length > srv.thinking.length ? live.thinking : srv.thinking,
+    toolCalls: mergeServerToolLists(srv.toolCalls, live.toolCalls),
+    usage: live.usage ?? srv.usage,
+    contextUsed: live.contextUsed ?? srv.contextUsed,
+    contextWindow: live.contextWindow ?? srv.contextWindow,
+    contextSource: live.contextSource ?? srv.contextSource,
+    contextComponents: live.contextComponents && live.contextComponents.length > 0
+      ? live.contextComponents
+      : srv.contextComponents,
+  };
+}
+
+export interface MergeServerOptions {
+  /** 已主动加载过更早分页时为 true：快照窗口之前的缓存是用户要看的历史，不能当过期缓存丢弃。 */
+  keepHead?: boolean;
+}
+
+/**
+ * 把服务端 GetMessages 快照与仍在进行的流式草稿合并。
+ *
+ * 顺序规则（服务端按 row id 升序返回最新 limit 条，窗口会随会话增长往前滑）：
+ * - 缓存里「第一个快照里也有的条目」之前的，都是已经滑出窗口的旧消息，直接丢弃。
+ *   旧实现把它们当成「尚未落库的草稿」追加到末尾，整段旧历史会倒挂在新消息下面。
+ * - 快照里没有、但排在最后一个已知条目之后的，是真正还没落库的流式草稿，保留在末尾。
+ * - 窗口中间服务端暂时没有的条目（典型是刚落库的插话消息）按缓存顺序插回原位。
+ * - 主动加载过的更早分页（keepHead）原样保留在头部。
+ */
 export function mergeServerMessages(
   serverItems: MessageItem[],
   liveItems: MessageItem[],
   running: boolean,
+  options: MergeServerOptions = {},
 ): MessageItem[] {
-  if (!running) return serverItems;
+  if (serverItems.length === 0) {
+    // 会话刚建、快照还没有任何落库消息：运行中保留本地流式草稿，否则只留未确认的乐观消息。
+    return running ? liveItems.slice() : liveItems.filter(isPendingItem);
+  }
   const serverIds = new Set(serverItems.map((m) => m.id));
   const liveById = new Map(liveItems.map((m) => [m.id, m]));
-  const merged = serverItems.map((srv) => {
-    const live = liveById.get(srv.id);
-    if (!live) return srv;
-    return {
-      ...srv,
-      text: live.text.length > srv.text.length ? live.text : srv.text,
-      thinking: live.thinking.length > srv.thinking.length ? live.thinking : srv.thinking,
-      toolCalls: mergeServerToolLists(srv.toolCalls, live.toolCalls),
-      usage: live.usage ?? srv.usage,
-      contextUsed: live.contextUsed ?? srv.contextUsed,
-      contextWindow: live.contextWindow ?? srv.contextWindow,
-      contextSource: live.contextSource ?? srv.contextSource,
-      contextComponents: live.contextComponents && live.contextComponents.length > 0
-        ? live.contextComponents
-        : srv.contextComponents,
-    };
-  });
-  for (const live of liveItems) {
-    if (!serverIds.has(live.id)) merged.push(live);
+  const landed = landedPendingIds(serverItems, liveItems);
+
+  let firstKnownIdx = -1;
+  let lastKnownIdx = -1;
+  for (let i = 0; i < liveItems.length; i++) {
+    if (serverIds.has(liveItems[i].id)) {
+      if (firstKnownIdx < 0) firstKnownIdx = i;
+      lastKnownIdx = i;
+    }
   }
+  if (firstKnownIdx < 0) {
+    // 缓存与快照毫无交集：无法判断先后，以快照为准，只保留未确认的乐观消息。
+    const extra = liveItems.filter((m) => isPendingItem(m) && !landed.has(m.id));
+    return extra.length > 0 ? serverItems.concat(extra) : serverItems;
+  }
+
+  const head: MessageItem[] = [];
+  if (options.keepHead) {
+    for (let i = 0; i < firstKnownIdx; i++) {
+      const m = liveItems[i];
+      if (!isPendingItem(m) && !landed.has(m.id)) head.push(m);
+    }
+  }
+
+  const midAfter = new Map<string, MessageItem[]>();
+  const trailing: MessageItem[] = [];
+  let anchorId = liveItems[firstKnownIdx].id;
+  for (let i = firstKnownIdx; i < liveItems.length; i++) {
+    const m = liveItems[i];
+    if (serverIds.has(m.id)) {
+      anchorId = m.id;
+      continue;
+    }
+    if (landed.has(m.id)) continue;
+    if (!running && !isPendingItem(m)) continue;
+    if (i > lastKnownIdx) {
+      trailing.push(m);
+      continue;
+    }
+    const list = midAfter.get(anchorId);
+    if (list) list.push(m);
+    else midAfter.set(anchorId, [m]);
+  }
+
+  const merged = head.slice();
+  for (const srv of serverItems) {
+    const live = liveById.get(srv.id);
+    merged.push(live ? mergeOneMessage(srv, live) : srv);
+    const extra = midAfter.get(srv.id);
+    if (extra) for (const m of extra) merged.push(m);
+  }
+  for (const m of trailing) merged.push(m);
   return merged;
 }
 

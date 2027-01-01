@@ -38,6 +38,7 @@ interface Props {
   permissionOptions: { value: string; label: string }[];
   onPermissionModeChange: (mode: string) => void;
   onSelectModel: (m: ModelInfo, extra?: Record<string, unknown>) => Promise<void>;
+  onSelectContextLimit?: (m: ModelInfo, limit: number) => Promise<void>;
   panelAccounts: PanelAccountOption[];
   onSelectPanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
   onSyncAllPanelAccounts: () => Promise<void>;
@@ -391,6 +392,7 @@ export function MinimaxComposer(props: Props) {
               align="right"
               effortOptions={effortOptions}
               selectedEffort={selectedEffort}
+              onSelectContextLimit={props.onSelectContextLimit}
               onSelectEffort={(val) => {
                 if (!props.currentModel) return;
                 try {

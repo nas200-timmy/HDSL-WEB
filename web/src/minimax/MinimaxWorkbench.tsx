@@ -18,7 +18,7 @@ import { withBase } from "../base";
 import { toast } from "../store";
 import type { MinimaxApi } from "./api";
 import { createMinimaxApi, MinimaxApiError } from "./api";
-import { classifyCompactionError, formatTokenCount, snapshotFromMessages } from "./contextUsage";
+import { classifyCompactionError, formatContextWindowLabel, formatTokenCount, snapshotFromMessages } from "./contextUsage";
 import {
   bool,
   isAccountLoggedIn,
@@ -51,7 +51,7 @@ import { useMinimaxTheme } from "./theme";
 import { MinimaxSidebar } from "./MinimaxSidebar";
 import { MinimaxTimeline } from "./MinimaxTimeline";
 import { MinimaxComposer, type ComposerSendPayload } from "./MinimaxComposer";
-import { attachmentsToUpstreamPayload } from "./attachmentModel";
+import { attachmentsToUpstreamPayload, isImageMime } from "./attachmentModel";
 import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
 import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
 import type { LastCompactionSummary } from "./ContextMeter";
@@ -156,6 +156,15 @@ function listFrom(raw: unknown, keys: string[]): Record<string, unknown>[] {
   return [];
 }
 
+/** 单个会话的历史分页状态：服务端只返回最新一页，更早的靠 nextCursor 往前翻。 */
+interface HistoryState {
+  hasMore: boolean;
+  cursor?: string;
+  loading: boolean;
+  /** 用户主动翻过更早的历史：合并快照时必须保住窗口之前的缓存。 */
+  loadedOlder: boolean;
+}
+
 export function MinimaxWorkbench() {
   const { instanceId = "" } = useParams<{ instanceId: string }>();
   const api: MinimaxApi = useMemo(() => createMinimaxApi(instanceId), [instanceId]);
@@ -176,6 +185,8 @@ export function MinimaxWorkbench() {
   const runningIdsRef = useRef<Record<string, boolean>>({});
   const [cache, setCache] = useState<Record<string, MessageItem[]>>({});
   const cacheRef = useRef<Record<string, MessageItem[]>>({});
+  const [historyBySession, setHistoryBySession] = useState<Record<string, HistoryState>>({});
+  const historyRef = useRef<Record<string, HistoryState>>({});
   const [permissions, setPermissions] = useState<PermissionItem[]>([]);
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
   const [permissionMode, setPermissionMode] = useState("auto");
@@ -305,16 +316,95 @@ export function MinimaxWorkbench() {
     }
   }, [api, loadPinnedIds]);
 
+  const setHistory = useCallback((sid: string, next: HistoryState) => {
+    const prev = historyRef.current[sid];
+    if (
+      prev
+      && prev.hasMore === next.hasMore
+      && prev.cursor === next.cursor
+      && prev.loading === next.loading
+      && prev.loadedOlder === next.loadedOlder
+    ) {
+      return;
+    }
+    historyRef.current = { ...historyRef.current, [sid]: next };
+    setHistoryBySession(historyRef.current);
+  }, []);
+
   const loadMessages = useCallback(async (sid: string, forceAuthoritative = false) => {
     try {
       const r = await api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`, { limit: 200 });
       const serverItems = listFrom(r, ["messages"]).map(normalizeMessage).filter((m) => m.id);
       if (!mountedRef.current) return;
-      updateCache(sid, (live) => mergeServerMessages(serverItems, live, forceAuthoritative ? false : Boolean(runningIdsRef.current[sid])));
+      const o = rec(r);
+      const prev = historyRef.current[sid];
+      const keepHead = Boolean(prev?.loadedOlder);
+      updateCache(sid, (live) => mergeServerMessages(serverItems, live, forceAuthoritative ? false : Boolean(runningIdsRef.current[sid]), { keepHead }));
+      setHistory(sid, {
+        hasMore: bool(o.hasMore ?? o.has_more),
+        cursor: str(o.nextCursor ?? o.next_cursor) || undefined,
+        loading: false,
+        loadedOlder: keepHead,
+      });
     } catch {
       // 会话刚被删除或运行时重启中时忽略本次刷新失败。
     }
-  }, [api, updateCache]);
+  }, [api, setHistory, updateCache]);
+
+  const loadOlderMessages = useCallback(async (sid: string) => {
+    const h = historyRef.current[sid];
+    if (!h || !h.hasMore || !h.cursor || h.loading) return;
+    setHistory(sid, { ...h, loading: true });
+    try {
+      const r = await api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`, { limit: 200, before: h.cursor });
+      const older = listFrom(r, ["messages"]).map(normalizeMessage).filter((m) => m.id);
+      const o = rec(r);
+      if (!mountedRef.current) return;
+      updateCache(sid, (items) => {
+        const seen = new Set(items.map((m) => m.id));
+        const head = older.filter((m) => !seen.has(m.id));
+        return head.length > 0 ? head.concat(items) : items;
+      });
+      setHistory(sid, {
+        hasMore: bool(o.hasMore ?? o.has_more),
+        cursor: str(o.nextCursor ?? o.next_cursor) || undefined,
+        loading: false,
+        loadedOlder: true,
+      });
+    } catch {
+      setHistory(sid, { ...historyRef.current[sid], loading: false });
+    }
+  }, [api, setHistory, updateCache]);
+
+  /** 发送/排队/插话后立刻把用户消息放进时间线：服务端要等当前回合消费到才落库。 */
+  const appendPendingUserMessage = useCallback((sid: string, p: ComposerSendPayload): string => {
+    const now = Date.now();
+    const msg: MessageItem = {
+      id: `local-user-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      role: "user",
+      text: p.text.trim() ? p.text : "请查看我上传的附件。",
+      thinking: "",
+      timestamp: now,
+      toolCalls: [],
+      deliverables: [],
+      canFork: false,
+      canRewind: false,
+      pending: true,
+      pendingAt: now,
+      attachments: p.attachments.length > 0
+        ? p.attachments.map((a) => ({
+            fileName: a.fileName,
+            mimeType: a.mimeType,
+            filePath: a.stagedPath,
+            sizeBytes: a.size,
+            dataUrl: a.dataUrl,
+            isImage: isImageMime(a.mimeType, a.fileName),
+          }))
+        : undefined,
+    };
+    updateCache(sid, (items) => items.concat([msg]));
+    return msg.id;
+  }, [updateCache]);
 
   const loadPermissions = useCallback(async () => {
     try {
@@ -626,6 +716,11 @@ export function MinimaxWorkbench() {
         thinkingMode: "",
         contextLimit: 0,
         maxOutputTokens: 0,
+        contextWindowOptions: [],
+        contextWindowOptionHints: {},
+        contextWindowOptionBadges: {},
+        defaultContextLimit: 0,
+        advisorRecommended: false,
         imageInput: false,
         enabled: true,
       };
@@ -672,7 +767,7 @@ export function MinimaxWorkbench() {
   const attachmentsToUpstream = (p: ComposerSendPayload): Record<string, unknown>[] | undefined =>
     attachmentsToUpstreamPayload(p.attachments);
 
-  const runPromptStream = useCallback((sid: string, body: Record<string, unknown>) => {
+  const runPromptStream = useCallback((sid: string, body: Record<string, unknown>, pendingId?: string) => {
     if (promptControllersRef.current.has(sid)) {
       // 已有流在跑时改为排队，不重复起两个并发的 SendMessage。
       const content = str(body.content);
@@ -711,6 +806,8 @@ export function MinimaxWorkbench() {
       } catch (e) {
         if (!controller.signal.aborted) {
           toast("error", (e as Error).message || "消息发送失败");
+          // 发送失败：撤掉这次乐观插入的气泡，别让它一直挂在时间线上。
+          if (pendingId) updateCache(sid, (items) => items.filter((m) => m.id !== pendingId));
         }
       } finally {
         if (promptControllersRef.current.get(sid) === controller) {
@@ -760,7 +857,8 @@ export function MinimaxWorkbench() {
       if (model) body.model = model;
       const attachments = attachmentsToUpstream(p);
       if (attachments) body.attachments = attachments;
-      runPromptStream(sid, body);
+      const pendingId = appendPendingUserMessage(sid, p);
+      runPromptStream(sid, body, pendingId);
       return true;
     } catch (e) {
       toast("error", (e as Error).message || "发送失败");
@@ -778,6 +876,7 @@ export function MinimaxWorkbench() {
         model: modelSelectionBody(),
         attachments: attachmentsToUpstream(p),
       });
+      appendPendingUserMessage(activeSessionId, p);
       toast("info", "已加入执行队列");
     } catch (e) {
       toast("error", (e as Error).message);
@@ -792,6 +891,7 @@ export function MinimaxWorkbench() {
         model: modelSelectionBody(),
         attachments: attachmentsToUpstream(p),
       });
+      appendPendingUserMessage(activeSessionId, p);
       const itemId = str(rec(q).item_id ?? rec(q).itemId);
       if (itemId) {
         await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/steer`, { queue_item_id: itemId });
@@ -932,6 +1032,25 @@ export function MinimaxWorkbench() {
     } catch (e) {
       toast("error", "切换模型失败：" + (e as Error).message);
       throw e;
+    }
+  };
+
+  /** 官方上下文窗口档位：写入模型级配置后重新拉模型列表。 */
+  const handleSelectContextLimit = async (m: ModelInfo, limit: number) => {
+    if (m.providerId !== "minimax") {
+      toast("info", "当前供应商不支持切换上下文窗口档位");
+      return;
+    }
+    try {
+      await ensureServerReady();
+      await api.post(
+        `/minimax-desktop/api/v1/model-providers/minimax/models/${encodeURIComponent(m.modelId)}/context/update`,
+        { context_limit: limit, expected_context_limit: m.contextLimit },
+      );
+      await loadModels();
+      toast("success", `上下文窗口已切换为 ${formatContextWindowLabel(limit)}`);
+    } catch (e) {
+      toast("error", "切换上下文窗口失败：" + (e as Error).message);
     }
   };
 
@@ -1184,6 +1303,11 @@ export function MinimaxWorkbench() {
         thinkingMode: "",
         contextLimit: 0,
         maxOutputTokens: 0,
+        contextWindowOptions: [],
+        contextWindowOptionHints: {},
+        contextWindowOptionBadges: {},
+        defaultContextLimit: 0,
+        advisorRecommended: false,
         imageInput: false,
         enabled: true,
       };
@@ -1429,6 +1553,9 @@ export function MinimaxWorkbench() {
             sessionTitle={activeSession?.title ?? ""}
             workspace={activeSession?.workspaceDir ?? draftWorkspace}
             isDraft={!activeSessionId}
+            hasMoreHistory={Boolean(activeSessionId && historyBySession[activeSessionId]?.hasMore)}
+            loadingOlder={Boolean(activeSessionId && historyBySession[activeSessionId]?.loading)}
+            onLoadOlder={() => { if (activeSessionId) void loadOlderMessages(activeSessionId); }}
             onForkMessage={handleForkMessage}
             onRewindMessage={(m) => setRewindTarget(m)}
           />
@@ -1449,6 +1576,7 @@ export function MinimaxWorkbench() {
             permissionOptions={permissionOptions}
             onPermissionModeChange={(m) => void handlePermissionMode(m)}
             onSelectModel={handleSelectModel}
+            onSelectContextLimit={handleSelectContextLimit}
             panelAccounts={panelAccounts}
             onSelectPanelModel={handleSelectPanelModel}
             onSyncAllPanelAccounts={handleSyncAllPanelAccounts}

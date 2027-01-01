@@ -2188,3 +2188,44 @@ textarea.mm-input { height: auto; padding: 8px 10px; line-height: 1.5; resize: v
   background: var(--mm-accent-soft);
   flex-shrink: 0;
 }
+
+/* 模型选择器：官方上下文窗口档位（400K 推荐 / 1M 用量较高） */
+.mm-mp-ctx-bar {
+  padding: 9px 12px;
+  border-top: 0.5px solid var(--mm-border-light);
+  background: var(--mm-popover-bg);
+}
+.mm-mp-ctx-title { display: block; font-size: 11px; color: var(--mm-text-tertiary); margin-bottom: 7px; }
+.mm-mp-ctx-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.mm-mp-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 84px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 0.5px solid var(--mm-border-light);
+  background: var(--mm-bg-secondary);
+  color: var(--mm-text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.mm-mp-ctx-pill:hover:not(:disabled) { background: var(--mm-bg-hover); color: var(--mm-text); }
+.mm-mp-ctx-pill.active { background: var(--mm-primary); color: var(--mm-on-primary); border-color: var(--mm-primary); }
+.mm-mp-ctx-badge {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--mm-accent-soft);
+  color: var(--mm-accent);
+}
+.mm-mp-ctx-pill.active .mm-mp-ctx-badge { background: rgba(255, 255, 255, 0.24); color: inherit; }
+.mm-mp-ctx-hint { font-size: 10px; opacity: 0.72; }
+
+/* 历史分页：顶部「加载更早的消息」入口 */
+.mm-history-more { display: flex; justify-content: center; padding: 2px 0 16px; }
+.mm-history-more .mm-link-btn { font-size: 12px; }
