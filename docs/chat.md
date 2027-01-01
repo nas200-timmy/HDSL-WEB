@@ -4,6 +4,7 @@
 日期：2026-11-12  
 范围：HDSL-web 面板内的纯聊天页；不接 NextChat，不引入桌面壳。
 
+
 ## 1. 结论与边界
 
 在面板内新增一个原生聊天页，复用现有登录、账户/key、`/ws` 事件通道和 HMCL 视觉语言。  
@@ -1083,3 +1084,12 @@ POST   /api/chat/sessions               // body 带 assistantId
 - `ChatTurnManagerDsmlTest`：全角/ASCII DSML、未知工具、文本中夹完整块的提取。
 - 真 key 已跑过请求校验阶段；`user.content` 形状与 `latest_reminder` 五段格式就是按
   服务端 422/400 反馈修正的。
+
+## 附录：伪工具调用与 MiniMax 内联思考标记清洗
+
+模型在 OpenAI/Anthropic 兼容源下偶尔不走原生 `tool_calls`，而把调用或思考写进正文流。面板在 `ChatTurnManager` 入口和落库前统一处理：
+
+- **`<mm:think>` 内联思考**：`InlineThinkSplitter` 在正文流上跨 chunk 匹配 `<mm:think>`/`</mm:think>`（支持截断未闭合块），内部文本路由到 `reasoning` 思考字段，孤立的 `</mm:think>` 直接吞掉，绝不进答案 `content`。
+- **`<invoke>` 与残缺伪工具 XML**：`PseudoToolCalls` 除 DSML、`<tool_call>`、`<function=`、`<search>` 外，还识别标准/漏 `<` 的 `invoke name=`、`</invoke name=...>` 畸形开标签、未闭合 invoke 截断尾以及散落的 `</invoke>`、`<content>`/`</content>`、特定 `Model tried to call unavailable tool` `<error>` 噪音；Markdown 代码围栏与行内反引号内的示例不解析不剥离。流式 `safeEmitLength` 对这些完整起始标记和末尾半截前缀做扣留，防止「先闪一下 XML 再消失」。
+- **非搜索伪工具的纠偏回灌**：非搜索类伪工具（如 `shell_command`、`read`）在普通聊天页不可本地执行（不静默起 shell），`recoverPseudoTools` 剥离标记后在预算内（`pseudoRefills < 2`）走 `REFILL_UNSUPPORTED_TOOL` 回灌能力提示，要求模型直接回答用户原始请求；预算用尽才保留清洗后的干净文本或提示文案，绝不把整屏 XML 当答案落库。
+- **历史防污染**：`messages(...)`、`appendRecordedParts` 与 `deepseekAssistant` 回退正文统一用 `PseudoToolCalls.cleanForContext` 清洗存量脏历史，避免旧库里的畸形标签回喂模型自我强化。

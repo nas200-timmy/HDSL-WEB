@@ -80,6 +80,17 @@ final class PseudoToolCalls {
     private static final Pattern XML_QUERY = Pattern.compile(
             "(?is)<query(?:\\s[^>]*)?>(.*?)</query>");
 
+    // MiniMax / Claude 系模型在 coding-plan 或纯文本模式下偶尔把 Anthropic 风格 <invoke name="...">
+    // 直接吐进正文（含漏掉 < 的 invoke name=、把开标签写成 </invoke name=...> 的畸形形态）。
+    private static final Pattern INVOKE_BLOCK = Pattern.compile(
+            "(?is)(?:</?invoke|(?<![A-Za-z0-9_</])invoke)\\s+name\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>.*?</invoke>");
+    private static final Pattern INVOKE_OPEN_UNCLOSED = Pattern.compile(
+            "(?is)<invoke\\s+name\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>");
+    private static final Pattern INVOKE_TAG_JUNK = Pattern.compile(
+            "(?is)</invoke\\b[^>]*>|<content>|</content>|<error>\\s*Model tried to call unavailable tool[^<]*</error>");
+    private static final Pattern MM_THINK_BLOCK = Pattern.compile("(?is)<mm:think>.*?</mm:think>");
+    private static final Pattern MM_THINK_SINGLE_TAG = Pattern.compile("(?i)<mm:think>|</mm:think>");
+
     static String normalize(String text) {
         return text == null ? "" : text.replace('｜', '|').replace('∣', '|');
     }
@@ -155,6 +166,12 @@ final class PseudoToolCalls {
             found.add(new Parsed("search", "search_web", q, search.start(), search.end(), true));
         }
 
+
+        // 4. MiniMax/Claude 正文里泄漏的 invoke 伪工具块、畸形闭合与包装标签（跳过代码区与已覆盖区间）
+        collectInvokeBlocks(text, codeSpans, found);
+        collectTagPattern(text, codeSpans, MM_THINK_BLOCK, "tag", found);
+        collectTagPattern(text, codeSpans, INVOKE_TAG_JUNK, "tag", found);
+        collectTagPattern(text, codeSpans, MM_THINK_SINGLE_TAG, "tag", found);
         found.sort((a, b) -> Integer.compare(a.start(), b.start()));
         // 合并重叠区间（外层块优先），避免同一段文本被剥离两次
         List<Parsed> merged = new ArrayList<>();
@@ -165,6 +182,49 @@ final class PseudoToolCalls {
             merged.add(p);
         }
         return merged;
+    }
+
+    private static void collectInvokeBlocks(String text, List<CodeSpan> codeSpans, List<Parsed> out) {
+        Matcher m = INVOKE_BLOCK.matcher(text);
+        while (m.find()) {
+            if (inCode(codeSpans, m.start())) continue;
+            String name = m.group(1).trim();
+            out.add(new Parsed(kindOf(name), name, firstGenericArg(m.group()), m.start(), m.end(), true));
+        }
+        // 未闭合的 <invoke ...> 截断块：从标签起截到文末（但只在没有完整 invoke 覆盖该起点时）
+        Matcher open = INVOKE_OPEN_UNCLOSED.matcher(text);
+        while (open.find()) {
+            if (inCode(codeSpans, open.start())) continue;
+            boolean covered = false;
+            for (Parsed p : out) {
+                if (open.start() >= p.start() && open.start() < p.end()) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) continue;
+            String name = open.group(1).trim();
+            out.add(new Parsed(kindOf(name), name, firstGenericArg(text.substring(open.start())), open.start(), text.length(), false));
+            break; // 第一个未覆盖起点之后都视为同一段截断调用尾
+        }
+    }
+
+    private static String firstGenericArg(String body) {
+        String jsonish = extractGenericArg(body, "unknown");
+        if (jsonish != null && !jsonish.isBlank()) return jsonish;
+        Matcher cmd = Pattern.compile("(?is)<command(?:\s[^>]*)?>(.*?)</command>").matcher(body);
+        if (cmd.find() && !cmd.group(1).isBlank()) return cmd.group(1).trim();
+        Matcher file = Pattern.compile("(?is)<(?:path|file_path)>(.*?)</(?:path|file_path)>").matcher(body);
+        if (file.find() && !file.group(1).isBlank()) return file.group(1).trim();
+        return null;
+    }
+
+    private static void collectTagPattern(String text, List<CodeSpan> codeSpans, Pattern pattern, String kind, List<Parsed> out) {
+        Matcher m = pattern.matcher(text);
+        while (m.find()) {
+            if (inCode(codeSpans, m.start())) continue;
+            out.add(new Parsed(kind, "", null, m.start(), m.end(), true));
+        }
     }
 
     private static void collectGeneric(String text, List<CodeSpan> codeSpans, Pattern pattern, List<Parsed> out) {
@@ -295,6 +355,13 @@ final class PseudoToolCalls {
         return out.toString().replaceAll("\\n{3,}", "\n\n").trim();
     }
 
+    /// 历史回放与兜底清洗：剥掉正文外的伪工具块、mm:think 块与包装/畸形闭合标签。
+    /// 代码围栏和行内反引号里的示例保持不动。
+    static String cleanForContext(String text) {
+        if (text == null || text.isEmpty()) return text == null ? "" : text;
+        return stripText(text, parse(text));
+    }
+
     static JsonObject argumentsFor(Parsed p) {
         JsonObject json = new JsonObject();
         if ("search".equals(p.toolKind())) {
@@ -342,6 +409,30 @@ final class PseudoToolCalls {
             if (looksLikePartialDsmlPrefix(tail) && !isInsideClosedInlineCode(s, i)) {
                 hold = Math.min(hold, i);
                 break;
+            }
+        }
+        // MiniMax/invoke/mm:think/content 标签：完整起始标记一旦出现先扣住到轮末清洗；
+        // 半截前缀只按「末尾 < 起的后缀」匹配，避免误伤正文里的 <img>/<input> 标签后卡住不吐。
+        String[] fullOpeners = {"<invoke", "</invoke", "<mm:think", "</mm:think"};
+        for (String op : fullOpeners) {
+            int idx = s.lastIndexOf(op);
+            while (idx >= 0) {
+                if (!isInsideClosedInlineCode(s, idx)) {
+                    hold = Math.min(hold, idx);
+                    break;
+                }
+                idx = s.lastIndexOf(op, idx - 1);
+            }
+        }
+        int lastLt = s.lastIndexOf('<');
+        if (lastLt >= 0 && lastLt < hold) {
+            String suffix = s.substring(lastLt).toLowerCase(java.util.Locale.ROOT);
+            String[] partialTargets = {"<invoke", "</invoke", "<mm:think", "</mm:think", "<content", "</content"};
+            for (String target : partialTargets) {
+                if (suffix.length() <= target.length() && target.startsWith(suffix) && !isInsideClosedInlineCode(s, lastLt)) {
+                    hold = Math.min(hold, lastLt);
+                    break;
+                }
             }
         }
         return hold;

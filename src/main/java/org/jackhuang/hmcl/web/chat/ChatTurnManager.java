@@ -900,12 +900,18 @@ public final class ChatTurnManager {
                     finish(turn, "stopped", "cancelled");
                     return;
                 }
+                turn.inlineThink.reset();
                 turn.roundStart = turn.content.length();
                 turn.roundDone = false;
                 synchronized (turn.lock) {
                     turn.pendingCalls = new ArrayList<>();
                 }
                 turn.resolved.protocol.read(turn.upstream, turn);
+                synchronized (turn.lock) {
+                    if (!turn.finished && !turn.cancelled) {
+                        turn.inlineThink.finish(out -> appendContentText(turn, out), out -> reasoning(turn, out));
+                    }
+                }
                 closeUpstream(turn);
                 if (turn.finished) {
                     return;
@@ -918,7 +924,7 @@ public final class ChatTurnManager {
                 PseudoAction pseudoAction;
                 List<ChatProtocol.ToolCall> pseudoCalls;
                 synchronized (turn.lock) {
-                    PseudoRecoveryResult pr = recoverPseudoTools(turn, round);
+                    PseudoRecoveryResult pr = recoverPseudoTools(turn, round, pseudoRefills);
                     turn.lastPseudoAction = pr.action();
                     pseudoCalls = pr.calls();
                     releaseHeld(turn);
@@ -940,6 +946,15 @@ public final class ChatTurnManager {
                     // 剥离标记后提示模型基于已有知识直接作答。
                     pseudoRefills++;
                     refillWithoutSearch(turn, messages);
+                    system = systemWithSearch(turn);
+                    round--;
+                    continue;
+                }
+                if (pseudoAction == PseudoAction.REFILL_UNSUPPORTED_TOOL && !turn.cancelled && pseudoRefills < 2) {
+                    // 模型把 shell/read 等本地工具调用写成了 <invoke> XML：普通聊天页没有这些本地工具，
+                    // 剥掉标记后明确告知真实能力并要求直接回答用户原始请求（最多重灌 2 次防死循环）。
+                    pseudoRefills++;
+                    refillUnsupportedTool(turn, messages);
                     system = systemWithSearch(turn);
                     round--;
                     continue;
@@ -1112,7 +1127,7 @@ public final class ChatTurnManager {
     /// @return true 表示处于「服务端工具模式（turn.tools 为空）」，但模型输出的是已识别的搜索类
     ///         DSML 调用（search_web / scrape_web）：已转入 turn.pendingCalls 交由代理执行回灌，
     ///         而不是当作答案正文保留。
-    enum PseudoAction { NONE, CLIENT_CALLS, PROXY_SEARCH, REFILL_NO_SEARCH }
+    enum PseudoAction { NONE, CLIENT_CALLS, PROXY_SEARCH, REFILL_NO_SEARCH, REFILL_UNSUPPORTED_TOOL }
 
     record PseudoRecoveryResult(PseudoAction action, List<ChatProtocol.ToolCall> calls) {
         static final PseudoRecoveryResult NONE = new PseudoRecoveryResult(PseudoAction.NONE, List.of());
@@ -1123,7 +1138,7 @@ public final class ChatTurnManager {
      * 代码块或行内反引号里的标记视为代码示例不动；其余按搜索意图、用户开关与可用工具决定
      * 剥离、转普通调用或代理回灌。
      */
-    private PseudoRecoveryResult recoverPseudoTools(ActiveTurn turn, int round) {
+    private PseudoRecoveryResult recoverPseudoTools(ActiveTurn turn, int round, int pseudoRefills) {
         String raw = turn.content.toString();
         if (raw == null || raw.isEmpty()) {
             return PseudoRecoveryResult.NONE;
@@ -1188,9 +1203,14 @@ public final class ChatTurnManager {
         // 3. 未知工具名伪块（非代码块内）：剥掉伪调用标签本身，保留已有正文；若剥完正文为空则给明确提示，
         //    绝不把一屏 XML 当成功答案落库。
         String stripped = PseudoToolCalls.stripText(raw, items);
+        boolean hasPseudoToolBlock = items.stream().anyMatch(p -> "unknown".equals(p.toolKind()));
+        if (hasPseudoToolBlock && turn.pendingCalls.isEmpty() && pseudoRefills < 2) {
+            applyPseudoCleaned(turn, raw, stripped, items);
+            return new PseudoRecoveryResult(PseudoAction.REFILL_UNSUPPORTED_TOOL, List.of());
+        }
         if (stripped.length() < raw.trim().length()) {
             String note = stripped.isBlank()
-                    ? "（模型尝试调用未支持的伪工具格式，面板未执行；请换用自然语言重述你的需求。）"
+                    ? "（模型尝试调用当前对话未开启的工具，面板未执行；请换用自然语言重述你的需求。）"
                     : stripped;
             applyPseudoCleaned(turn, raw, note, items);
         }
@@ -1224,6 +1244,21 @@ public final class ChatTurnManager {
         if (tailStr.isEmpty() || cleaned.isBlank()) return "";
         return cleaned.endsWith(origTail.toString()) ? origTail.toString()
                 : (cleaned.endsWith(tailStr) ? tailStr : "");
+    }
+
+    private void refillUnsupportedTool(ActiveTurn turn, List<ChatProtocol.ChatMessage> messages) {
+        String text = turn.content.toString();
+        if (text != null && !text.isBlank()) {
+            messages.add(new ChatProtocol.ChatMessage("assistant", text, List.of(), List.of(), null));
+        }
+        messages.add(new ChatProtocol.ChatMessage("user",
+                "[面板能力提示] 当前是普通聊天对话，没有本地 shell/bash/shell_command 执行或 read/write/edit 文件读写工具，"
+                        + "你刚才输出的 invoke 调用没有被执行。请直接围绕用户前面的原始请求（例如翻译用户给出的内容）"
+                        + "用自然语言回答，严禁再输出 <invoke>、</invoke>、<tool>、<command>、<mm:think> 或 DSML 等标签。",
+                List.of(), List.of(), null));
+        turn.declaration = "当前对话不具备本地命令或文件工具。严禁输出任何 <invoke>、<mm:think> 或工具 XML 标记，直接用自然语言回答用户问题。";
+        turn.reasoningStart = turn.reasoning.length();
+        turn.roundStartedAt = System.currentTimeMillis();
     }
 
     private void refillWithoutSearch(ActiveTurn turn, List<ChatProtocol.ChatMessage> messages) {
@@ -1690,11 +1725,13 @@ public final class ChatTurnManager {
                 appendRecordedParts(messages, recorded);
                 continue;
             }
-            if ("assistant".equals(node.role())
-                    && (message.content() == null || message.content().isBlank())) {
+            String historyBody = "assistant".equals(node.role())
+                    ? PseudoToolCalls.cleanForContext(message.content())
+                    : (message.content() == null ? "" : message.content());
+            if ("assistant".equals(node.role()) && historyBody.isBlank()) {
                 continue;
             }
-            StringBuilder text = new StringBuilder(message.content() == null ? "" : message.content());
+            StringBuilder text = new StringBuilder(historyBody);
             List<ChatProtocol.Attachment> attachments = new ArrayList<>();
             for (ChatStore.Attachment attachment : message.attachments()) {
                 String kind = attachment.kind() == null ? "text" : attachment.kind();
@@ -1790,8 +1827,8 @@ public final class ChatTurnManager {
         }
         String blocksJson = store.blocksJson(message.id());
         if (blocksJson == null || blocksJson.isBlank()) {
-            return message.content() == null || message.content().isBlank()
-                    ? null : new ChatProtocol.ChatMessage("assistant", message.content(), List.of());
+            String clean = PseudoToolCalls.cleanForContext(message.content());
+            return clean.isBlank() ? null : new ChatProtocol.ChatMessage("assistant", clean, List.of());
         }
         List<JsonObject> blocks = replayBlocks(blocksJson);
         return blocks.isEmpty() ? null
@@ -1964,7 +2001,7 @@ public final class ChatTurnManager {
             switch (type) {
                 case "text" -> {
                     String text = part.has("text") && part.get("text").isJsonPrimitive()
-                            ? part.get("text").getAsString() : "";
+                            ? PseudoToolCalls.cleanForContext(part.get("text").getAsString()) : "";
                     if (!text.isBlank()) {
                         messages.add(new ChatProtocol.ChatMessage("assistant", text,
                                 List.of(), List.of(), null));
@@ -2322,6 +2359,13 @@ public final class ChatTurnManager {
     }
 
     private void text(ActiveTurn turn, String delta) {
+        if (delta == null || delta.isEmpty()) {
+            return;
+        }
+        turn.inlineThink.feed(delta, out -> appendContentText(turn, out), out -> reasoning(turn, out));
+    }
+
+    private void appendContentText(ActiveTurn turn, String delta) {
         if (delta == null || delta.isEmpty()) {
             return;
         }
@@ -2818,6 +2862,7 @@ public final class ChatTurnManager {
         final StringBuilder pendingReasoning = new StringBuilder();
         /// 可能是 DSML 起始标记的尾巴先扣在这里，确认不是标记才发给前端。
         final StringBuilder held = new StringBuilder();
+        final InlineThinkSplitter inlineThink = new InlineThinkSplitter();
         volatile boolean finished;
         volatile boolean cancelled;
         volatile InputStream upstream;
