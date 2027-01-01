@@ -391,6 +391,16 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
   const [modelsText, setModelsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [discoverMap, setDiscoverMap] = useState<Record<string, string>>({});
+  const [panelAccounts, setPanelAccounts] = useState<import("./types").PanelAccountOption[]>([]);
+  const [linkBusy, setLinkBusy] = useState(false);
+
+  const loadPanelAccounts = useCallback(async () => {
+    try {
+      setPanelAccounts(await api.panelAccounts());
+    } catch {
+      setPanelAccounts([]);
+    }
+  }, [api]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -405,7 +415,7 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
     }
   }, [api]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); void loadPanelAccounts(); }, [load, loadPanelAccounts]);
 
   const createProvider = async () => {
     const ids = modelsText.split(/[,，\n\s]+/).map((s) => s.trim()).filter(Boolean);
@@ -446,7 +456,71 @@ function ProvidersPanel({ api, onModelsChanged }: { api: MinimaxApi; onModelsCha
         </button>
       </div>
       <p className="mm-panel-hint">
-        这里管理的是 MiniMax Code 自己的模型供应商配置（保存在该实例的 config.yaml，不是面板聊天设置）。支持 OpenAI、Anthropic、Gemini 协议与多模型列表。
+        这里管理的是 MiniMax Code 自己的模型供应商配置（保存在该实例的 config.yaml）。下方「面板账号」直接复用面板账户管理里已保存的密钥——同步由后端在内部完成，密钥不会发送到浏览器。
+      </p>
+
+      <div className="mm-list-card">
+        <div className="mm-list-card-head">面板模型账号（{panelAccounts.length}）</div>
+        {panelAccounts.length === 0 && (
+          <div className="mm-muted-text" style={{ marginTop: 6 }}>
+            面板账户管理里还没有可用 API 账号。可先到 <a href="/accounts" target="_blank" rel="noopener noreferrer">面板账户页</a> 添加，或用手工 BYOK 表单新增。
+          </div>
+        )}
+        {panelAccounts.map((a) => (
+          <div key={a.key} className="mm-panel-acct-row">
+            <div className="mm-panel-acct-info">
+              <span>{a.label} <em className="mm-mini-tag">{a.models.length} 个模型</em></span>
+              <small>{a.maskedKey} · {a.baseUrl}</small>
+            </div>
+            <button
+              type="button"
+              className="mm-btn mm-btn-secondary mm-small-btn"
+              disabled={linkBusy}
+              onClick={() => {
+                setLinkBusy(true);
+                void api.linkPanelAccount(a.key)
+                  .then(async (r) => {
+                    if (r.failed > 0) toast("error", r.errors[0] || "同步失败");
+                    else toast("success", `已接入面板账号「${a.label}」`);
+                    await load();
+                    await onModelsChanged();
+                  })
+                  .catch((e: Error) => toast("error", e.message))
+                  .finally(() => setLinkBusy(false));
+              }}
+            >
+              接入
+            </button>
+          </div>
+        ))}
+        {panelAccounts.length > 0 && (
+          <div className="mm-list-card-foot">
+            <button
+              type="button"
+              className="mm-btn mm-btn-primary mm-small-btn"
+              disabled={linkBusy}
+              onClick={() => {
+                setLinkBusy(true);
+                void api.linkPanelAccount()
+                  .then(async (r) => {
+                    if (r.failed > 0) toast("info", `同步完成：成功 ${r.synced}、失败 ${r.failed}`);
+                    else toast("success", `已同步 ${r.synced} 个面板账号`);
+                    await load();
+                    await onModelsChanged();
+                  })
+                  .catch((e: Error) => toast("error", e.message))
+                  .finally(() => setLinkBusy(false));
+              }}
+            >
+              {linkBusy ? "处理中…" : "同步全部面板账号"}
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="mm-sub-caption">手工 BYOK 供应商</div>
+      <p className="mm-panel-hint">
+        支持 OpenAI、Anthropic、Gemini 协议与多模型列表，保存在该实例的 config.yaml 中。
       </p>
 
       {showCreate && (

@@ -164,6 +164,20 @@ public final class MiniMaxWebApiServlet extends HttpServlet {
                     }
                     handleControl(instanceId, request, response);
                 }
+                case "panel-accounts" -> {
+                    if (!"GET".equalsIgnoreCase(request.getMethod())) {
+                        Json.error(response, 405, "method not allowed");
+                        return;
+                    }
+                    Json.write(response, java.util.Map.of("accounts", MiniMaxPanelAccounts.listPanelAccounts()));
+                }
+                case "link-panel-account" -> {
+                    if (!"POST".equalsIgnoreCase(request.getMethod())) {
+                        Json.error(response, 405, "method not allowed");
+                        return;
+                    }
+                    handleLinkPanelAccount(instanceId, request, response);
+                }
                 default -> Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
             }
         } catch (MiniMaxAppServerManager.MiniMaxException e) {
@@ -215,6 +229,40 @@ public final class MiniMaxWebApiServlet extends HttpServlet {
             }
         } catch (IOException e) {
             Json.error(response, 503, e.getMessage() == null ? "MiniMax 运行时连接失败" : e.getMessage());
+        }
+    }
+
+    private void handleLinkPanelAccount(String instanceId, HttpServletRequest request,
+                                        HttpServletResponse response)
+            throws IOException, MiniMaxAppServerManager.MiniMaxException {
+        byte[] body;
+        try {
+            body = readLimited(request.getInputStream(), 64 * 1024);
+        } catch (IOException e) {
+            Json.error(response, 400, "请求体无效");
+            return;
+        }
+        JsonObject json = new JsonObject();
+        if (body.length > 0) {
+            try {
+                JsonElement parsed = JsonParser.parseString(new String(body, StandardCharsets.UTF_8));
+                if (parsed.isJsonObject()) json = parsed.getAsJsonObject();
+            } catch (RuntimeException ignored) {
+                // Treat malformed JSON as empty options below.
+            }
+        }
+        String accountKey = json.get("accountKey") instanceof com.google.gson.JsonPrimitive p
+                ? p.getAsString() : null;
+        String modelId = json.get("modelId") instanceof com.google.gson.JsonPrimitive p
+                ? p.getAsString() : null;
+        MiniMaxServerProcess server = manager.ensureStarted(instanceId, null);
+        try {
+            JsonObject result = MiniMaxPanelAccounts.syncAccounts(
+                    server, accountKey, modelId, manager.instanceRootPath(instanceId));
+            Json.write(response, result);
+        } catch (IOException e) {
+            String msg = e.getMessage() == null ? "同步面板账户失败" : e.getMessage();
+            throw new MiniMaxAppServerManager.MiniMaxException(400, msg, e);
         }
     }
 

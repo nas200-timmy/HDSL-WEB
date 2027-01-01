@@ -266,7 +266,7 @@ flowchart LR
 | `/api/packs/*`、`/api/exports/*` | `PacksApiServlet`、`ExportsApiServlet` | 整合包与实例导出 |
 | `/api/doctor`、`/api/accounts/*`、`/api/vendors`、`/api/models/*` | 对应 Servlet | 自检、账户、供应商、模型目录 |
 | `/api/zcode/*` | `ZcodeApiServlet` | ZCode 实验性构建与运行 |
-| `/api/minimax/*` | `MiniMaxWebApiServlet` | MiniMax 网页工作台桥：实例状态/启停/重启/日志/账号控制，以及把 `/minimax-desktop`、`/mavis`、`/archon` 的 HTTP 与 SSE 经 `desktopService/transport` 帧隧道转给 `mcode app-server --stdio` 子进程；机器票硬封闭（`AgentScopes.forbidden`），仅浏览器会话 + 开发者提权 PROXY，紧急停机冻结（`POST .../stop` 例外） |
+| `/api/minimax/*` | `MiniMaxWebApiServlet` | MiniMax 网页工作台桥：实例状态/启停/重启/日志/账号控制、面板账号脱敏列表 `panel-accounts` 与供应商同步 `link-panel-account`（明文 key 仅后端流转），以及把 `/minimax-desktop`、`/mavis`、`/archon` 的 HTTP 与 SSE 经 `desktopService/transport` 帧隧道转给 `mcode app-server --stdio` 子进程；机器票硬封闭（`AgentScopes.forbidden`），仅浏览器会话 + 开发者提权 PROXY，紧急停机冻结（`POST .../stop` 例外） |
 | `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口（版本锁 `versionLocked`、Pi SDK 升级、内联设置） |
 | `/api/pi-native/*` | `PiNativeApiServlet` | 原生 Pi 工作台：info、默认 `agegr` 的流式反代子路径 `/agegr/api/*`（含 SSE/上传下载）、启停/重启、默认模型、key/provider、工作区；`legacy` 经典版用 bootstrap、`command` 与 SSE `/events`，另有兼容 `/ws/pi-native/{id}` |
 | `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/`archive` 归档/`pin` 置顶/`undo` 撤回/`fork` 分叉/消息/审批/问答/计划/授权、`present` 交付清单与 `/artifact-file` 下载、`/artifact-preview` 预览、附件与 SSE `stream`、Web Shell 终端票据 |

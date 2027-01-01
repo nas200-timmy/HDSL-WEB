@@ -33,7 +33,7 @@ const SUGGESTIONS = [
 ];
 
 function ToolCard({ tool }: { tool: ToolCallItem }) {
-  const [open, setOpen] = useState(tool.status !== 2);
+  const [open, setOpen] = useState(false);
   const summary = toolSummary(tool.args);
   const running = tool.status === 1 || tool.status === 4 || tool.status === 5;
   return (
@@ -79,11 +79,8 @@ function AssistantBubble({
   streaming: boolean;
   onFork: () => void;
 }) {
-  const [thinkOpen, setThinkOpen] = useState(streaming && !msg.text);
+  const [thinkOpen, setThinkOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (streaming && !msg.text) setThinkOpen(true);
-  }, [streaming, msg.text]);
 
   if (msg.kind && (msg.kind.startsWith("compaction") || msg.kind.startsWith("review"))) {
     const label = msg.kind === "compaction_start" ? "正在压缩上下文…"
@@ -108,7 +105,7 @@ function AssistantBubble({
           <div className="mm-think-block">
             <button type="button" className="mm-think-toggle" onClick={() => setThinkOpen((v) => !v)}>
               <LightbulbIcon size={15} />
-              <span>思考过程 · {msg.thinkingMs ? `${(msg.thinkingMs / 1000).toFixed(1)} 秒 · ` : ""}{msg.thinking.length} 字</span>
+              <span>{streaming && !msg.text ? "思考中" : "思考过程"} · {msg.thinkingMs ? `${(msg.thinkingMs / 1000).toFixed(1)} 秒 · ` : ""}{msg.thinking.length} 字</span>
               <span className={`mm-caret${thinkOpen ? " open" : ""}`}>›</span>
             </button>
             {thinkOpen && <div className="mm-think-body">{msg.thinking}</div>}

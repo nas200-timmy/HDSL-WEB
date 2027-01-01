@@ -239,8 +239,13 @@ export function MinimaxSidebar(props: Props) {
           <div className="mm-account-info">
             <div className="mm-account-name">{loggedIn ? "MiniMax 账号已登录" : "未登录账号"}</div>
             <div className="mm-account-sub">
-              {(account?.region || "cn") === "global" ? "国际版" : "国内版"}
-              {account?.state === "authorizing" ? " · 等待授权" : ""}
+              {account?.state === "authorizing"
+                ? "等待浏览器授权中"
+                : account?.state === "reauthentication_required"
+                  ? "登录已过期，需重新授权"
+                  : account?.state === "temporarily_unavailable"
+                    ? "状态暂不可用"
+                    : `${(account?.region || "cn") === "global" ? "国际版" : "国内版"} · 登录态持久保存`}
             </div>
           </div>
           {loggedIn ? (

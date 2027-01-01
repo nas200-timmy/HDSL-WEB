@@ -159,3 +159,23 @@ export interface ModelProviderItem {
   baseUrl: string;
   raw: Record<string, unknown>;
 }
+
+export interface PanelAccountOption {
+  key: string;
+  label: string;
+  vendor: string;
+  protocol: string;
+  baseUrl: string;
+  maskedKey: string;
+  models: string[];
+  defaultModel: string;
+}
+
+export interface LinkPanelAccountResult {
+  ok: boolean;
+  synced: number;
+  failed: number;
+  providerId?: string;
+  modelId?: string;
+  errors: string[];
+}

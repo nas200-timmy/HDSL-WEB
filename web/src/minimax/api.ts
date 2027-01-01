@@ -1,5 +1,6 @@
 import { withBase } from "../base";
 import { isElevationRequired, requestDeveloperPassword } from "../elevation";
+import type { LinkPanelAccountResult, PanelAccountOption } from "./types";
 
 export class MinimaxApiError extends Error {
   status: number;
@@ -71,6 +72,8 @@ export interface MinimaxApi {
   put: <T = unknown>(path: string, body?: unknown) => Promise<T>;
   patch: <T = unknown>(path: string, body?: unknown) => Promise<T>;
   del: <T = unknown>(path: string) => Promise<T>;
+  panelAccounts: () => Promise<PanelAccountOption[]>;
+  linkPanelAccount: (accountKey?: string, modelId?: string) => Promise<LinkPanelAccountResult>;
   streamSse: (
     method: "GET" | "POST",
     path: string,
@@ -239,6 +242,15 @@ export function createMinimaxApi(instanceId: string): MinimaxApi {
     put: (path, body) => upstream("PUT", path, body ?? {}),
     patch: (path, body) => upstream("PATCH", path, body ?? {}),
     del: (path) => upstream("DELETE", path),
+    panelAccounts: async () => {
+      const r = await request<{ accounts?: PanelAccountOption[] }>("GET", `${root}/panel-accounts`);
+      return Array.isArray(r.accounts) ? r.accounts : [];
+    },
+    linkPanelAccount: (accountKey, modelId) =>
+      request("POST", `${root}/link-panel-account`, {
+        ...(accountKey ? { accountKey } : {}),
+        ...(modelId ? { modelId } : {}),
+      }),
     streamSse,
   };
 }

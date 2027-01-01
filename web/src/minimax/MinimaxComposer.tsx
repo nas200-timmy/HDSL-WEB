@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AttachFileIcon, BoltIcon, CheckIcon, CloseIcon, KeyboardArrowDownIcon, SearchIcon } from "../components/icons";
+import { AttachFileIcon, CloseIcon } from "../components/icons";
 import { toast } from "../store";
-import type { ModelInfo } from "./types";
+import type { ModelInfo, PanelAccountOption } from "./types";
 import { ContextRing, PillDropdown } from "./MinimaxUi";
+import { MinimaxModelPicker } from "./MinimaxModelPicker";
 
 export interface PendingAttachment {
   id: string;
@@ -26,6 +27,10 @@ interface Props {
   permissionOptions: { value: string; label: string }[];
   onPermissionModeChange: (mode: string) => void;
   onSelectModel: (m: ModelInfo, extra?: Record<string, unknown>) => Promise<void>;
+  panelAccounts: PanelAccountOption[];
+  onSelectPanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
+  onSyncAllPanelAccounts: () => Promise<void>;
+  onOpenProviders: () => void;
   contextUsed?: number;
   contextWindow?: number;
   text: string;
@@ -40,8 +45,6 @@ interface Props {
 
 export function MinimaxComposer(props: Props) {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [modelSearch, setModelSearch] = useState("");
   const [modelBusy, setModelBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -128,22 +131,10 @@ export function MinimaxComposer(props: Props) {
     setModelBusy(true);
     try {
       await props.onSelectModel(m, extra);
-      setModelMenuOpen(false);
     } finally {
       setModelBusy(false);
     }
   };
-
-  const filteredModels = useMemo(() => {
-    const q = modelSearch.trim().toLowerCase();
-    return props.models.filter((m) => {
-      if (!m.enabled) return false;
-      if (!q) return true;
-      return m.displayName.toLowerCase().includes(q)
-        || m.modelId.toLowerCase().includes(q)
-        || m.providerName.toLowerCase().includes(q);
-    });
-  }, [props.models, modelSearch]);
 
   const effortOptions = props.currentModel?.effortOptions ?? [];
 
@@ -215,56 +206,16 @@ export function MinimaxComposer(props: Props) {
             onChange={props.onPermissionModeChange}
           />
 
-          <div className="mm-model-picker">
-            <button type="button" className="mm-model-btn" onClick={() => setModelMenuOpen((v) => !v)} title="切换模型">
-              <BoltIcon size={14} />
-              <span className="mm-model-btn-text">{props.currentModel ? props.currentModel.displayName : "选择模型"}</span>
-              <KeyboardArrowDownIcon size={14} />
-            </button>
-            {modelMenuOpen && (
-              <>
-                <div className="mm-pop-backdrop" onClick={() => setModelMenuOpen(false)} />
-                <div className="mm-model-menu">
-                  <div className="mm-model-search">
-                    <SearchIcon size={14} />
-                    <input
-                      autoFocus
-                      type="text"
-                      value={modelSearch}
-                      placeholder="搜索模型或供应商"
-                      onChange={(e) => setModelSearch(e.target.value)}
-                    />
-                  </div>
-                  <div className="mm-model-list">
-                    {filteredModels.length === 0 && <div className="mm-empty-small">无匹配模型（可在「模型供应商」中添加）</div>}
-                    {filteredModels.map((m) => {
-                      const isSel = props.currentModel?.providerId === m.providerId
-                        && props.currentModel?.modelId === m.modelId;
-                      return (
-                        <button
-                          type="button"
-                          key={`${m.providerId}/${m.modelId}`}
-                          className={`mm-model-item${isSel ? " selected" : ""}`}
-                          disabled={modelBusy}
-                          onClick={() => void chooseModel(m, m.variant ? { variant: m.variant } : undefined)}
-                        >
-                          <div className="mm-model-item-text">
-                            <div className="mm-model-item-name">{m.displayName || m.modelId}</div>
-                            <div className="mm-model-item-sub">{m.providerName} · {m.modelId}</div>
-                          </div>
-                          <div className="mm-model-tags">
-                            {(m.effortOptions.length > 0 || m.thinkingMode) && <span className="mm-mini-tag">思考</span>}
-                            {m.imageInput && <span className="mm-mini-tag">图</span>}
-                            {isSel && <CheckIcon size={15} />}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
+          <MinimaxModelPicker
+            models={props.models}
+            panelAccounts={props.panelAccounts}
+            currentModel={props.currentModel}
+            busy={modelBusy}
+            onSelectRuntime={(m) => chooseModel(m, m.variant ? { variant: m.variant } : undefined)}
+            onSelectPanelModel={props.onSelectPanelModel}
+            onSyncAllPanelAccounts={props.onSyncAllPanelAccounts}
+            onOpenProviders={props.onOpenProviders}
+          />
 
           {effortOptions.length > 0 && (
             <PillDropdown
@@ -317,6 +268,8 @@ export function MinimaxComposer(props: Props) {
 
 function effortLabel(opt: string): string {
   switch (opt) {
+    case "default":
+      return "默认";
     case "off":
     case "none-thinking":
       return "思考·关";

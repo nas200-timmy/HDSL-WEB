@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "@rc-component/qrcode";
 import {
   ArrowBackIcon,
+  BoltIcon,
   CloseIcon,
   DockToRightIcon,
   MenuIcon,
@@ -37,6 +38,7 @@ import {
 import type {
   AccountState,
   MessageItem,
+  PanelAccountOption,
   ModelInfo,
   PermissionItem,
   QuestionItem,
@@ -73,6 +75,23 @@ function asMinimaxStatus(raw: unknown): MinimaxServerStatus {
   };
 }
 
+function readSessionPicks(instanceId: string): Record<string, { providerId: string; modelId: string; displayName: string }> {
+  try {
+    const raw = localStorage.getItem(`mm.sessionPicks.${instanceId}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionPicks(instanceId: string, value: Record<string, { providerId: string; modelId: string; displayName: string }>): void {
+  try {
+    localStorage.setItem(`mm.sessionPicks.${instanceId}`, JSON.stringify(value));
+  } catch {
+    // 忽略隐私模式存储失败。
+  }
+}
+
 function listFrom(raw: unknown, keys: string[]): Record<string, unknown>[] {
   if (Array.isArray(raw)) return raw.map(rec);
   const o = rec(raw);
@@ -93,6 +112,7 @@ export function MinimaxWorkbench() {
   const [startError, setStartError] = useState("");
   const [account, setAccount] = useState<AccountState | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [panelAccounts, setPanelAccounts] = useState<PanelAccountOption[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -160,13 +180,24 @@ export function MinimaxWorkbench() {
     return s;
   }, []);
 
-  const loadModels = useCallback(async () => {
+  const loadModels = useCallback(async (): Promise<ModelInfo[]> => {
     try {
       const r = await api.get("/minimax-desktop/api/v1/models/list");
       const list = listFrom(r, ["models"]).map(normalizeModel).filter((m) => m.modelId);
       if (mountedRef.current) setModels(list);
+      return list;
     } catch {
       // 运行时未就绪或模型服务暂不可用时保留旧列表。
+      return [];
+    }
+  }, [api]);
+
+  const loadPanelAccounts = useCallback(async () => {
+    try {
+      const list = await api.panelAccounts();
+      if (mountedRef.current) setPanelAccounts(list);
+    } catch {
+      // 面板账户列表不可用时保留旧列表。
     }
   }, [api]);
 
@@ -281,10 +312,11 @@ export function MinimaxWorkbench() {
   const bootstrapAfterStart = useCallback(() => {
     void loadAccount();
     void loadModels();
+    void loadPanelAccounts();
     void loadSessions();
     void loadPermissionOptions();
     void loadPermissions();
-  }, [loadAccount, loadModels, loadSessions, loadPermissionOptions, loadPermissions]);
+  }, [loadAccount, loadModels, loadPanelAccounts, loadSessions, loadPermissionOptions, loadPermissions]);
 
   const startRuntime = useCallback(async (region?: string) => {
     setStartError("");
@@ -494,15 +526,47 @@ export function MinimaxWorkbench() {
   }, [phase, api, loadAccount, loadModels, loadPermissions, loadSessions, loadMessages, markRunning, normalizeStatusAndCache, handleQuestionnaireEvent]);
 
 
-  // 选中会话后同步当前选中模型标记。
-  const currentModel = useMemo(() => {
-    return models.find((m) => m.selected) ?? models.find((m) => m.enabled) ?? models[0] ?? null;
-  }, [models]);
+  const [sessionPicks, setSessionPicks] = useState<Record<string, { providerId: string; modelId: string; displayName: string }>>(
+    () => readSessionPicks(instanceId),
+  );
+  useEffect(() => { setSessionPicks(readSessionPicks(instanceId)); }, [instanceId]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.sessionId === activeSessionId) ?? null,
     [sessions, activeSessionId],
   );
+
+  // 模型按钮显示优先级：本会话刚选模型 > 会话自身 effective_model > 全局默认 selected。
+  const currentModel = useMemo(() => {
+    if (activeSessionId && sessionPicks[activeSessionId]) {
+      const p = sessionPicks[activeSessionId];
+      const found = models.find((m) => m.providerId === p.providerId && m.modelId === p.modelId);
+      if (found) return found;
+      return {
+        providerId: p.providerId,
+        modelId: p.modelId,
+        displayName: p.displayName || p.modelId,
+        providerName: "",
+        providerKind: "",
+        selected: false,
+        variant: "",
+        supportedVariants: [],
+        effortOptions: [],
+        thinkingMode: "",
+        contextLimit: 0,
+        maxOutputTokens: 0,
+        imageInput: false,
+        enabled: true,
+      };
+    }
+    if (activeSession?.effectiveModel) {
+      const eff = activeSession.effectiveModel;
+      const found = models.find((m) => m.modelId === eff || `${m.providerId}/${m.modelId}` === eff || eff.endsWith("/" + m.modelId));
+      if (found) return found;
+    }
+    return models.find((m) => m.selected) ?? models.find((m) => m.enabled) ?? models[0] ?? null;
+  }, [models, activeSessionId, sessionPicks, activeSession]);
+
   const messages = activeSessionId ? cache[activeSessionId] ?? [] : [];
   const isRunning = activeSessionId ? Boolean(runningIds[activeSessionId]) : false;
 
@@ -706,6 +770,14 @@ export function MinimaxWorkbench() {
       if (extra) Object.assign(body, extra);
       else if (m.variant) body.variant = m.variant;
       await api.post("/minimax-desktop/api/v1/models/select", body);
+      if (activeSessionId) {
+        const sid = activeSessionId;
+        setSessionPicks((prev) => {
+          const next = { ...prev, [sid]: { providerId: m.providerId, modelId: m.modelId, displayName: m.displayName || m.modelId } };
+          writeSessionPicks(instanceId, next);
+          return next;
+        });
+      }
       await loadModels();
     } catch (e) {
       toast("error", "切换模型失败：" + (e as Error).message);
@@ -902,22 +974,90 @@ export function MinimaxWorkbench() {
     }
   };
 
-  // 登录弹窗打开且处于授权中时轮询账号状态，登录成功自动关闭弹窗并刷新模型。
+  // 登录弹窗打开时高频轮询账号状态：登录成功自动关闭；失败或授权码过期给出明确提示。
   useEffect(() => {
     if (!loginModalOpen) return;
     const t = window.setInterval(() => {
+      if (loginPrompt && loginPrompt.expiresAtMs > 0 && loginPrompt.expiresAtMs < Date.now()) {
+        setLoginPrompt(null);
+        setLoginError("授权码已过期，请重新点击「开始授权登录」。");
+        return;
+      }
       void loadAccount().then((a) => {
-        if (a && isAccountLoggedIn(a)) {
+        if (!a) return;
+        if (isAccountLoggedIn(a)) {
           setLoginModalOpen(false);
           setLoginPrompt(null);
+          setLoginError("");
           void loadModels();
           void loadSessions();
-          toast("success", "MiniMax 账号登录成功");
+          toast("success", "MiniMax 账号登录成功，登录态已保存在实例目录中");
+          return;
+        }
+        if (loginPrompt && a.state !== "authorizing" && a.failure) {
+          setLoginPrompt(null);
+          setLoginError(a.failure.message || "授权未完成，请重试。");
         }
       });
-    }, 2000);
+    }, 1500);
     return () => window.clearInterval(t);
-  }, [loginModalOpen, loadAccount, loadModels, loadSessions]);
+  }, [loginModalOpen, loginPrompt, loadAccount, loadModels, loadSessions]);
+
+  const handleSelectPanelModel = async (accountKey: string, modelId: string): Promise<boolean> => {
+    try {
+      await ensureServerReady();
+      const res = await api.linkPanelAccount(accountKey, modelId);
+      if (!res.providerId) {
+        toast("error", res.errors.length > 0 ? res.errors.join("；") : "接入面板账号失败");
+        await loadModels();
+        return false;
+      }
+      const fresh = await loadModels();
+      const targetId = res.modelId || modelId;
+      const found = fresh.find((m) => m.providerId === res.providerId && m.modelId === targetId);
+      const target: ModelInfo = found ?? {
+        providerId: res.providerId,
+        modelId: targetId,
+        displayName: targetId,
+        providerName: panelAccounts.find((a) => a.key === accountKey)?.label || "面板账号",
+        providerKind: "custom",
+        selected: false,
+        variant: "",
+        supportedVariants: [],
+        effortOptions: [],
+        thinkingMode: "",
+        contextLimit: 0,
+        maxOutputTokens: 0,
+        imageInput: false,
+        enabled: true,
+      };
+      await handleSelectModel(target);
+      await loadPanelAccounts();
+      toast("success", `已使用面板账号切换到 ${targetId}`);
+      return true;
+    } catch (e) {
+      toast("error", "接入面板账号失败：" + (e as Error).message);
+      return false;
+    }
+  };
+
+  const handleSyncAllPanelAccounts = async (): Promise<void> => {
+    try {
+      await ensureServerReady();
+      const res = await api.linkPanelAccount();
+      await loadModels();
+      await loadPanelAccounts();
+      if (res.failed > 0) {
+        toast("info", `同步完成：成功 ${res.synced} 个、失败 ${res.failed} 个${res.errors[0] ? "（" + res.errors[0] + "）" : ""}`);
+      } else if (res.synced === 0) {
+        toast("info", "面板账户列表为空，请先在面板「账户管理」中添加 API 账号");
+      } else {
+        toast("success", `已将 ${res.synced} 个面板账号同步为 MiniMax 模型供应商`);
+      }
+    } catch (e) {
+      toast("error", "同步面板账号失败：" + (e as Error).message);
+    }
+  };
 
   const handleLogout = async () => {
     try {
@@ -1048,9 +1188,17 @@ export function MinimaxWorkbench() {
           {!loggedIn && !noticeBannerClosed && phase === "ready" && (
             <div className="mm-account-notice">
               <span className="mm-account-notice-text">
-                尚未登录 MiniMax 账号：可登录使用 Token Plan，也可直接配置自定义 API 模型（BYOK）开始任务。
+                {account?.state === "authorizing"
+                  ? "正在等待 MiniMax 官方授权，可在浏览器完成授权后自动进入登录态。"
+                  : account?.state === "reauthentication_required"
+                    ? `MiniMax 登录需要重新授权${account.failure?.message ? "（" + account.failure.message + "）" : "（令牌已失效或授权范围变更）"}`
+                    : account?.state === "temporarily_unavailable"
+                      ? "账号状态暂时不可用（稍后自动重试），也可先使用 BYOK / 面板账号模型。"
+                      : "尚未登录 MiniMax 账号：可登录使用 Token Plan，也可接入面板已有模型账号或自定义 API。"}
               </span>
-              <button type="button" className="mm-link-btn" onClick={openLoginModal}>登录账号</button>
+              <button type="button" className="mm-link-btn" onClick={openLoginModal}>
+                {account?.state === "authorizing" ? "继续授权" : account?.state === "reauthentication_required" ? "重新登录" : "登录账号"}
+              </button>
               <button type="button" className="mm-link-btn" onClick={() => openSettings("providers")}>配置模型</button>
               <button type="button" className="mm-inline-x" onClick={() => setNoticeBannerClosed(true)} title="收起提示">
                 <CloseIcon size={14} />
@@ -1092,6 +1240,10 @@ export function MinimaxWorkbench() {
             permissionOptions={permissionOptions}
             onPermissionModeChange={(m) => void handlePermissionMode(m)}
             onSelectModel={handleSelectModel}
+            panelAccounts={panelAccounts}
+            onSelectPanelModel={handleSelectPanelModel}
+            onSyncAllPanelAccounts={handleSyncAllPanelAccounts}
+            onOpenProviders={() => openSettings("providers")}
             contextUsed={contextInfo.used}
             contextWindow={contextInfo.total}
             text={composerText}
@@ -1150,16 +1302,47 @@ export function MinimaxWorkbench() {
             toast("error", "停止后端运行时失败：" + (e as Error).message);
           }
         }}
-        onModelsChanged={loadModels}
+        onModelsChanged={async () => { await loadModels(); }}
       />
 
-      <MmModal open={loginModalOpen} title="登录 MiniMax 账号" onClose={() => setLoginModalOpen(false)}>
+      <MmModal
+        open={loginModalOpen}
+        title="MiniMax 账号"
+        onClose={() => setLoginModalOpen(false)}
+        footer={
+          <>
+            {loginPrompt && (
+              <button
+                type="button"
+                className="mm-btn mm-btn-ghost"
+                onClick={() => {
+                  const lid = loginPrompt.loginId;
+                  setLoginPrompt(null);
+                  void api.control("account/login/cancel", lid ? { loginId: lid } : {}).then(() => loadAccount()).catch(() => {});
+                  setLoginError("");
+                }}
+              >
+                取消授权
+              </button>
+            )}
+            <button type="button" className="mm-btn mm-btn-secondary" onClick={() => setLoginModalOpen(false)}>关闭</button>
+          </>
+        }
+      >
         <div className="mm-login-body">
-          <p className="mm-dialog-note">使用 MiniMax 国内版或国际版账号授权登录（支持 Token Plan 额度）。授权在官方页面完成，面板不接触你的密码。</p>
-          <div className="mm-field-label">账号区服</div>
-          <div className="mm-btn-row">
-            <button type="button" className={`mm-btn ${loginRegion === "cn" ? "mm-btn-primary" : "mm-btn-secondary"}`} onClick={() => setLoginRegion("cn")}>国内版</button>
-            <button type="button" className={`mm-btn ${loginRegion === "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} onClick={() => setLoginRegion("global")}>国际版</button>
+          <div className="mm-login-brand">
+            <div className="mm-hero-icon"><BoltIcon size={26} /></div>
+            <div className="mm-login-brand-title">MiniMax Code</div>
+            <div className="mm-login-brand-sub">登录后即可开始使用</div>
+          </div>
+          <p className="mm-dialog-note" style={{ textAlign: "center" }}>
+            使用 MiniMax 官方 OAuth 授权（支持 Token Plan）。登录态保存在实例持久目录中，重启或重建容器不会丢失。
+          </p>
+          <div className="mm-login-region-row">
+            <div className="mm-segmented">
+              <button type="button" className={`mm-seg-btn${loginRegion === "cn" ? " active" : ""}`} onClick={() => setLoginRegion("cn")}>国内版</button>
+              <button type="button" className={`mm-seg-btn${loginRegion === "global" ? " active" : ""}`} onClick={() => setLoginRegion("global")}>国际版</button>
+            </div>
           </div>
 
           {loginPrompt ? (
@@ -1167,16 +1350,16 @@ export function MinimaxWorkbench() {
               <div className="mm-login-qr">
                 <QRCodeSVG value={loginPrompt.url} size={190} level="M" marginSize={2} />
               </div>
-              <div className="mm-muted-text" style={{ textAlign: "center" }}>用浏览器/手机扫码，或点击下方按钮打开授权页</div>
+              <div className="mm-muted-text" style={{ textAlign: "center" }}>等待授权中…扫码或在新窗口打开官方页面完成登录</div>
               {loginPrompt.userCode && <div className="mm-user-code">授权码：{loginPrompt.userCode}</div>}
               <a className="mm-btn mm-btn-primary mm-login-open-link" href={loginPrompt.url} target="_blank" rel="noopener noreferrer">打开官方授权页</a>
             </div>
           ) : (
             <button type="button" className="mm-btn mm-btn-primary mm-login-start-btn" disabled={loginStarting} onClick={() => void startLoginFlow()}>
-              {loginStarting ? "正在请求授权…" : "开始授权登录"}
+              {loginStarting ? "正在请求授权…" : "登录"}
             </button>
           )}
-          {loginError && <div className="mm-error-inline">{loginError}</div>}
+          {loginError && <div className="mm-error-inline" style={{ textAlign: "center" }}>{loginError}</div>}
         </div>
       </MmModal>
 

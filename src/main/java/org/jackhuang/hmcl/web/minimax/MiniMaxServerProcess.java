@@ -288,7 +288,7 @@ public final class MiniMaxServerProcess {
         if (!Files.isRegularFile(entry)) {
             throw new IOException("MiniMax Code 入口文件不存在：" + entry + "，请先安装或升级该实例");
         }
-        Path dataDir = home.resolve(".minimax");
+        Path dataDir = home.resolve(".minimax").toAbsolutePath().normalize();
         Files.createDirectories(dataDir);
         Files.createDirectories(workspace);
         DshNodeRuntime runtime = BrandTui.node(packageDir, Brand.MINIMAX);

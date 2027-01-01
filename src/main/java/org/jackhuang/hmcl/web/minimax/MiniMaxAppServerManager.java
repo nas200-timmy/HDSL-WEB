@@ -107,6 +107,10 @@ public final class MiniMaxAppServerManager {
         return instanceManager.find(instanceId);
     }
 
+    public Path instanceRootPath(String instanceId) {
+        return brandRoot.resolve("instances").resolve(instanceId);
+    }
+
     public @Nullable MiniMaxServerProcess getRunning(String instanceId) {
         MiniMaxServerProcess server = servers.get(instanceId);
         if (server != null && !server.isRunning()) {
@@ -157,10 +161,13 @@ public final class MiniMaxAppServerManager {
                 Files.createDirectories(workspace);
                 Privileges.prepareAgentDirectory(home, Privileges.AGENT_SHARED_DIRECTORY);
                 Privileges.prepareAgentDirectory(workspace, Privileges.AGENT_SHARED_DIRECTORY);
-                Path dataDir = home.resolve(".minimax");
-                if (Files.isDirectory(dataDir)) {
-                    Privileges.prepareAgentDirectory(dataDir, Privileges.AGENT_SHARED_DIRECTORY);
-                }
+                Path dataDir = home.resolve(".minimax").toAbsolutePath().normalize();
+                Files.createDirectories(dataDir);
+                // OAuth Core requires the auth subtree owned by child uid and 0700 dirs / 0600 files;
+                // reconcile path-hashed record keys and hand auth/ to AGENT_UID without mode damage.
+                Privileges.prepareAgentDirectory(dataDir, Privileges.AGENT_PRIVATE_DIRECTORY);
+                MiniMaxAuthPersistence.prepare(dataDir);
+                Privileges.handTreeToAgent(dataDir.resolve("auth"));
             } catch (IOException e) {
                 LOG.warning("Could not prepare MiniMax instance dirs for " + instanceId + ": " + e.getMessage());
             }

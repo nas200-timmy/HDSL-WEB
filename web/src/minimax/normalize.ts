@@ -286,5 +286,7 @@ export function normalizeAccount(raw: unknown): AccountState {
 
 export function isAccountLoggedIn(a: AccountState | null): boolean {
   if (!a) return false;
-  return !["login_required", "unauthenticated", "logged_out"].includes(a.state) && !a.pendingLogin;
+  // Upstream DesktopSshAccount.state 精确枚举：login_required / authorizing /
+  // authenticated / reauthentication_required / temporarily_unavailable。
+  return a.state === "authenticated";
 }

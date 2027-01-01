@@ -12,6 +12,7 @@ import {
   normalizePermission,
   normalizeQuestionnaire,
   normalizeSession,
+  isAccountLoggedIn,
 } from "../src/minimax/normalize.ts";
 
 test("上游 snake_case wire 字段正确归一化", () => {
@@ -148,4 +149,13 @@ test("SSE 帧解析识别流式块、完整消息、[DONE] 与终态", () => {
 
   const heartbeat = interpretSseData(JSON.stringify({ data_json: JSON.stringify({ type: 10 }) }));
   assert.equal(heartbeat.kind, "noop");
+});
+
+test("MiniMax OAuth 账号状态严格按官方 state 判定（reauthentication_required 不算已登录）", () => {
+  assert.equal(isAccountLoggedIn({ state: "authenticated", generation: 1 }), true);
+  assert.equal(isAccountLoggedIn({ state: "login_required", generation: 0 }), false);
+  assert.equal(isAccountLoggedIn({ state: "authorizing", generation: 1 }), false);
+  assert.equal(isAccountLoggedIn({ state: "reauthentication_required", generation: 1 }), false);
+  assert.equal(isAccountLoggedIn({ state: "temporarily_unavailable", generation: 1 }), false);
+  assert.equal(isAccountLoggedIn(null), false);
 });

@@ -825,7 +825,7 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
   `web/dist` → jar `/web/`。视觉参考官方桌面端设计 token（`.light`/`.dark` 语义色：浅灰 `#F5F5F5` 侧栏、白底主区、
   中性灰用户气泡、近黑 `#171717` 主按钮、暗色反转白按钮、`#0094FC` 强调蓝），自带 `MmModal`/`MmConfirm`/`PillDropdown`
   等自有控件，不引用面板 `--monet-*` 或 Rescue 外观组件。外观偏好独立存于 `localStorage` 键 `minimax.appearance.v1`
-  （明暗模式、强调色、可选壁纸开关、壁纸可见度、表面不透明度、磨砂模糊半径），壁纸默认关闭。浏览器兼容与面板其它页面同一底线（Chrome 109 / FF 115，进 `/plain` 规则不变）。
+  （明暗模式、强调色、可选壁纸开关、壁纸可见度、表面不透明度、磨砂模糊半径），壁纸默认关闭。思考过程与工具调用卡片默认自动收起（只显示摘要行与运行状态），手动展开后状态按块保持。浏览器兼容与面板其它页面同一底线（Chrome 109 / FF 115，进 `/plain` 规则不变）。
 - **后端桥**：`MiniMaxAppServerManager`（`/api/minimax/*` → `MiniMaxWebApiServlet`）按实例用
   `Privileges.agentProcessBuilder` 启动 `node cli.js app-server --stdio --data-dir <home>/.minimax ...`。
   外层是换行 JSON-RPC，业务走 `desktopService/transport` 帧隧道（`streamWindow` 流控逐块回 `stream-credit`）。
@@ -837,6 +837,17 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
   进程空闲 30 分钟且无活动流时由回收器自动停止。紧急停机时装配期钩子会调用 `stopAllRunning` 回收全部运行中的
   `app-server`，停机期间工作台的写操作与 HTTP 隧道冻结，唯独 `POST /api/minimax/{id}/stop` 仍放行（只停不启，
   `MiniMaxWebApiServlet` 与前置 `DeveloperGuardFilter` 口径一致）。
+- **OAuth 登录持久化**：登录状态按官方 `account/read` 的 `state === "authenticated"` 严格判定（`reauthentication_required`
+  等状态给出对应提示与重新授权入口，不算已登录）。上游 `auth.json` 的凭据键含「`--data-dir` 绝对路径」的 SHA-256 哈希，
+  容器重建/目录迁移后路径变化会导致旧凭据失配；`MiniMaxAuthPersistence` 在启动前固定 `--data-dir` 为规范化绝对路径
+  `<home>/.minimax`（权限 0700），若记录唯一且不含当前键则把原凭据键原子迁移到当前键（不改 token 值，保留 0600 与原 uid/gid），
+  并把 `auth/` 树属主交接给运行实例的 agent 用户，使重启/目录迁移以及同路径下的 TUI 与工作台切换都不丢登录。
+- **面板账号桥**：`GET /api/minimax/{id}/panel-accounts` 与 `POST .../link-panel-account`（body `{accountKey?, modelId?}`，
+  `accountKey` 省略即同步全部）把面板账户存储（与聊天页同源）中的 API 账号同步为 MiniMax 的自定义模型供应商
+  （`/minimax-desktop/api/v1/model-providers/user/create|update`，按协议映射 `anthropic-messages`/`openai-completions` 等）。
+  明文 API Key 只在后端 Java 侧读取并通过内网帧隧道提交给本实例运行时，两个接口对外响应只含 `maskedKey` 脱敏结果；
+  面板账号键到 MiniMax `provider_id` 的映射持久化在实例根目录 `minimax-panel-providers.json`，重复接入走 update 不会重复建供应商。
+  前端模型选择器为官方下拉样式（运行时模型按供应商分组、超量按系列细分、支持搜索与思考强度入口），内嵌「面板账号」区一键接入并选用。
 - **权限与问卷**：权限待办读 V2 原生 `/mavis/api/permission/requests`、回复走 `/mavis/api/permission/batch-reply`
   （`decision: allowOnce/allowAlways/deny`）；注意 `default` 模式下 `ls`/`touch` 等静态策略会快速放行或改写 mavis-trash，
   只有真正命中策略 `ask` 的命令（如 `node -e`、工作区外读取）才会弹审批卡，这是上游设计。问卷不依赖 0.8.9 未挂好的
