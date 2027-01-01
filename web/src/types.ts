@@ -820,11 +820,8 @@ export type WsEvent =
   | { type: "acp-finished"; instance: string; session: string; stopReason?: string }
   // 面板聊天（docs/chat.md §11）：只推事件，命令走 REST。
   | { type: "chat-turn-started"; sessionId: string; turnId: string; messageId: string; nodeId: string; attemptNo: number }
-  | { type: "chat-delta"; sessionId: string; turnId: string; seq: number; text: string }
-  | { type: "chat-reasoning"; sessionId: string; turnId: string; seq: number; text: string }
-  | { type: "chat-block"; sessionId: string; turnId: string; phase: "start" | "end"; blockType: string; seq: number }
+  | { type: "chat-parts"; sessionId: string; turnId: string; messageId?: string; seq: number; parts: ChatPart[]; text: string; reasoning: string }
   | { type: "chat-usage"; sessionId: string; turnId: string; input: number; output: number; context?: ChatContextUsage }
-  | { type: "chat-tool"; sessionId: string; turnId: string; tool?: "search" | "scrape" | "read_link" | "deepseek_web_search" | string; query: string; status: "running" | "done" | "failed" | string; provider?: string; hits?: number; sources?: ChatSearchResult }
   | { type: "chat-sources"; sessionId: string; turnId: string; sources: ChatSearchHit[] }
   | { type: "chat-title"; sessionId: string; turnId: string; title: string }
   | { type: "chat-turn-finished"; sessionId: string; turnId: string; messageId: string; status: string; finishReason: string; input?: number; output?: number }
@@ -1664,9 +1661,13 @@ export interface ChatBlock {
 
 /** 一轮里 thinking / tool_calls / tool 的时间线；普通协议用它分段渲染。 */
 export interface ChatPart {
-  type: "thinking" | "text" | "tool_calls" | "tool" | string;
+  type: "thinking" | "text" | "tool_calls" | "tool" | "notice" | string;
   text?: string;
   id?: string;
+  name?: string;
+  arguments?: string;
+  status?: string;
+  kind?: string;
   content?: string;
   startedAt?: number;
   endedAt?: number;

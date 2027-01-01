@@ -1268,10 +1268,15 @@ public final class ChatService {
                 JsonElement parsed = JsonParser.parseString(parts);
                 if (parsed.isJsonArray()) {
                     json.add("parts", parsed);
+                } else {
+                    json.add("parts", PartsPipeline.toJson(PartsPipeline.fromLegacy(message.content(), message.reasoning())));
                 }
+            } else {
+                // 老消息没有 parts_json 时现场派生（前端统一按 parts 渲染），不回写库
+                json.add("parts", PartsPipeline.toJson(PartsPipeline.fromLegacy(message.content(), message.reasoning())));
             }
         } catch (SQLException | RuntimeException ignored) {
-            // A malformed parts column must not take down the session response.
+            // A malformed parts column must not take down the whole session response.
         }
         json.addProperty("status", message.status());
         addNullable(json, "model", message.model());

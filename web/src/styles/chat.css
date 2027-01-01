@@ -4223,3 +4223,26 @@
     padding-right: 5px;
   }
 }
+
+.chat-part-notice {
+  margin: 4px 0 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.08);
+  color: var(--monet-on-surface-variant, #666);
+  font-size: 12px;
+  line-height: 1.5;
+  width: fit-content;
+}
+.chat-tool-output {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.08);
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

@@ -623,15 +623,17 @@ GET    /api/chat/backups
 
 ```text
 chat-turn-started  { sessionId, turnId, messageId, attemptNo }
-chat-delta         { sessionId, turnId, seq, text }
-chat-reasoning     { sessionId, turnId, seq, text }
+chat-parts         { sessionId, turnId, messageId, seq, parts, text, reasoning }
 chat-usage         { sessionId, turnId, input, output }
-chat-turn-finished { sessionId, turnId, status, finishReason }
+chat-sources       { sessionId, turnId, sources }
+chat-title         { sessionId, turnId, title }
+chat-turn-finished { sessionId, turnId, messageId, status, finishReason }
 chat-error         { sessionId, turnId, code, message, retryable }
 ```
 
 - 前端进入会话 `ws.addTopics(["chat:"+id])`，离开 `removeTopics`。
-- 每个事件带 `turnId` + `seq`；前端只认当前 turn，丢弃过期帧。
+- 每个事件带 `turnId`；`chat-parts` 带单调递增 `seq` 与当前 parts 的完整快照，前端直接整体替换 `live.parts`，不做字符串 delta 偏移拼接。
+- `chat-parts` 的 `parts` 在流式中来自 `PartsPipeline.preview` 纯函数快照；`finish` 落库前再推一次与落库内容完全一致的定稿 `parts` 随后发 `chat-turn-finished`，前端刷新快照与流式画面零跳动。旧的 `chat-delta`/`chat-reasoning`/`chat-tool`/`chat-block` 内容帧已废弃不再发送（`chat-sources` 仅维护引用角标来源映射）。
 - 断线重连后先 REST 拉会话快照，再订阅；WS 不回放。
 - 不在 WS 上做命令（发送/停止/编辑走 REST），减少 `WsGateway` 耦合。
 
@@ -647,20 +649,24 @@ web/src/pages/chat/
   Composer.tsx          输入区、附件、能力徽章、发送/停止、搜索源菜单
   ModelPicker.tsx       跨服务模型弹层（来源→品牌→模型树，折叠/隐藏/搜索/能力）
   ChatSettingsPage.tsx  独立二级页（个人资料/模型/联网搜索/数据与备份/安全与网络）
-  Timeline.tsx          思考/搜索时间线（普通协议与流式共用）
+  PartsView.tsx         统一 parts 渲染器（思考卡 / Markdown 正文段 / 自包含工具卡 / 提示行，流式与落库共用）
+  partsModel.ts         纯函数 parts 工具摘要/来源解析与回退派生（node --test 直接测）
+  useStreamText.ts      流式 Markdown 节流 hook
   AttachmentPreview.tsx 右侧附件预览栏（文本分页、CSV 表格、媒体原生渲染）
   attachmentPreviewSetting.ts  附件预览开关（localStorage，默认开启）
   AssistantDialog.tsx   助手管理
   Markdown.tsx          Markdown（GFM + sanitize + highlight + KaTeX + CodeBlock）与 StreamingMarkdown（分块 memo 流式渲染）
 ```
 
-### 12.1.1 时间线与附件预览
+### 12.1.1 统一 Parts 时间线与附件预览
 
-- `Timeline.tsx`：普通 OpenAI 协议把每轮 `thinking` / `tool_calls` / `tool` 折成步骤
-  （耗时、查询词、命中数、来源），所有步骤标题默认列出、正文各自折叠；流式时最后一段
-  思考默认展开。流式与历史消息共用同一组件，DeepSeek 官方协议继续用 `BlockTimeline`；
-  旧消息没有 `parts` 时回退到 `reasoning + tools`。
-- 展开/收起固定在行尾同一列，点击思考正文也能收起；消息宽度不随展开状态变化。
+- 所有助手消息以有序 `parts` 列表作为唯一渲染来源（落库 `parts_json`；旧行缺 `parts_json` 时后端 API 现场由 `content`/`reasoning` 派生兼容 parts），类型只有四种：
+  - `thinking`：`{type, id, text, durationMs?}` 思考段，独立成卡，流式最新段默认展开、结束同一帧收起；
+  - `text`：`{type, id, text}` 正文段，**同一条消息可以有多个按真实交错顺序排列的 text 段**，各自渲染为独立 Markdown 气泡，不再从整段 `content` 按前缀切割（旧 `ilTail` 前缀对账与 `Timeline.tsx`/`interleaved.ts`/`InterleavedTimeline.tsx` 已全部删除）；
+  - `tool`：自包含工具段 `{type, id, name, arguments, content, status, hits?, sources?, durationMs?}`，调用与结果在同一张卡内更新（`preparing`/`running`/`done`/`error`），不再拆 `tool_calls` + `tool` 两段再按 id 拼；
+  - `notice`：轻量提示行（如模型输出文本伪工具调用未被执行时的单行说明）。
+- 流式气泡与历史消息共用同一个 `PartsView.tsx`（`MessagePartsView`）：流式阶段 WS `chat-parts` 推完整 parts 快照，完成后 `refreshSession` 拉回的 `parts` 与流式末帧同构，渲染结果逐字一致。`content`/`reasoning` 字段仍由后端从 `parts` 派生（用于复制兜底、全文搜索与旧导出）。
+- `parts_json` 对所有助手轮次一律写入，不再受 `persistToolTrail` 开关或是否有工具调用限制（该设置字段保留兼容读写，不再决定上下文是否丢失工具轮次）。
 - `AttachmentPreview.tsx`：点附件在右侧预览栏打开，窄屏为覆盖式抽屉；文本按 64 Ki 字符
   分页调 `/text`，CSV 在预览层解析成表格（首屏 200 行 × 30 列），图片/音视频/PDF 用原生
   渲染和 `Range` 拖动进度。
@@ -1038,33 +1044,17 @@ POST   /api/chat/sessions               // body 带 assistantId
 - 图片走 `POST /anthropic/v1/files`，`file_id` 按附件缓存；文档仍走文本抽取，扩展模式
   不支持 document，先按文本发送。远程文件目前不做删除清理。
 
-### 21.4 按块时间线与 DSML 兼容
+### 21.4 Parts 时间线与伪工具文本处理
 
-- 会话 API 在消息里直接返回 `blocks_json`（`blocks` 字段）；完成的助手消息按
-  `thinking` / `server_tool_use` 的原始顺序渲染多段思考与搜索卡片，不再把整轮思考
-  拼成一段。
-- 流式新增 `chat-block` 事件：`phase=start|end`、`blockType=thinking`。前端在思考开始
-  时新建段落，服务端工具和下一段思考之间自然断开。
-- DeepSeek 在 OpenAI 兼容模式下偶尔把工具调用写成 DSML 文本。面板能解析就转成
-  `ToolCall` 并从正文剥离；解析失败或工具被禁用时返回明确错误，不再把调用指令或空消息
-  保存成答案。工具轮次用完时先降级为「无工具、基于已有结果作答」，仍为空才报
-  `tool_rounds_exhausted`。解析入口是 `ChatTurnManager.parseDsmlToolCalls` /
-  `dsmlCallsFromText`，有独立单测。
-- **广义伪工具调用统一治理（`PseudoToolCalls` + `recoverPseudoTools`）**：
-  - 识别范围：DSML（`calls` / `tool_calls`、全角/半角 1~2 根竖线、截断流）、`<tool_call><function=...>` /
-    `<function=...>`（含 `<parameter=q>`、JSON 参数体）、`<search><query>`，并将工具名归一为
-    搜索（`search_web` / `web_search` / `google_search` 等）或抓取（`scrape_web` / `web_fetch` 等）。
-  - **代码示例保护**：Markdown 代码围栏 ```` ``` ```` 与行内反引号内的标记不解析、不剥离，彻底杜绝误删讲解代码的回答。
-  - **分流策略**（统一在 `recoverPseudoTools`）：
-    1. 用户本轮开了搜索：若客户端 `turn.tools` 有对应工具，转成正常 `ToolCall` 执行；若未下发客户端工具
-       （如 DeepSeek 官方服务端协议、工具预算用完），代理执行搜索并以普通 `user` 资料消息回灌（兼容不支持
-       `role="tool"` 的协议），重灌独立计数上限 `pseudoRefills < 2`，避免死循环。
-    2. 用户本轮未开搜索：模型写顺手输出了搜索伪调用时，**绝不偷跑联网流量**，剥离标记并回灌提示模型基于
-       已有知识直接作答（同样最多重灌 2 次）。
-    3. 未知工具名伪块：剥掉标签保留已有自然语言正文；正文若被剥空则给出明确提示，不拿 XML 当答案。
-  - **流式扣留与精确补发**：`dsmlSafeEmitLength` 统一委托 `PseudoToolCalls.safeEmitLength`，同时扣住
-    `<tool_call`、`<function=`、`<search>` 起始片段（不在屏幕上闪过标签）；`releaseHeld` 改用清洗时精确计算的
-    `retainedHeld`（原 held 区间剔除被剥标记后的剩余文本），不再靠 `endsWith` 猜测导致漏字或重发标签。
+- 助手消息以有序 `parts`（`ChatPart`）渲染多段思考、正文、工具卡与提示行；`blocks_json`
+  只用于 DeepSeek 原生 API 回放签名块，不再驱动前端气泡渲染。
+- 流式内容统一通过 `chat-parts` 推送完整 `parts` 快照（不再发送 `chat-block`/`chat-delta` 等内容帧）；
+  思考与工具边界由 `TurnPartsBuilder` 在累积时自然切分。
+- 工具循环只执行协议原生 `tool_calls`/`tool_use`（含 DeepSeek 服务端工具块映射成的自包含工具段）。
+  模型把 DSML、`<tool_call>`、`<invoke>` 等调用写成正文 XML 时，不再解析执行、不代理搜索、不伪造
+  `user` 消息回灌；`PartsPipeline` 在预览和定稿时剥离代码区外的伪工具标签（定稿补一条 `notice` 提示段），
+  保护 Markdown 代码围栏与行内反引号内的示例。工具预算耗尽时直接降级作答，未开启的原生工具调用以
+  `status: error` 工具段呈现。
   - **源头提示词**：`ChatSearchService.declaration` 在未下发工具时附加 `noToolMarkupDeclaration`，
     明确禁止模型输出 DSML / `<tool_call>` 文本标记。
 
@@ -1081,15 +1071,17 @@ POST   /api/chat/sessions               // body 带 assistantId
   `latest_reminder` 与思考分段边界。
 - `ChatStoreTest`：预设种子、schema v4 侧数据、自动标题、Files API 缓存。
 - `ChatSettingsTest`：预设开关默认值、PATCH 与旧设置兼容。
-- `ChatTurnManagerDsmlTest`：全角/ASCII DSML、未知工具、文本中夹完整块的提取。
+- `TurnPartsBuilderTest` / `PartsPipelineTest`：交错 parts 累积、占位工具槽升级、预览/定稿纯函数、代码区保护、新旧回放配对。
+- `ChatMiniMaxMarkupIntegrationTest`：完整 REST → SSE 流式 → H2 落库 → 第二轮历史回放验证伪工具不执行不回灌、内联思考入思考列。
 - 真 key 已跑过请求校验阶段；`user.content` 形状与 `latest_reminder` 五段格式就是按
   服务端 422/400 反馈修正的。
 
-## 附录：伪工具调用与 MiniMax 内联思考标记清洗
+## 附录：Parts 消息内核与伪工具/内联思考处理（现行架构）
 
-模型在 OpenAI/Anthropic 兼容源下偶尔不走原生 `tool_calls`，而把调用或思考写进正文流。面板在 `ChatTurnManager` 入口和落库前统一处理：
+聊天内核已按「Provider 事件 → 有序 Parts 列表 → 预览/定稿纯函数」重构（借鉴 RikkaHub 的 `StreamChunkHandler` 与 `OutputMessageTransformer` 分层思想，代码为本仓库独立实现）：
 
-- **`<mm:think>` 内联思考**：`InlineThinkSplitter` 在正文流上跨 chunk 匹配 `<mm:think>`/`</mm:think>`（支持截断未闭合块），内部文本路由到 `reasoning` 思考字段，孤立的 `</mm:think>` 直接吞掉，绝不进答案 `content`。
-- **`<invoke>` 与残缺伪工具 XML**：`PseudoToolCalls` 除 DSML、`<tool_call>`、`<function=`、`<search>` 外，还识别标准/漏 `<` 的 `invoke name=`、`</invoke name=...>` 畸形开标签、未闭合 invoke 截断尾以及散落的 `</invoke>`、`<content>`/`</content>`、特定 `Model tried to call unavailable tool` `<error>` 噪音；Markdown 代码围栏与行内反引号内的示例不解析不剥离。流式 `safeEmitLength` 对这些完整起始标记和末尾半截前缀做扣留，防止「先闪一下 XML 再消失」。
-- **非搜索伪工具的纠偏回灌**：非搜索类伪工具（如 `shell_command`、`read`）在普通聊天页不可本地执行（不静默起 shell），`recoverPseudoTools` 剥离标记后在预算内（`pseudoRefills < 2`）走 `REFILL_UNSUPPORTED_TOOL` 回灌能力提示，要求模型直接回答用户原始请求；预算用尽才保留清洗后的干净文本或提示文案，绝不把整屏 XML 当答案落库。
-- **历史防污染**：`messages(...)`、`appendRecordedParts` 与 `deepseekAssistant` 回退正文统一用 `PseudoToolCalls.cleanForContext` 清洗存量脏历史，避免旧库里的畸形标签回喂模型自我强化。
+1. **唯一事实源 `ChatPart[]`**：`TurnPartsBuilder` 在单个回合内按真实到达顺序累积 `thinking` / `text` / `tool` 槽位；每次正文↔思考切换、工具边界或新一轮开始都会闭合当前段，因此交错顺序原样保留。H2 的 `content` 与 `reasoning` 列只是由 `PartsPipeline.derivedText` / `derivedReasoning` 单向派生的兼容列（搜索/复制/旧导出用），业务逻辑不再直接拼写这两列。`blocks_json` 仍只为 DeepSeek 原生 API 的历史签名块回放保留。
+2. **预览与定稿纯函数分离**：`PartsPipeline.preview(parts)` 对 `snapshot()` 的拷贝做无副作用的展示清理——拆出内联 `<think>`/`<mm:think>` 段为思考段、扣掉末尾半截未打完的标签前缀（`<inv`、`<mm:th` 等，代码区内不碰）、剥离已闭合的伪工具 XML；**绝不 trim 正文空格**以免吃掉跨 chunk 的词间空格。`PartsPipeline.finish(parts, interrupted)` 在生成结束时做定稿——保守拆出段首 `<think>` 与任意位置 `<mm:think>`（消息已有原生思考段时 `<think>` 不重复拆）、未闭合思考块全部归入思考段、代码区外的伪工具标签整体清除并替换为一条 `notice` 提示段、闭合未完成的工具槽。
+3. **伪工具只清洗、绝不执行、绝不伪造 `user` 回灌**：普通聊天只执行协议原生 `tool_calls` / `tool_use` 解码出的结构化工具（`search_web`/`scrape_web` 只读搜索工具），工具结果以原生 `tool` / `tool_result` 角色回传；模型把 `shell_command`、`read` 等调用写成正文 XML 时，`TurnPartsBuilder` 只累积原生工具调用，伪工具文本由 `PartsPipeline` 清理为提示段，不触发额外上游请求、不往上下文塞伪造的 user 提示消息。模型调了未开启的原生工具时，以 `status: error` 的工具段展示并结束本轮。
+4. **旧库数据与防污染**：老消息没有 `parts_json` 时由 `PartsPipeline.fromLegacy(content, reasoning)` 在读取时派生干净 parts（API 与历史回放统一走这里），不破坏原库记录；发送给模型的历史从 parts 经 `PartsPipeline.appendReplay` 重建（新自包含 `tool` 段按组还原成一条带多个 `tool_calls` 的 assistant 加紧随的 `tool` 消息；旧 `tool_calls` 格式段落由 legacy 分支兼容回放），再经既有 `ensureToolResultPairs` 兜底补齐缺失的 tool 结果，保证供应商不会因配对残缺返回 400，也不会把旧的脏 XML 重新喂给模型。
+

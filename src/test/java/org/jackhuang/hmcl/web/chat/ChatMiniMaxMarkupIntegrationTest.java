@@ -10,7 +10,6 @@ import org.jackhuang.hmcl.web.TestSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpRequest;
@@ -25,29 +24,25 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/// 模拟 MiniMax-M4 在 coding-plan 下把思考写成 <mm:think>、工具调用写成残缺 <invoke> 的正文流，
-/// 验证流式清洗、能力提示回灌与最终 H2 落库结果。
+/// 模拟 MiniMax-M4 把思考写成 <mm:think>、工具调用写成残缺 <invoke> 的正文流，
+/// 验证新 parts 内核：不执行伪工具、不伪造 user 回灌、思考入 thinking 段、落库与 WS parts 干净。
 class ChatMiniMaxMarkupIntegrationTest {
 
     @Test
-    void leakedMmThinkAndInvokeXmlAreCleanedWithRefillBeforePersisting(@TempDir Path dataDir) throws Exception {
+    void leakedMmThinkAndInvokeXmlNeverPolluteContentOrTriggerPseudoRefill(@TempDir Path dataDir) throws Exception {
         AtomicInteger calls = new AtomicInteger();
         List<String> requestBodies = new CopyOnWriteArrayList<>();
         HttpServer provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         provider.createContext("/v1/chat/completions", exchange -> {
             requestBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            int n = calls.incrementAndGet();
-            String[] contents;
-            if (n == 1) {
-                contents = new String[] {
-                        "<mm:thi",
-                        "nk>准备读取文件</mm:think>收到。",
-                        "<invoke name=\"shell_com",
-                        "mand\"><command>ls</command></invoke>\n</content>"
-                };
-            } else {
-                contents = new String[] { "这是最终译文。" };
-            }
+            calls.incrementAndGet();
+            String[] contents = {
+                    "<mm:thi",
+                    "nk>准备查看内容</mm:think>好的，",
+                    "我先整理一下。",
+                    "<invoke name=\"shell_com",
+                    "mand\"><command>ls</command></invoke>\n</content>"
+            };
             exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             try (var out = exchange.getResponseBody()) {
@@ -57,7 +52,7 @@ class ChatMiniMaxMarkupIntegrationTest {
                     delta.addProperty("content", contents[i]);
                     JsonObject choice = new JsonObject();
                     choice.add("delta", delta);
-                    choice.addProperty("finish_reason", last ? "stop" : null);
+                    if (last) choice.addProperty("finish_reason", "stop");
                     JsonObject frame = new JsonObject();
                     JsonArray arr = new JsonArray();
                     arr.add(choice);
@@ -70,15 +65,15 @@ class ChatMiniMaxMarkupIntegrationTest {
             }
         });
         provider.start();
+        DshAccount acct = new DshAccount(
+                DshAccount.AccountKind.THIRD_PARTY, "mm-leak-fake", "test-key",
+                "http://127.0.0.1:" + provider.getAddress().getPort() + "/v1",
+                null, "fake-model", null);
         try (TestSupport.RunningServer running = TestSupport.start(dataDir, Map.of(),
                 config -> {
                     config.auth.disabled = true;
                     config.bindHost = "127.0.0.1";
                 })) {
-            DshAccount acct = new DshAccount(
-                    DshAccount.AccountKind.THIRD_PARTY, "mm-leak-fake", "test-key",
-                    "http://127.0.0.1:" + provider.getAddress().getPort() + "/v1",
-                    null, "fake-model", null);
             SettingsManager.settings().getAccounts().add(acct);
 
             JsonObject create = new JsonObject();
@@ -86,8 +81,9 @@ class ChatMiniMaxMarkupIntegrationTest {
             create.addProperty("model", "fake-model");
             JsonObject session = post(running, "/api/chat/sessions", create);
             String sessionId = session.get("id").getAsString();
-            post(running, "/api/chat/sessions/" + sessionId + "/messages",
-                    JsonBuilder.obj("text", "帮我翻译"));
+            JsonObject body = new JsonObject();
+            body.addProperty("text", "帮我翻译");
+            post(running, "/api/chat/sessions/" + sessionId + "/messages", body);
 
             long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
             JsonObject lastVariant = null;
@@ -106,15 +102,36 @@ class ChatMiniMaxMarkupIntegrationTest {
             assertEquals("done", lastVariant.get("status").getAsString());
             String stored = lastVariant.get("content").getAsString();
             String reasoning = lastVariant.get("reasoning").getAsString();
-            assertTrue(stored.contains("译文正文") || stored.contains("最终译文"), "应保留干净回答：" + stored);
-            assertFalse(stored.contains("invoke"), "落库正文不应含 invoke 标签：" + stored);
-            assertFalse(stored.contains("<command>"), "落库正文不应含 command 标签：" + stored);
-            assertFalse(stored.contains("mm:think"), "落库正文不应含 mm:think：" + stored);
-            assertFalse(stored.contains("</content>"), "落库正文不应含 </content>：" + stored);
-            assertTrue(reasoning.contains("准备读取文件"), "内联 mm:think 内容应进思考字段：" + reasoning);
 
-            assertTrue(calls.get() >= 2, "伪工具调用应触发一次能力提示回灌");
-            assertTrue(requestBodies.get(1).contains("面板能力提示"), "第二次请求应带无本地工具提示");
+            assertEquals("好的，我先整理一下。", stored);
+            assertEquals("准备查看内容", reasoning);
+            assertTrue(lastVariant.has("parts") && lastVariant.get("parts").isJsonArray());
+            JsonArray parts = lastVariant.getAsJsonArray("parts");
+            boolean hasNotice = false;
+            for (var el : parts) {
+                JsonObject p = el.getAsJsonObject();
+                if ("notice".equals(p.get("type").getAsString())) hasNotice = true;
+                if ("text".equals(p.get("type").getAsString())) {
+                    String t = p.get("text").getAsString();
+                    assertFalse(t.contains("invoke") || t.contains("command") || t.contains("mm:think") || t.contains("</content>"));
+                }
+            }
+            assertTrue(hasNotice, "伪工具调用应被替换为简洁提示段");
+
+            // 关键：伪工具不再触发任何回灌或伪造 user 消息，上游只收到一轮请求
+            assertEquals(1, calls.get(), "伪工具文本不得触发执行或伪 user 回灌");
+            assertEquals(2, get(running, "/api/chat/sessions/" + sessionId).getAsJsonArray("nodes").size());
+
+            // 第二轮追问：发给模型的历史里也不含脏 XML（防污染）
+            JsonObject follow = new JsonObject();
+            follow.addProperty("text", "继续");
+            post(running, "/api/chat/sessions/" + sessionId + "/messages", follow);
+            long d2 = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+            while (System.nanoTime() < d2 && calls.get() < 2) Thread.sleep(60);
+            Thread.sleep(400);
+            assertTrue(calls.get() >= 2);
+            String secondReq = requestBodies.get(1);
+            assertFalse(secondReq.contains("<command>"), "发给模型的历史不得带旧的伪工具标签");
         } finally {
             SettingsManager.settings().getAccounts().removeIf(a -> "mm-leak-fake".equals(a.key()));
             provider.stop(0);
@@ -122,14 +139,22 @@ class ChatMiniMaxMarkupIntegrationTest {
     }
 
     private static JsonObject post(TestSupport.RunningServer running, String path, JsonObject body) throws Exception {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(running.baseUrl() + path))
-                .timeout(Duration.ofSeconds(15))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
-                .build();
-        HttpResponse<String> r = TestSupport.client().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        assertTrue(r.statusCode() >= 200 && r.statusCode() < 300, r.statusCode() + " " + r.body());
-        return JsonParser.parseString(r.body()).getAsJsonObject();
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (true) {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(running.baseUrl() + path))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> r = TestSupport.client().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (r.statusCode() >= 200 && r.statusCode() < 300) {
+                return JsonParser.parseString(r.body()).getAsJsonObject();
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw new AssertionError(r.statusCode() + " " + r.body());
+            }
+            Thread.sleep(50);
+        }
     }
 
     private static JsonObject get(TestSupport.RunningServer running, String path) throws Exception {
@@ -138,13 +163,5 @@ class ChatMiniMaxMarkupIntegrationTest {
         HttpResponse<String> r = TestSupport.client().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         assertEquals(200, r.statusCode(), r.body());
         return JsonParser.parseString(r.body()).getAsJsonObject();
-    }
-
-    private static final class JsonBuilder {
-        static JsonObject obj(String k, String v) {
-            JsonObject o = new JsonObject();
-            o.addProperty(k, v);
-            return o;
-        }
     }
 }
