@@ -459,6 +459,8 @@ public final class HdslServer {
         context.addFilter(new FilterHolder(guardFilter), "/rescue/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(guardFilter), "/pi", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(guardFilter), "/pi/*", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/minimax", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/minimax/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(new ChatCryptoFilter(chatCrypto)),
                 "/api/chat/*", EnumSet.of(DispatcherType.REQUEST));
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.system.SystemApiServlet(
@@ -748,6 +750,7 @@ public final class HdslServer {
         // hook runs independently on first engage only (PiNativeManager.stopAll
         // deliberately does not shut down its reaper, so Pi can restart later).
         emergencyStop.onEngage(piNative::stopAll);
+        emergencyStop.onEngage(minimaxWebManager::stopAllRunning);
         emergencyStop.onEngage(() -> {
             try {
                 rescueService.stopService();

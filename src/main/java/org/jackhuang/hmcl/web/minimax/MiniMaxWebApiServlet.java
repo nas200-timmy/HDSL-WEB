@@ -89,7 +89,8 @@ public final class MiniMaxWebApiServlet extends HttpServlet {
             return;
         }
 
-        if (emergency.isEngaged() && !"GET".equalsIgnoreCase(request.getMethod())) {
+        boolean stopAction = segments.length >= 2 && "stop".equals(segments[1]);
+        if (emergency.isEngaged() && !"GET".equalsIgnoreCase(request.getMethod()) && !stopAction) {
             Json.error(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
                     "紧急停机中，MiniMax 工作台已冻结");
             return;

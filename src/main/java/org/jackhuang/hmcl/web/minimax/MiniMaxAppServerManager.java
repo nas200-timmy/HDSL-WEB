@@ -284,6 +284,12 @@ public final class MiniMaxAppServerManager {
         }
     }
 
+    public void stopAllRunning() {
+        for (String id : new java.util.ArrayList<>(servers.keySet())) {
+            stopQuietly(id);
+        }
+    }
+
     public void closeAll() {
         closed = true;
         reaper.shutdownNow();

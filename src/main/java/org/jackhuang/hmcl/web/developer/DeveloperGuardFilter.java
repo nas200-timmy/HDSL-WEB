@@ -280,7 +280,7 @@ public final class DeveloperGuardFilter implements Filter {
     private void refuse(HttpServletResponse response, boolean navigation, String path,
                         int status, String code, String zh, String en, boolean elevationRequired)
             throws IOException {
-        if (navigation && (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path))) {
+        if (navigation && (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path) || isMiniMaxPage(path))) {
             response.setStatus(status);
             response.setContentType("text/html; charset=utf-8");
             response.setHeader("Cache-Control", "no-store");
