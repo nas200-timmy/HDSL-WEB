@@ -19,21 +19,21 @@ function describe(item: ActivityItem) {
   switch (item.type) {
     case "command":
       return (
-        (live ? "Running " : isFailedItem(item) ? "Failed · " : "Ran ") +
-        line(item.command || "command")
+        (live ? "正在执行 " : isFailedItem(item) ? "执行失败 " : "已执行 ") +
+        line(item.command || "命令")
       );
     case "file_read":
-      return "Read " + line(item.path);
+      return (live ? "正在读取 " : "已读取 ") + line(item.path);
     case "file_change":
       return (
-        (live ? "Editing " : isFailedItem(item) ? "Failed to edit " : "Edited ") + line(item.path)
+        (live ? "正在修改 " : isFailedItem(item) ? "修改失败 " : "已修改 ") + line(item.path)
       );
     case "status":
       return item.title;
     case "thinking":
-      return live ? "Thinking…" : "Planning the next step";
+      return live ? "正在思考…" : "思考过程";
     case "assistant_message":
-      return line(item.text) || "Writing an update…";
+      return line(item.text) || "正在整理进度…";
   }
 }
 export function summarizeActivity(items: ActivityItem[]) {
@@ -53,18 +53,18 @@ export function summarizeActivity(items: ActivityItem[]) {
   }
   const summary =
     [
-      changed.size && changed.size + " " + (changed.size === 1 ? "file" : "files") + " changed",
-      reads && reads + " " + (reads === 1 ? "read" : "reads"),
-      commands && commands + " " + (commands === 1 ? "command" : "commands"),
+      changed.size && changed.size + " 个文件变更",
+      reads && reads + " 次读取",
+      commands && commands + " 条命令",
     ]
       .filter(Boolean)
       .join(" · ") ||
-    (updates ? updates + " " + (updates === 1 ? "update" : "updates") : "Reasoning");
+    (updates ? updates + " 次更新" : "暂无操作");
   const latest = live ?? items.at(-1);
   return {
     summary,
     failed,
-    detail: latest ? describe(latest) : "Waiting for the next update",
+    detail: latest ? describe(latest) : "等待下一次更新",
     live: live?.id,
   };
 }
@@ -132,24 +132,23 @@ export function describeBatch({ items, running }: ToolBatch) {
       }
     }
   }
-  const files = (n: number) => (n === 1 ? "a file" : n + " files");
-  const times = (n: number) => (n > 1 ? " " + n + " times" : "");
+  const files = (n: number) => n + " 个文件";
+  const times = (n: number) => (n > 1 ? " ×" + n : "");
   const parts = [
-    reads && (running ? "reading " : "read ") + files(reads),
-    searches && (running ? "searching files" : "searched files") + times(searches),
-    web && (running ? "searching the web" : "searched the web") + times(web),
-    lists && (running ? "listing files" : "listed files") + times(lists),
-    edits.size && (running ? "editing " : "edited ") + files(edits.size),
-    commands &&
-      (running ? "running " : "ran ") + (commands === 1 ? "a command" : commands + " commands"),
+    reads && (running ? "正在读取 " : "已读取 ") + files(reads),
+    searches && (running ? "正在搜索文件" : "已搜索文件") + times(searches),
+    web && (running ? "正在搜索网页" : "已搜索网页") + times(web),
+    lists && (running ? "正在列出目录" : "已列出目录") + times(lists),
+    edits.size && (running ? "正在修改 " : "已修改 ") + files(edits.size),
+    commands && (running ? "正在执行命令" : "已执行命令") + times(commands),
   ]
     .filter(Boolean)
-    .join(", ");
+    .join("，");
   const label = parts
     ? parts[0].toUpperCase() + parts.slice(1)
     : running
-      ? "Thinking"
-      : "Reasoning";
+      ? "正在思考"
+      : "推理强度";
   const icon =
     reads || searches || lists || web
       ? "read"

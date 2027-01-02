@@ -47,7 +47,7 @@ function Row({ item, now }: { item: Task; now: number }) {
           {outcome === "cancelled"
             ? "Cancelled"
             : outcome === "failed"
-              ? "Failed · " + stage
+              ? "失败 ·" + stage
               : stage}
           {loaded != null && (total || loaded)
             ? " · " + bytes(loaded) + (total ? " / " + bytes(total) : "")
@@ -61,7 +61,7 @@ function Row({ item, now }: { item: Task; now: number }) {
         </div>
       </div>
       {cancel ? (
-        <button type="button" aria-label={"Cancel " + name} title="Cancel" onClick={cancel}>
+        <button type="button" aria-label={"取消" + name} title="取消" onClick={cancel}>
           <X />
         </button>
       ) : outcome === "done" ? (
@@ -109,8 +109,8 @@ export function BackgroundTasks({ compact = false }: { compact?: boolean }) {
         type="button"
         className={"bg-trigger" + (count ? " busy" : "") + (compact ? " compact" : "")}
         aria-expanded={open}
-        aria-label="Background activity"
-        title={count ? label : "Background activity"}
+        aria-label="后台活动"
+        title={count ? label : "后台活动"}
         onClick={() => {
           const el = panel.current!;
           if (el.matches(":popover-open")) {
@@ -136,26 +136,26 @@ export function BackgroundTasks({ compact = false }: { compact?: boolean }) {
         ref={panel}
         className="bg-panel"
         role="dialog"
-        aria-label="Background activity"
+        aria-label="后台活动"
         onToggle={(e) => setOpen(e.currentTarget.matches(":popover-open"))}
       >
         <div className="bg-heading">
-          <strong>Background activity</strong>
+          <strong>后台活动</strong>
           <button
             type="button"
-            aria-label="Close activity"
+            aria-label="关闭活动面板"
             onClick={() => panel.current?.hidePopover()}
           >
             <X />
           </button>
         </div>
         <div className="bg-summary">
-          {count ? count - waiting + " active · " + waiting + " queued" : "No active tasks"}
+          {count ? `运行中 ${count - waiting} 个 · 排队 ${waiting} 个` : "没有运行中的任务"}
         </div>
         {open && live.map((item) => <Row key={item.id} item={item} now={now} />)}
         {open && items.length > count && (
           <>
-            <div className="bg-recent">Recent</div>
+            <div className="bg-recent">最近</div>
             {items
               .filter((t) => t.end != null)
               .map((item) => (

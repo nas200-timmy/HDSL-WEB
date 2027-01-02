@@ -1,4 +1,4 @@
-const INTERNAL_CONTEXT = "[Codex Web thread files]";
+const INTERNAL_CONTEXT = "[Codex 线程文件]";
 
 export function visibleUserText(text: string) {
   const index = text.indexOf(INTERNAL_CONTEXT);

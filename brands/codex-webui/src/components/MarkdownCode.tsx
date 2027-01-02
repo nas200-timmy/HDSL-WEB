@@ -36,7 +36,7 @@ function highlight(code: string, lang: string, receive: (html: string | null) =>
 function CodeBlock({ code, language }: { code: string; language: string }) {
   const container = useRef<HTMLElement>(null);
   const [result, setResult] = useState<{ source: string; language: string; html: string }>();
-  const [status, setStatus] = useState<"Copy" | "Copied" | "Copy failed">("Copy");
+  const [status, setStatus] = useState<"Copy" | "Copied" | "复制失败">("Copy");
   useEffect(() => {
     if (status === "Copy") return;
     const timeout = window.setTimeout(() => setStatus("Copy"), 1800);
@@ -84,11 +84,11 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
         <span>{language || "code"}</span>
         <button
           type="button"
-          aria-label="Copy code"
+          aria-label="复制代码"
           onClick={() => {
             void copyText(code).then(
               () => setStatus("Copied"),
-              () => setStatus("Copy failed"),
+              () => setStatus("复制失败"),
             );
           }}
         >

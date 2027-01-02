@@ -46,9 +46,9 @@ test("timeline keeps updates in order and separates live, completed and failed o
   assert.deepEqual(
     batches.map((b) => b.label),
     [
-      "Read a file, searched files, listed files, ran a command",
-      "Ran a command",
-      "Running a command",
+      "已读取 1 个文件，已搜索文件，已列出目录，已执行命令",
+      "已执行命令",
+      "正在执行命令",
     ],
   );
   assert.equal(batches[0].failures, 1);
@@ -120,5 +120,5 @@ test("context compaction stays within the timeline but warnings stay visible", (
     ["assistant_message", "status", "tools"],
   );
   assert.ok(steps[2].type === "tools");
-  assert.equal(describeBatch(steps[2]).label, "Searched the web");
+  assert.equal(describeBatch(steps[2]).label, "已搜索网页");
 });

@@ -40,12 +40,12 @@ export function useTaskNotifications(disabled = false) {
       setStatus(next);
       if (result !== "granted" && next === "default") {
         errorKind.current = "permission";
-        setError("Permission was not granted. Check your browser's site settings and try again.");
+        setError("未获得权限，请检查浏览器站点设置后重试。");
       }
     } catch {
       setStatus(browserStatus());
       errorKind.current = "permission";
-      setError("Could not request permission. Check your browser's site settings and try again.");
+      setError("无法请求通知权限，请检查浏览器站点设置后重试。");
     } finally {
       requestInFlight.current = false;
       setRequesting(false);
@@ -91,7 +91,7 @@ export function useTaskNotifications(disabled = false) {
           notified.current.delete(key);
           errorKind.current = "delivery";
           setError(
-            "The browser could not display a notification. Check browser and system notification settings.",
+            "浏览器无法显示通知，请检查浏览器和系统通知设置。",
           );
         };
         notification.onclick = () => {
@@ -106,7 +106,7 @@ export function useTaskNotifications(disabled = false) {
         notified.current.delete(key);
         setStatus(browserStatus());
         errorKind.current = "delivery";
-        setError("The browser could not display a notification. Check its notification settings.");
+        setError("浏览器无法显示通知，请检查浏览器通知设置。");
       }
     },
     [disabled],
@@ -116,8 +116,8 @@ export function useTaskNotifications(disabled = false) {
     (threadId: string, turnId: string, threadName: string) =>
       showNotification(
         JSON.stringify(["turn", threadId, turnId]),
-        "Codex · Task complete",
-        threadName.slice(0, 160) || "Your task is complete. Click to open the conversation.",
+        "Codex · 任务完成",
+        threadName.slice(0, 160) || "任务已完成，点击查看对话。",
         threadId,
       ),
     [showNotification],
@@ -126,8 +126,8 @@ export function useTaskNotifications(disabled = false) {
     (threadId: string, itemId: string, type: "question" | "approval", threadName: string) =>
       showNotification(
         JSON.stringify([type, threadId, itemId]),
-        type === "approval" ? "Codex · Approval needed" : "Codex · A question from Codex",
-        threadName.slice(0, 160) || "Click to open the conversation.",
+        type === "approval" ? "Codex · 需要审批" : "Codex · 有一条提问",
+        threadName.slice(0, 160) || "点击打开此对话。",
         threadId,
         itemId,
       ),
@@ -137,8 +137,8 @@ export function useTaskNotifications(disabled = false) {
     () =>
       showNotification(
         `test:${Date.now()}`,
-        "Codex · Test notification",
-        "Notifications are working.",
+        "Codex · 测试通知",
+        "通知功能正常。",
       ),
     [showNotification],
   );

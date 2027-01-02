@@ -18,16 +18,16 @@ export function EffortPicker({
   return (
     <ComposerPicker
       kind="effort"
-      label="Reasoning effort"
+      label="思考强度"
       icon={BrainCircuit}
       value={effort}
       options={[
-        { value: "", label: "Default", description: "Use the model's default reasoning effort" },
+        { value: "", label: "默认", description: "使用模型的默认推理强度" },
         ...efforts.map((item) => ({
           value: item.reasoningEffort,
           label:
             item.reasoningEffort === "xhigh"
-              ? "Extra high"
+              ? "极高"
               : item.reasoningEffort.charAt(0).toUpperCase() + item.reasoningEffort.slice(1),
           description: item.description,
         })),

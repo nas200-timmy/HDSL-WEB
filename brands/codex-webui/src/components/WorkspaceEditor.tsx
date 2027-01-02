@@ -64,7 +64,7 @@ export function WorkspaceEditor({
     return (
       <textarea
         className="file-editor"
-        aria-label="File contents"
+        aria-label="文件内容"
         autoFocus
         value={draft}
         onChange={(e) => onChange(e.target.value)}
@@ -86,14 +86,14 @@ export function WorkspaceEditor({
       }}
     >
       <div className="editor-host" ref={host} />
-      {mode === "loading" && <p role="status">Opening editor…</p>}
+      {mode === "loading" && <p role="status">正在打开编辑器…</p>}
       <div className="editor-status">
         <span className="edit-state" data-dirty={dirty} role="status">
           {saving ? "Saving…" : dirty ? "Unsaved" : saved ? "Saved" : "Editing"}
         </span>
         <span className="editor-position">
-          Ln {position.line}, Col {position.column}
-          {position.selection > 0 && " · " + position.selection + " selected"}
+          行 {position.line}，列 {position.column}
+          {position.selection > 0 && " · 已选 " + position.selection + " 字符"}
         </span>
         <span className="editor-format">UTF-8</span>
         <span className="editor-format">
@@ -102,8 +102,8 @@ export function WorkspaceEditor({
         <button
           type="button"
           disabled={mode !== "ready"}
-          title="Toggle word wrap"
-          aria-label="Word wrap"
+          title="切换自动换行"
+          aria-label="自动换行"
           aria-pressed={wrapped}
           onClick={() => {
             controller.current?.wrap(!wrapped);
@@ -115,8 +115,8 @@ export function WorkspaceEditor({
         <button
           type="button"
           disabled={mode !== "ready"}
-          aria-label="Find and replace"
-          title="Find and replace"
+          aria-label="查找与替换"
+          title="查找与替换"
           onClick={() => controller.current?.find()}
         >
           <Search />

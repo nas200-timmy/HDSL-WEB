@@ -11,7 +11,7 @@ export function editorText(text: string) {
 }
 
 export function diskText(draft: string, ending: string | null) {
-  if (ending === null) throw new Error("Mixed line endings. Download to edit without conversion.");
+  if (ending === null) throw new Error("文件包含混合换行符。请下载后编辑以避免换行符被转换。");
   return ending === "\n" ? draft : draft.replaceAll("\n", ending);
 }
 

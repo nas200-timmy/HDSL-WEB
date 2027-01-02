@@ -189,6 +189,7 @@ export class CodexController {
   private plans = new Map<string, { threadId: string; item: Extract<UiItem, { type: "plan" }> }>();
   private modes = new Map<string, "default" | "plan">();
   private models: any[] = [];
+  private configuredDefaultModel = "";
   private startedAt: number | null = null;
   private lastError = "";
   private busy = false;
@@ -547,6 +548,8 @@ export class CodexController {
       this.readModelDefaults(this.fs.isSelected ? this.fs.path : undefined),
     ]);
     this.models = modelResult.data || this.models;
+    this.configuredDefaultModel = defaults.defaultModel || process.env.HDSL_CODEX_DEFAULT_MODEL || this.configuredDefaultModel;
+    this.models = this.withPanelModels(this.models);
     return {
       ready: true,
       stage: "ready",
@@ -564,6 +567,32 @@ export class CodexController {
       })),
       nextCursor: threadResult.nextCursor || null,
     };
+  }
+
+  /// 面板账户绑定后：把账户目录里的第三方模型并入可选列表，否则模型列表只有官方预设，
+  /// 下拉框会显示不出 config.toml 里的自定义模型。
+  private withPanelModels(list: any[]) {
+    const envModels = (process.env.HDSL_CODEX_MODELS || "")
+      .split("\n")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (!envModels.length) return list;
+    const def = process.env.HDSL_CODEX_DEFAULT_MODEL || this.configuredDefaultModel || "";
+    const merged = [...(list || [])];
+    for (const id of envModels) {
+      if (!merged.some((m) => m?.model === id || m?.id === id)) {
+        merged.unshift({
+          id,
+          model: id,
+          displayName: id,
+          description: process.env.HDSL_CODEX_PROVIDER_LABEL || "面板账户",
+          isDefault: id === def,
+          defaultReasoningEffort: "",
+          supportedReasoningEfforts: [],
+        });
+      }
+    }
+    return merged;
   }
 
   private async readModelDefaults(cwd?: string) {
@@ -1110,7 +1139,7 @@ export class CodexController {
         text_elements: [],
       });
       const mode = msg.collaborationMode === "plan" ? "plan" : "default";
-      const selectedModel = msg.model || this.models.find((model) => model.isDefault)?.model;
+      const selectedModel = msg.model || process.env.HDSL_CODEX_DEFAULT_MODEL || this.configuredDefaultModel || this.models.find((model) => model.isDefault)?.model;
       if (!selectedModel) throw new Error("Choose a model before sending");
       const result = await this.codex.request("turn/start", {
         threadId,
@@ -1314,6 +1343,8 @@ export class CodexController {
           this.readModelDefaults(this.fs.isSelected ? this.fs.path : undefined),
         ]);
         this.models = result.data || [];
+        this.configuredDefaultModel = defaults.defaultModel || this.configuredDefaultModel;
+        this.models = this.withPanelModels(this.models);
         return [{ type: "models", models: this.models, ...defaults }];
       }
       if (msg.type === "thread.create") {

@@ -51,8 +51,7 @@ const OfficePreview = lazy(() =>
   import("./OfficePreview").catch(() => ({
     default: () => (
       <div className="preview-unavailable" role="alert">
-        The Office viewer could not load. Download the original or refresh to retry.
-      </div>
+        Office 查看器加载失败，请下载原文件或刷新重试。</div>
     ),
   })),
 );
@@ -157,8 +156,7 @@ const Tree = memo(function Tree({
       )}
       {loading ? (
         <p className="file-tree-status" role="status">
-          Loading files…
-        </p>
+          正在加载文件…</p>
       ) : error ? (
         <p className="file-tree-status error" role="alert">
           {error}
@@ -193,7 +191,7 @@ const Tree = memo(function Tree({
           )}
           {!entries.length && (
             <p className="file-tree-status">
-              {path ? "Empty folder" : "No files yet. Upload a file to get started."}
+              {path ? "空文件夹" : "还没有文件，上传文件即可开始。"}
             </p>
           )}
         </>
@@ -240,14 +238,14 @@ function PendingFile({
           {path.split("/").pop()}
         </span>
         {progress && !downloading && (
-          <button type="button" title="Download file" aria-label="Download file" onClick={download}>
+          <button type="button" title="下载文件" aria-label="下载文件" onClick={download}>
             <Download />
           </button>
         )}
         <button
           type="button"
-          aria-label={downloading ? "Cancel download" : "Cancel preview"}
-          title="Cancel"
+          aria-label={downloading ? "取消下载" : "取消预览"}
+          title="取消"
           onClick={cancel}
         >
           <X />
@@ -255,7 +253,7 @@ function PendingFile({
       </div>
       {receiving && (
         <div className="inline-transfer">
-          <progress aria-label="File transfer" max={progress.size} value={progress.loaded} />
+          <progress aria-label="文件传输" max={progress.size} value={progress.loaded} />
           <div className="preview-bytes">
             <span>
               {fileSize(progress.loaded)} / {fileSize(progress.size)}
@@ -291,15 +289,15 @@ function PreviewChoice({
   const ext = name?.split(".").pop()?.toLowerCase();
   const [Icon, type] =
     ext === "xlsx"
-      ? ([Sheet, "Excel workbook"] as const)
+      ? ([Sheet, "Excel 工作簿"] as const)
       : ext === "pptx"
-        ? ([Presentation, "PowerPoint presentation"] as const)
+        ? ([Presentation, "PowerPoint 演示文稿"] as const)
         : ext === "docx"
-          ? ([FileText, "Word document"] as const)
-          : ([FileCode2, file.kind === "image" ? "Image" : "Text file"] as const);
+          ? ([FileText, "Word 文档"] as const)
+          : ([FileCode2, file.kind === "image" ? "Image" : "文本文件"] as const);
   const receiving = progress?.stage === "Receiving" && progress.size > 0;
   const percent = receiving ? Math.floor((progress.loaded * 100) / progress.size) : null;
-  const label = downloading ? "Downloading" : receiving ? "Loading preview" : "Preparing preview";
+  const label = downloading ? "Downloading" : receiving ? "正在加载预览" : "正在准备预览";
   return (
     <div className="preview-choice">
       <Icon className="preview-choice-icon" aria-hidden="true" />
@@ -327,8 +325,7 @@ function PreviewChoice({
             }}
           >
             <Download />
-            Download
-          </a>
+            下载</a>
         )}
         {loading && (
           <div className="inline-transfer">
@@ -347,13 +344,11 @@ function PreviewChoice({
           {loading ? (
             <>
               <X />
-              Cancel
-            </>
+              取消</>
           ) : (
             <>
               <Eye />
-              Preview
-            </>
+              预览</>
           )}
         </button>
       </div>
@@ -506,7 +501,7 @@ export function FileDrawer({
     [],
   );
   const mayDiscard = useCallback(
-    () => !busyRef.current && (!dirtyRef.current || window.confirm("Discard unsaved changes?")),
+    () => !busyRef.current && (!dirtyRef.current || window.confirm("放弃未保存的修改吗？")),
     [],
   );
   const requestClose = useCallback(() => {
@@ -531,8 +526,8 @@ export function FileDrawer({
         event.preventDefault();
         setInteractionNotice(
           busyRef.current
-            ? "Finish the file operation, then open the pending request."
-            : "The request is still waiting in the conversation.",
+            ? "请先完成文件操作，再打开待处理的请求。"
+            : "该请求仍在对话中等待处理。",
         );
       }
     };
@@ -541,7 +536,7 @@ export function FileDrawer({
         event.preventDefault();
         setInteractionNotice(
           busyRef.current
-            ? "Finish the file operation before switching conversations."
+            ? "请完成当前文件操作后再切换对话。"
             : "The current conversation is still open.",
         );
       } else if (openingRef.current) cancelPreview();
@@ -570,7 +565,7 @@ export function FileDrawer({
     currentTask.current?.update({ kind: "download", stage: "Downloading" });
     const transfer = transferRef.current;
     if (transfer.blob) {
-      currentTask.current?.finish("done", "Handed to browser");
+      currentTask.current?.finish("done", "已交给浏览器");
       saveOriginal(loadingPath, transfer.blob);
       cancelPreview();
     } else {
@@ -579,7 +574,7 @@ export function FileDrawer({
     }
   };
   const session = scope === "thread";
-  const scopeLabel = session ? "Session files" : "Project files";
+  const scopeLabel = session ? "会话文件" : "项目文件";
   const rootPath = session ? sessionRoot : workspace;
   const destination = `${scopeLabel}${directory ? ` / ${directory}` : ""}`;
   const navigationLocked = saving || uploading || creatingFile || deleting || downloading;
@@ -638,7 +633,7 @@ export function FileDrawer({
       const task = startTask({
         name: path.split("/").pop() || path,
         kind: "preview",
-        stage: "Opening file",
+        stage: "正在打开文件",
         cancel: () => {
           if (openingRef.current === controller) cancelPreview();
         },
@@ -663,7 +658,7 @@ export function FileDrawer({
       setDraft("");
       const timer = window.setTimeout(
         () =>
-          controller.abort(new DOMException("Preview timed out. Please retry.", "TimeoutError")),
+          controller.abort(new DOMException("预览超时，请重试。", "TimeoutError")),
         95000,
       );
       try {
@@ -694,12 +689,12 @@ export function FileDrawer({
         task.finish(
           next.retry ? "failed" : "done",
           transfer.downloadOnly
-            ? "Handed to browser"
+            ? "已交给浏览器"
             : next.ask
-              ? "File details"
+              ? "文件详情"
               : next.previewable
-                ? "Preview ready"
-                : "Preview unavailable",
+                ? "预览已就绪"
+                : "无法预览",
         );
         if (transfer.downloadOnly && transfer.blob) {
           saveOriginal(path, transfer.blob);
@@ -756,7 +751,7 @@ export function FileDrawer({
       } else {
         setSaved(false);
         setNotice({
-          text: "Earlier version saved. Your latest edits are still unsaved.",
+          text: "已保存较早版本，最新修改仍未保存。",
           error: false,
         });
       }
@@ -774,11 +769,11 @@ export function FileDrawer({
     const files = Array.from(selected);
     if (uploadInput.current) uploadInput.current.value = "";
     if (files.length > maxFiles) {
-      setNotice({ text: `Choose at most ${maxFiles} files per upload`, error: true });
+      setNotice({ text: `最多选择${maxFiles} files per upload`, error: true });
       return;
     }
     if (files.reduce((sum, next) => sum + next.size, 0) > maxTotalBytes) {
-      setNotice({ text: `Upload batch exceeds ${uploadSizeLabel(maxTotalBytes)}`, error: true });
+      setNotice({ text: `单次上传超出${uploadSizeLabel(maxTotalBytes)}`, error: true });
       return;
     }
     setNotice(null);
@@ -806,7 +801,7 @@ export function FileDrawer({
           (loaded) => {
             task.update({
               loaded,
-              ...(loaded === next.size ? { cancel: undefined, stage: "Waiting for server" } : {}),
+              ...(loaded === next.size ? { cancel: undefined, stage: "等待服务器连接" } : {}),
             });
             setUploadProgress({ ...progress, loaded });
           },
@@ -817,7 +812,7 @@ export function FileDrawer({
       } catch (error) {
         task.finish(controller.signal.aborted ? "cancelled" : "failed");
         if (controller.signal.aborted) {
-          errors.push(next.name + ": Upload cancelled");
+          errors.push(next.name + ": 已取消上传");
           break;
         }
         errors.push(`${next.name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -827,8 +822,8 @@ export function FileDrawer({
     if (completed) setRefresh((value) => value + 1);
     setNotice({
       text: errors.length
-        ? `${completed} uploaded · ${errors.join("; ")}`
-        : `${completed} ${completed === 1 ? "file" : "files"} uploaded to ${destination}`,
+        ? `已上传 ${completed} 个 · ${errors.join("；")}`
+        : `已上传 ${completed} 个文件到 ${destination}`,
       error: errors.length > 0,
     });
   };
@@ -888,7 +883,7 @@ export function FileDrawer({
         ref={dialog}
         role="dialog"
         aria-modal="true"
-        aria-label="Files"
+        aria-label="文件"
         onKeyDownCapture={(event) => {
           if (!editing || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -902,7 +897,7 @@ export function FileDrawer({
         <header>
           <button
             className="mobile-back icon-button"
-            aria-label="Back"
+            aria-label="返回"
             onClick={() => {
               if (!mayDiscard()) return;
               if (loadingPath) {
@@ -921,12 +916,12 @@ export function FileDrawer({
           </button>
           <div>
             <span>{scopeLabel}</span>
-            <b>{file?.ask ? "Open file" : file ? file.path.split("/").pop() : "Files"}</b>
+            <b>{file?.ask ? "打开文件" : file ? file.path.split("/").pop() : "文件"}</b>
           </div>
           <nav
             className="file-scope-switch"
             role="tablist"
-            aria-label="File location"
+            aria-label="文件位置"
             onKeyDown={(event) => {
               if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
@@ -950,13 +945,13 @@ export function FileDrawer({
               disabled={navigationLocked || !workspace}
               title={
                 workspace
-                  ? "Source code and project resources"
-                  : "The project directory is unavailable"
+                  ? "源代码与项目资源"
+                  : "项目目录暂不可用"
               }
               onClick={() => changeScope("workspace")}
             >
               <FolderOpen />
-              <span>Project files</span>
+              <span>项目文件</span>
             </button>
             <button
               id="session-files-tab"
@@ -967,13 +962,13 @@ export function FileDrawer({
               disabled={navigationLocked || !threadId}
               title={
                 threadId
-                  ? "Attachments and generated files for this conversation"
-                  : "Send a message to start a session"
+                  ? "此对话的附件与生成的文件"
+                  : "发送一条消息开始会话"
               }
               onClick={() => changeScope("thread")}
             >
               <MessageSquare />
-              <span>Session files</span>
+              <span>会话文件</span>
             </button>
           </nav>
           <div className="file-header-end">
@@ -981,7 +976,7 @@ export function FileDrawer({
             <button
               className="icon-button"
               data-dialog-focus
-              aria-label="Close files"
+              aria-label="关闭文件面板"
               onClick={requestClose}
             >
               <X />
@@ -991,12 +986,10 @@ export function FileDrawer({
         {detached && (
           <div className="file-interaction-notice" role="status">
             <span>
-              This thread was closed elsewhere. Your file is still open in its original location.
-            </span>
+              此对话已在别处关闭，你打开的文件仍保留在原位置。</span>
             {editing && (
               <button type="button" onClick={downloadDraft}>
-                Download draft
-              </button>
+                下载草稿</button>
             )}
           </div>
         )}
@@ -1005,7 +998,7 @@ export function FileDrawer({
             <span>{interactionNotice}</span>
             <button
               type="button"
-              aria-label="Dismiss notice"
+              aria-label="关闭提示"
               onClick={() => setInteractionNotice("")}
             >
               <X />
@@ -1026,16 +1019,16 @@ export function FileDrawer({
               <div>
                 <b>
                   {session
-                    ? "This conversation"
+                    ? "此对话"
                     : workspace.replaceAll("\\", "/").split("/").pop() || "Project"}
                 </b>
                 <p>
-                  {session ? "Attachments & generated files" : "Source code & project resources"}
+                  {session ? "附件与生成文件" : "源代码与项目资源"}
                 </p>
               </div>
             </div>
             <details className="file-storage-location">
-              <summary>Storage location</summary>
+              <summary>存储位置</summary>
               <code>{rootPath}</code>
             </details>
             <button
@@ -1044,15 +1037,14 @@ export function FileDrawer({
               disabled={busy}
               onClick={chooseWorkspace}
             >
-              Browse other folders
-            </button>
+              浏览其他文件夹</button>
             <div className="file-controls">
               <label className="search">
                 <Search />
                 <input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder={session ? "Search session files" : "Search project files"}
+                  placeholder={session ? "搜索会话文件" : "搜索项目文件"}
                 />
               </label>
             </div>
@@ -1060,20 +1052,20 @@ export function FileDrawer({
               <button
                 className="workspace-name"
                 disabled={busy}
-                title={`Back to ${scopeLabel}`}
+                title={`返回${scopeLabel}`}
                 onClick={() => setDirectory("")}
               >
                 <FolderOpen />
-                <span>{directory || (session ? "Session root" : "Project root")}</span>
+                <span>{directory || (session ? "会话根目录" : "项目根目录")}</span>
               </button>
               <div className="file-tree-actions">
                 <button
                   disabled={busy}
-                  aria-label="New file"
+                  aria-label="新建文件"
                   onClick={() => setCreating((value) => !value)}
                 >
                   <FilePlus2 />
-                  <span>New</span>
+                  <span>新建</span>
                 </button>
                 <input
                   ref={uploadInput}
@@ -1086,19 +1078,19 @@ export function FileDrawer({
                 <button
                   className="upload-button"
                   disabled={busy}
-                  title={`Upload to ${destination}`}
-                  aria-label={`Upload files to ${destination}`}
+                  title={`上传到${destination}`}
+                  aria-label={`上传文件到${destination}`}
                   onClick={() => uploadInput.current?.click()}
                 >
                   <Upload />
-                  <span>{uploading ? "Uploading…" : "Upload"}</span>
+                  <span>{uploading ? "Uploading…" : "上传"}</span>
                 </button>
               </div>
             </div>
             <div className="file-upload-target">
               <Upload />
               <span>
-                Upload to <b>{destination}</b>
+                上传到<b>{destination}</b>
               </span>
             </div>
             {uploadProgress && (
@@ -1107,14 +1099,14 @@ export function FileDrawer({
                   <b title={uploadProgress.name}>{uploadProgress.name}</b>
                   {uploadProgress.total > 1 && (
                     <span>
-                      File {uploadProgress.index} of {uploadProgress.total}
+                      文件{uploadProgress.index} of {uploadProgress.total}
                     </span>
                   )}
                 </div>
                 <progress
                   value={uploadPercent}
                   max={100}
-                  aria-label={`Upload progress for ${uploadProgress.name}`}
+                  aria-label={`上传进度：${uploadProgress.name}`}
                 />
                 <div className="file-upload-progress-row">
                   <span>
@@ -1122,7 +1114,7 @@ export function FileDrawer({
                   </span>
                   <span>{uploadPercent}%</span>
                 </div>
-                {waitingForServer && <span role="status">Waiting for the server to save…</span>}
+                {waitingForServer && <span role="status">等待服务器保存…</span>}
               </div>
             )}
             {creating && (
@@ -1142,7 +1134,7 @@ export function FileDrawer({
                 />
                 <button
                   type="button"
-                  aria-label="Cancel new file"
+                  aria-label="取消新建文件"
                   onClick={() => {
                     setCreating(false);
                     setNewName("");
@@ -1187,11 +1179,10 @@ export function FileDrawer({
                         <span>{entry.path}</span>
                       </button>
                     ))}
-                    {!searchResult?.entries.length && <p>No matching files</p>}
+                    {!searchResult?.entries.length && <p>没有匹配的文件</p>}
                     {searchResult?.truncated && (
                       <p>
-                        Search limit reached. Use a more specific filename or browse the folder.
-                      </p>
+                        搜索数量已达上限，请使用更具体的文件名或浏览文件夹。</p>
                     )}
                   </>
                 )}
@@ -1215,7 +1206,7 @@ export function FileDrawer({
                   {file.ask ? (
                     <span title={file.path}>
                       <FolderOpen />
-                      <b>{directory || (session ? "Session root" : "Project root")}</b>
+                      <b>{directory || (session ? "会话根目录" : "项目根目录")}</b>
                     </span>
                   ) : (
                     <span title={file.path}>
@@ -1231,18 +1222,18 @@ export function FileDrawer({
                       <button
                         type="button"
                         aria-label={
-                          previewFullscreen ? "Exit full screen preview" : "Full screen preview"
+                          previewFullscreen ? "退出全屏预览" : "全屏预览"
                         }
                         aria-pressed={previewFullscreen}
                         title={
                           previewFullscreen
-                            ? "Exit full screen preview (Esc)"
-                            : "Full screen preview"
+                            ? "退出全屏预览（Esc）"
+                            : "全屏预览"
                         }
                         onClick={() => setPreviewFullscreen((value) => !value)}
                       >
                         {previewFullscreen ? <Minimize2 /> : <Maximize2 />}
-                        <span>{previewFullscreen ? "Exit full screen" : "Full screen"}</span>
+                        <span>{previewFullscreen ? "退出全屏" : "全屏"}</span>
                       </button>
                     )}
                     {file.previewable && (
@@ -1250,17 +1241,16 @@ export function FileDrawer({
                         className="download-file"
                         href={downloadHref}
                         download={file.path.split("/").pop()}
-                        aria-label="Download file"
-                        title="Download file"
+                        aria-label="下载文件"
+                        title="下载文件"
                       >
                         <Download />
-                        <span>Download</span>
+                        <span>下载</span>
                       </a>
                     )}
                     {file.previewable && file.kind === "text" && ending === null && (
-                      <span title="Download to edit without converting mixed line endings">
-                        Mixed line endings · Read only
-                      </span>
+                      <span title="下载后编辑，避免转换混合换行符">
+                        混合换行符 · 只读</span>
                     )}
                     {file.previewable &&
                       file.kind === "text" &&
@@ -1275,49 +1265,48 @@ export function FileDrawer({
                               setDraft(baseline);
                             }}
                           >
-                            Cancel
-                          </button>
+                            取消</button>
                           <button
                             className="primary"
                             disabled={busy || !dirty}
                             onClick={() => void save()}
-                            title="Save (Ctrl / ⌘ S)"
+                            title="保存（Ctrl / ⌘ S）"
                           >
                             <Save />
-                            {saving ? "Saving…" : "Save"}
+                            {saving ? "Saving…" : "保存"}
                           </button>
                         </>
                       ) : (
                         <button disabled={busy || confirmDelete} onClick={() => setEditing(true)}>
                           {saved ? <Check /> : <Pencil />}
-                          {saved ? "Saved" : "Edit"}
+                          {saved ? "Saved" : "编辑"}
                         </button>
                       ))}
                     <button
                       className="danger"
                       disabled={busy || editing}
-                      aria-label="Delete file"
-                      title="Delete file"
+                      aria-label="删除文件"
+                      title="删除文件"
                       onClick={() => setConfirmDelete(true)}
                     >
                       <Trash2 />
-                      <span>Delete</span>
+                      <span>删除</span>
                     </button>
                   </div>
                 </div>
                 {confirmDelete && (
                   <div className="delete-confirm">
                     <span>
-                      Delete <b>{file.path.split("/").pop()}</b>? This cannot be undone.
+                      删除<b>{file.path.split("/").pop()}</b>，此操作不可撤销。
                     </span>
                     <div>
-                      <button onClick={() => setConfirmDelete(false)}>Cancel</button>
+                      <button onClick={() => setConfirmDelete(false)}>取消</button>
                       <button
                         className="danger"
                         disabled={deleting}
                         onClick={() => void deleteCurrentFile()}
                       >
-                        {deleting ? "Deleting…" : "Delete"}
+                        {deleting ? "Deleting…" : "删除"}
                       </button>
                     </div>
                   </div>
@@ -1327,8 +1316,7 @@ export function FileDrawer({
                     <span>{fileError}</span>
                     {dirty && !detached && (
                       <button type="button" onClick={downloadDraft}>
-                        <Download /> Download draft
-                      </button>
+                        <Download /> 下载草稿</button>
                     )}
                   </div>
                 )}
@@ -1347,8 +1335,7 @@ export function FileDrawer({
                   <Suspense
                     fallback={
                       <div className="preview-empty" role="status">
-                        Preparing viewer…
-                      </div>
+                        正在准备查看器…</div>
                     }
                   >
                     <OfficePreview model={file.office} />
@@ -1395,28 +1382,27 @@ export function FileDrawer({
                 ) : (
                   <div className="preview-unavailable">
                     <FileCode2 />
-                    <b>Preview unavailable</b>
+                    <b>无法预览</b>
                     <p>{file.reason}</p>
                     {file.retry && (
                       <button
                         className="preview-retry"
                         onClick={() => void openFile(file.path, true)}
                       >
-                        Retry preview
-                      </button>
+                        重试预览</button>
                     )}
                     <a
                       className="preview-download"
                       href={downloadHref}
                       download={file.path.split("/").pop()}
-                      aria-label="Download file"
-                      title="Download file"
+                      aria-label="下载文件"
+                      title="下载文件"
                     >
                       <Download />
-                      <span>Download file</span>
+                      <span>下载文件</span>
                     </a>
                     <small>
-                      {file.size.toLocaleString("en-US")} bytes · {scopeLabel}
+                      {file.size.toLocaleString("en-US")} 字节 · {scopeLabel}
                     </small>
                   </div>
                 )}
@@ -1433,7 +1419,7 @@ export function FileDrawer({
             ) : fileError ? (
               <div className="preview-unavailable error">
                 <FileCode2 />
-                <b>Could not open file</b>
+                <b>无法打开文件</b>
                 <p>{fileError}</p>
                 {selectedPath && !demo && (
                   <a
@@ -1442,16 +1428,14 @@ export function FileDrawer({
                     download={selectedPath.split("/").pop()}
                   >
                     <Download />
-                    Download file
-                  </a>
+                    下载文件</a>
                 )}
                 {selectedPath && (
                   <button
                     className="preview-retry"
                     onClick={() => void openFile(selectedPath, true)}
                   >
-                    Retry preview
-                  </button>
+                    重试预览</button>
                 )}
               </div>
             ) : (
@@ -1460,8 +1444,8 @@ export function FileDrawer({
                 <b>{scopeLabel}</b>
                 <p>
                   {session
-                    ? "Open an attachment or a file generated for this conversation."
-                    : "Select a project file to preview or edit."}
+                    ? "打开附件或本对话生成的文件。"
+                    : "选择要预览或编辑的项目文件。"}
                 </p>
               </div>
             )}

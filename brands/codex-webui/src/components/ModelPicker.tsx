@@ -21,10 +21,10 @@ export function ModelPicker({
   return (
     <ComposerPicker
       kind="model"
-      label="Model"
+      label="模型"
       icon={Sparkles}
       value={selected?.model || model}
-      placeholder="Choose model"
+      placeholder="选择模型"
       options={models.map((item) => ({
         value: item.model,
         label: item.displayName,

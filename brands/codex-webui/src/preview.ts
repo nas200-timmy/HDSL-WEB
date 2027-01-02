@@ -23,7 +23,7 @@ export type WorkspaceFile = {
   ask?: boolean;
 };
 export type Progress = {
-  stage: "Receiving" | "Reading text" | "Preparing image" | "Preparing Office preview";
+  stage: "Receiving" | "正在读取文本" | "正在处理图片" | "正在准备 Office 预览";
   size: number;
   loaded: number;
 };
@@ -45,7 +45,7 @@ function parseOffice(bytes: Uint8Array<ArrayBuffer>, format: OfficeFormat, signa
     };
     const timer = window.setTimeout(() => {
       cleanup();
-      reject(new Error("Preview timed out. Download this file to view all content."));
+      reject(new Error("预览超时，请下载文件查看全部内容。"));
     }, 12000);
     signal.addEventListener("abort", abort, { once: true });
     worker.onmessage = ({ data }) => {
@@ -55,7 +55,7 @@ function parseOffice(bytes: Uint8Array<ArrayBuffer>, format: OfficeFormat, signa
     };
     worker.onerror = () => {
       cleanup();
-      reject(new Error("Could not load the preview engine."));
+      reject(new Error("无法加载预览引擎。"));
     };
     worker.postMessage({ bytes, format }, [bytes.buffer]);
   });
@@ -78,7 +78,7 @@ export async function readBytes(
         const { done, value } = await reader.read();
         if (done) break;
         if (loaded + value.byteLength > size)
-          throw new Error("File changed during transfer. Reopen it to retry.");
+          throw new Error("传输期间文件发生变化，请重新打开后重试。");
         bytes.set(value, loaded);
         loaded += value.byteLength;
         const now = performance.now();
@@ -91,7 +91,7 @@ export async function readBytes(
       await reader.cancel().catch(() => {});
     }
   }
-  if (loaded !== size) throw new Error("Incomplete transfer. Reopen the file to try again.");
+  if (loaded !== size) throw new Error("传输未完成，请重新打开文件重试。");
   return bytes;
 }
 
@@ -161,7 +161,7 @@ export async function loadPreview(
           meta = { ...meta, size: atob(payload).length };
         } else {
           const header = await fetch(meta.source, { method: "HEAD", signal });
-          if (!header.ok) throw new Error("Demo file unavailable.");
+          if (!header.ok) throw new Error("演示文件不可用。");
           meta = { ...meta, size: Number(header.headers.get("content-length")) };
         }
       }
@@ -170,7 +170,7 @@ export async function loadPreview(
     if (!meta.source || !meta.previewable) return meta;
     if (typeof meta.source === "string") {
       response = await fetch(meta.source, { signal });
-      if (!response.ok) throw new Error("Demo file unavailable.");
+      if (!response.ok) throw new Error("演示文件不可用。");
       // Static hosts can use chunked transfer for the three bundled samples.
       if (!response.headers.has("content-length") || response.headers.has("content-encoding")) {
         const sample = await response.blob();
@@ -196,7 +196,7 @@ export async function loadPreview(
           kind: "image",
           size: blob.size,
           previewable: false,
-          reason: "Image exceeds the preview limit.",
+          reason: "图片超过预览大小上限。",
         };
       storeImage(endpoint, blob, tag);
       transfer.blob = blob;
@@ -215,14 +215,14 @@ export async function loadPreview(
     const kind = response.headers.get("X-Preview-Kind");
     if (!kind || !response.ok) {
       const result = await response.json();
-      if (!response.ok || result.error) throw new Error(result.error || "Preview unavailable");
+      if (!response.ok || result.error) throw new Error(result.error || "无法预览");
       return { ...result, path };
     }
     if (kind !== "text" && kind !== "image" && kind !== "office")
-      throw new Error("Unknown preview format.");
+      throw new Error("未知的预览格式。");
     const length =
       response.headers.get("X-Preview-Bytes") ?? response.headers.get("Content-Length");
-    if (length === null) throw new Error("Preview size unavailable.");
+    if (length === null) throw new Error("无法获取预览大小。");
     meta = {
       path,
       kind,
@@ -235,7 +235,7 @@ export async function loadPreview(
   const limit = kind === "office" ? OFFICE_BYTES : kind === "image" ? IMAGE_BYTES : TEXT_BYTES;
   if (!Number.isSafeInteger(size) || size < 0 || size > limit) {
     await response.body?.cancel();
-    return { ...meta, previewable: false, reason: "File exceeds the preview limit." };
+    return { ...meta, previewable: false, reason: "文件超过预览大小上限。" };
   }
   try {
     const bytes = await readBytes(response, size, signal, progress);
@@ -245,21 +245,21 @@ export async function loadPreview(
     if (transfer.downloadOnly) return { ...meta, source: transfer.blob, previewable: false };
     if (kind === "office" && format) {
       meta.source = transfer.blob;
-      progress({ stage: "Preparing Office preview", size, loaded: size });
+      progress({ stage: "正在准备 Office 预览", size, loaded: size });
       return complete({ ...meta, office: await parseOffice(bytes, format, signal) });
     }
     if (kind === "image") {
-      progress({ stage: "Preparing image", size, loaded: size });
+      progress({ stage: "正在处理图片", size, loaded: size });
       if (!demo) {
         storeImage(endpoint, transfer.blob, tag);
         return { ...meta, source: transfer.blob };
       }
       return complete({ ...meta, source: transfer.blob });
     }
-    if (kind !== "text") throw new Error("Unsupported preview format.");
-    progress({ stage: "Reading text", size, loaded: size });
+    if (kind !== "text") throw new Error("不支持的预览格式。");
+    progress({ stage: "正在读取文本", size, loaded: size });
     if (bytes.includes(0))
-      return { ...meta, previewable: false, reason: "Binary content cannot be previewed as text" };
+      return { ...meta, previewable: false, reason: "二进制内容无法以文本预览" };
     let content: string;
     try {
       content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -267,7 +267,7 @@ export async function loadPreview(
       return {
         ...meta,
         previewable: false,
-        reason: "This file is not valid UTF-8. Download it to edit in its original encoding.",
+        reason: "此文件不是有效的 UTF-8 编码。请下载后以原编码编辑。",
       };
     }
     // Match WorkspaceFs revisions byte-for-byte, including a UTF-8 BOM. HTTP LAN origins lack SubtleCrypto.
@@ -282,7 +282,7 @@ export async function loadPreview(
       ...meta,
       previewable: false,
       retry: true,
-      reason: error instanceof Error ? error.message : "Unable to preview this file.",
+      reason: error instanceof Error ? error.message : "无法预览此文件。",
     };
   }
 }

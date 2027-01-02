@@ -38,7 +38,7 @@ function Picture({ file }: { file: Blob }) {
     if (ref.current) ref.current.src = url;
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  return <img ref={ref} alt="Embedded picture" loading="lazy" />;
+  return <img ref={ref} alt="内嵌图片" loading="lazy" />;
 }
 
 function Worksheet({ sheet }: { sheet: SheetData }) {
@@ -46,7 +46,7 @@ function Worksheet({ sheet }: { sheet: SheetData }) {
   const grid = useScrollPosition(sheet, page);
   const rows = sheet.rows.slice(page * 50, page * 50 + 50);
   const columns = Array.from({ length: sheet.cols }, (_, i) => i);
-  if (!rows.length) return <p className="sheet-empty">This sheet is empty.</p>;
+  if (!rows.length) return <p className="sheet-empty">此工作表为空。</p>;
   return (
     <>
       <div ref={grid} className="sheet-grid" key={page} tabIndex={0}>
@@ -77,14 +77,14 @@ function Worksheet({ sheet }: { sheet: SheetData }) {
       </div>
       {sheet.rows.length > 50 && (
         <div className="office-pager">
-          <button aria-label="Previous rows" disabled={!page} onClick={() => setPage(page - 1)}>
+          <button aria-label="上一页行" disabled={!page} onClick={() => setPage(page - 1)}>
             <ChevronLeft />
           </button>
           <span>
-            {page * 50 + 1}–{page * 50 + rows.length} / {sheet.rows.length} rows
+            {page * 50 + 1}–{page * 50 + rows.length} / 共 {sheet.rows.length} 行
           </span>
           <button
-            aria-label="Next rows"
+            aria-label="下一页行"
             disabled={page * 50 + 50 >= sheet.rows.length}
             onClick={() => setPage(page + 1)}
           >
@@ -128,7 +128,7 @@ function SlidePage({ slide, ratio }: { slide: Slide; ratio: number }) {
             ))}
           </div>
         ))}
-        {!slide.shapes.length && <span>Slide content unavailable</span>}
+        {!slide.shapes.length && <span>幻灯片内容不可用</span>}
       </div>
     </div>
   );
@@ -158,11 +158,11 @@ export default function OfficePreview({ model }: { model: OfficeModel }) {
         <strong>
           {model.type === "xlsx" ? "Workbook" : model.type === "pptx" ? "Slides" : "Document"}
         </strong>
-        <span>Read only</span>
+        <span>只读</span>
         {model.type === "pptx" && (
           <div className="office-pager">
             <button
-              aria-label="Previous slide"
+              aria-label="上一张幻灯片"
               disabled={!index}
               onClick={() => setIndex(index - 1)}
             >
@@ -172,7 +172,7 @@ export default function OfficePreview({ model }: { model: OfficeModel }) {
               {index + 1} / {slides.length}
             </span>
             <button
-              aria-label="Next slide"
+              aria-label="下一张幻灯片"
               disabled={index + 1 >= slides.length}
               onClick={() => setIndex(index + 1)}
             >
@@ -230,7 +230,7 @@ export default function OfficePreview({ model }: { model: OfficeModel }) {
       {model.type === "xlsx" && (
         <>
           <Worksheet key={index} sheet={model.sheets[index]} />
-          <div className="sheet-tabs" role="group" aria-label="Worksheets">
+          <div className="sheet-tabs" role="group" aria-label="工作表">
             {model.sheets.map((sheet, i) => (
               <button key={i} aria-pressed={i === index} onClick={() => setIndex(i)}>
                 {sheet.name}
@@ -243,14 +243,14 @@ export default function OfficePreview({ model }: { model: OfficeModel }) {
         <>
           <SlidePage key={index} slide={slides[index]} ratio={model.ratio} />
           <div key={"text-" + index} className="slide-text" tabIndex={0}>
-            <b>Slide text</b>
+            <b>幻灯片文本</b>
             {slides[index].shapes
               .flatMap((shape) => shape.paragraphs)
               .map((p, i) => (
                 <p key={i}>{p.text}</p>
               ))}
           </div>
-          <div className="slide-strip" role="group" aria-label="Slide selector">
+          <div className="slide-strip" role="group" aria-label="幻灯片选择">
             {slides.map((slide, i) => (
               <button
                 key={i}
@@ -267,8 +267,8 @@ export default function OfficePreview({ model }: { model: OfficeModel }) {
       )}
       <footer>
         {model.limited
-          ? "Partial preview · Some content was omitted. Download for the full file."
-          : "Simplified preview · Download the original for full formatting."}
+          ? "部分内容预览已省略，下载可查看完整文件。"
+          : "简化预览 · 下载原文件可查看完整排版。"}
       </footer>
     </section>
   );

@@ -109,14 +109,14 @@ export function Sidebar({
     if (
       targets.length &&
       window.confirm(
-        `Delete ${targets.length} selected ${targets.length === 1 ? "thread" : "threads"} permanently?\n\n${targets.map((thread) => thread.name || thread.preview || "New thread").join("\n")}`,
+          `确定永久删除所选的 ${targets.length} 个任务吗？\n\n${targets.map((thread) => thread.name || thread.preview || "新对话").join("\n")}`,
       )
     )
       targets.forEach(({ id }) => remove(id));
     finishSelection();
   };
   const deleteThread = (id: string) => {
-    if (window.confirm("Delete this thread permanently?")) remove(id);
+    if (window.confirm("确定永久删除此任务吗？")) remove(id);
     setMenu(undefined);
   };
 
@@ -131,7 +131,7 @@ export function Sidebar({
         </div>
         <button
           className="sidebar-collapse"
-          aria-label={onDismiss ? "Close threads" : "Collapse threads"}
+          aria-label={onDismiss ? "关闭任务列表" : "收起任务列表"}
           onClick={onDismiss || onCollapse}
         >
           <PanelLeftClose />
@@ -139,7 +139,7 @@ export function Sidebar({
       </div>
       <button className="new-thread" onClick={create}>
         <Plus />
-        <span>New thread</span>
+        <span>新对话</span>
       </button>
       <label className="search-threads">
         <Search />
@@ -149,24 +149,24 @@ export function Sidebar({
             setQuery(event.target.value);
             setSelected(new Set());
           }}
-          placeholder="Search threads"
+          placeholder="搜索任务"
         />
       </label>
       <div className="thread-tab-row">
         <div className="thread-tabs">
           <button className={view === "recent" ? "active" : ""} onClick={() => setView("recent")}>
-            Recent <small>{threads.length}</small>
+            最近<small>{threads.length}</small>
           </button>
           <button
             className={view === "archived" ? "active" : ""}
             onClick={() => setView("archived")}
           >
-            Archived <small>{archivedThreads.length}</small>
+            已归档<small>{archivedThreads.length}</small>
           </button>
         </div>
         <button
           className={`select-threads ${selecting ? "active" : ""}`}
-          aria-label={selecting ? "Cancel selection" : "Select threads"}
+          aria-label={selecting ? "取消选择" : "选择任务"}
           onClick={() => {
             setSelecting(!selecting);
             setSelected(new Set());
@@ -190,10 +190,10 @@ export function Sidebar({
             <span className={`thread-check ${allVisibleSelected ? "checked" : ""}`}>
               {allVisibleSelected ? <Check /> : null}
             </span>
-            {targets.length} selected
+            {targets.length} 项已选
           </button>
           <button
-            aria-label={view === "recent" ? "Archive selected" : "Restore selected"}
+            aria-label={view === "recent" ? "归档所选" : "恢复所选"}
             disabled={!targets.length}
             onClick={batchMove}
           >
@@ -201,13 +201,13 @@ export function Sidebar({
           </button>
           <button
             className="danger"
-            aria-label="Delete selected"
+            aria-label="删除所选"
             disabled={!targets.length}
             onClick={batchDelete}
           >
             <Trash2 />
           </button>
-          <button aria-label="Cancel selection" onClick={finishSelection}>
+          <button aria-label="取消选择" onClick={finishSelection}>
             <X />
           </button>
         </div>
@@ -251,7 +251,7 @@ export function Sidebar({
                       {pendingInteractions.some((item) => item.threadId === thread.id) ? (
                         <span
                           className="thread-attention"
-                          title="This conversation needs your attention"
+                          title="此对话需要你的关注"
                         >
                           {pendingInteractions.some(
                             (item) => item.threadId === thread.id && item.type === "approval",
@@ -263,12 +263,11 @@ export function Sidebar({
                         threadIsRunning(thread) && (
                           <span
                             className="thread-running"
-                            aria-label="Running"
-                            title="Codex is working"
+                            aria-label="运行中"
+                            title="Codex 正在工作"
                           >
                             <LoaderCircle />
-                            Running
-                          </span>
+                            运行中</span>
                         )
                       )}
                     </span>
@@ -277,7 +276,7 @@ export function Sidebar({
                 {!selecting && (
                   <button
                     className="thread-more"
-                    aria-label="Thread actions"
+                    aria-label="任务操作"
                     onClick={() => setMenu(menu === thread.id ? undefined : thread.id)}
                   >
                     <MoreHorizontal />
@@ -293,8 +292,7 @@ export function Sidebar({
                         }}
                       >
                         <Archive />
-                        Archive
-                      </button>
+                        归档</button>
                     ) : (
                       <button
                         onClick={() => {
@@ -303,13 +301,11 @@ export function Sidebar({
                         }}
                       >
                         <ArchiveRestore />
-                        Restore
-                      </button>
+                        恢复</button>
                     )}
                     <button className="danger" onClick={() => deleteThread(thread.id)}>
                       <Trash2 />
-                      Delete
-                    </button>
+                      删除</button>
                   </div>
                 )}
               </div>
@@ -318,16 +314,15 @@ export function Sidebar({
         ) : (
           <div className="thread-empty">
             {query
-              ? "No matching threads"
+              ? "没有匹配的对话"
               : view === "archived"
-                ? "No archived threads"
-                : "No recent threads"}
+                ? "暂无已归档任务"
+                : "暂无最近任务"}
           </div>
         )}
         {(view === "recent" ? moreRecent : moreArchived) && !query && (
           <button className="load-more-threads" onClick={() => loadMore?.(view)}>
-            Load more
-          </button>
+            加载更多</button>
         )}
       </ThreadList>
       <footer className="sidebar-footer">

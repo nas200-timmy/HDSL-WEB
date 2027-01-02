@@ -79,7 +79,7 @@ function ImageButton({ src, alt, attachment, open }: Props) {
           ? "user-attachment-preview"
           : `conversation-image${!url || error ? " placeholder" : ""}`
       }
-      aria-label={error ? "Retry loading " + name : "View " + name}
+      aria-label={error ? "重新加载" + name : "查看" + name}
       aria-busy={!error && !url}
       disabled={!url && !error}
       onClick={() => {
@@ -92,7 +92,7 @@ function ImageButton({ src, alt, attachment, open }: Props) {
       {error ? (
         <span className="image-placeholder">
           <RefreshCw />
-          {!attachment && "Retry image"}
+          {!attachment && "重试图"}
         </span>
       ) : url ? (
         <img
@@ -158,10 +158,9 @@ export function OriginalImage({
         <div className="original-state" role="status">
           {failed ? (
             <a href={src} target="_blank" rel="noreferrer">
-              Open original
-            </a>
+              打开原文件</a>
           ) : (
-            "Loading original…"
+            "正在加载原文件…"
           )}
         </div>
       )}

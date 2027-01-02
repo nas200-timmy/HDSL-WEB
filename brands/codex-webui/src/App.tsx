@@ -88,7 +88,7 @@ const demoModels: ModelOption[] = [
     id: "gpt-5.6-sol",
     model: "gpt-5.6-sol",
     displayName: "GPT-5.6-Sol",
-    description: "Frontier coding model for complex, long-running work",
+    description: "前沿编码模型，适合复杂长周期任务",
     isDefault: true,
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: ["low", "medium", "high", "xhigh"].map((reasoningEffort) => ({
@@ -100,7 +100,7 @@ const demoModels: ModelOption[] = [
     id: "gpt-5.6-terra",
     model: "gpt-5.6-terra",
     displayName: "GPT-5.6-Terra",
-    description: "Fast, balanced model for everyday coding",
+    description: "快速均衡，适合日常编程任务",
     isDefault: false,
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({
@@ -183,7 +183,7 @@ const outgoingItem = (prompt: OutgoingSubmission): UiItem => ({
   ...(prompt.state === "unknown"
     ? {
         failure:
-          "Delivery is unconfirmed. Your draft is preserved; checking the server automatically.",
+          "发送状态未确认，草稿已保留，正在自动向服务器核实。",
       }
     : {}),
 });
@@ -194,7 +194,7 @@ const lastTurnIndex = (value: UiItem[], turnId: string) => {
 };
 const editDiff = (path: string, before: string, after: string) => {
   if (before.length + after.length > 512 * 1024)
-    return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n Large edit saved. Open the file to inspect its contents.`;
+    return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n大改动已保存，打开文件可查看完整内容。`;
   const oldLines = before.split("\n");
   const newLines = after.split("\n");
   let prefix = 0;
@@ -240,7 +240,7 @@ export function App() {
   const [notificationPromptDismissed, setNotificationPromptDismissed] = useState(false);
   const [boot, setBoot] = useState({
     active: !demo,
-    stage: "Connecting to local server",
+    stage: "正在连接本地服务",
     error: "",
   });
   const [archivedThreads, setArchivedThreads] = useState<Thread[]>([]);
@@ -325,7 +325,7 @@ export function App() {
     if (!demo)
       void writeOutgoing(prompt).catch(() =>
         setRecoveryError(
-          "The recovery copy could not be saved. Keep this tab open until delivery is confirmed.",
+          "恢复副本暂时无法保存，在确认发送成功前请保持此标签页打开。",
         ),
       );
   }, []);
@@ -334,7 +334,7 @@ export function App() {
     outgoing.current.delete(id);
     if (!demo)
       void writeOutgoing(id).catch(() =>
-        setRecoveryError("The saved recovery copy could not be updated."),
+        setRecoveryError("无法更新已保存的恢复副本。"),
       );
   }, []);
   const recordReceipt = useCallback((id: string, accepted: boolean) => {
@@ -483,7 +483,7 @@ export function App() {
     sessionTask.current = startTask({
       kind: "session",
       name: entry?.name || entry?.preview || label,
-      stage: "Waiting for server",
+      stage: "等待服务器连接",
     });
     setSessionLoading({ id, label, silent });
     return true;
@@ -500,9 +500,9 @@ export function App() {
       task.finish("failed");
       return;
     }
-    task.update({ stage: "Rendering conversation" });
-    if (document.hidden) task.finish("done", "Session loaded");
-    else requestAnimationFrame(() => task.finish("done", "Session loaded"));
+    task.update({ stage: "正在渲染对话" });
+    if (document.hidden) task.finish("done", "会话已加载");
+    else requestAnimationFrame(() => task.finish("done", "会话已加载"));
   }, []);
 
   useEffect(() => {
@@ -516,8 +516,8 @@ export function App() {
       const name =
         anchor.download ||
         new URL(anchor.href).searchParams.get("path")?.split("/").pop() ||
-        "Download";
-      startTask({ kind: "download", name, stage: "Handed to browser" }).finish();
+        "下载";
+      startTask({ kind: "download", name, stage: "已交给浏览器" }).finish();
     };
     document.addEventListener("click", download);
     return () => document.removeEventListener("click", download);
@@ -632,7 +632,7 @@ export function App() {
       if (message.type === "events.reset") {
         if (
           activeRef.current &&
-          beginSessionLoading(activeRef.current.id, "Reconnecting session", true)
+          beginSessionLoading(activeRef.current.id, "正在重新连接会话", true)
         ) {
           void sendRef.current({ type: "thread.resume", threadId: activeRef.current.id });
         }
@@ -667,12 +667,12 @@ export function App() {
               ? old
               : {
                   active: false,
-                  stage: "Codex unavailable",
+                  stage: "Codex 不可用",
                   error:
                     message.runtime?.lastError ||
                     (message.codexStatus === "stopped"
-                      ? "Codex is stopped. Start it to continue."
-                      : "Codex exited unexpectedly. Restart it to continue."),
+                      ? "Codex 已停止，请启动后继续。"
+                      : "Codex 意外退出，请重启后继续。"),
                 },
           );
           commitInteractions([]);
@@ -702,12 +702,12 @@ export function App() {
             ),
           );
         }
-        if (message.codexStatus === "ready") setBoot({ active: false, stage: "Ready", error: "" });
+        if (message.codexStatus === "ready") setBoot({ active: false, stage: "就绪", error: "" });
         if (
           message.codexStatus === "ready" &&
           ["stopped", "error"].includes(previous) &&
           activeRef.current &&
-          beginSessionLoading(activeRef.current.id, "Reconnecting session", true)
+          beginSessionLoading(activeRef.current.id, "正在重新连接会话", true)
         )
           void sendRef.current({ type: "thread.resume", threadId: activeRef.current.id });
       } else if (message.type === "bootstrap.stage")
@@ -717,12 +717,12 @@ export function App() {
           error: message.error || "",
         }));
       else if (message.type === "bootstrap.ready")
-        setBoot({ active: false, stage: "Ready", error: "" });
+        setBoot({ active: false, stage: "就绪", error: "" });
       else if (message.type === "bootstrap.error")
         setBoot({
           active: false,
-          stage: "Codex failed to start",
-          error: message.message || "Unknown startup error",
+          stage: "Codex 启动失败",
+          error: message.message || "未知启动错误",
         });
       else if (message.type === "threads") {
         const merge = (old: Thread[]) =>
@@ -779,7 +779,7 @@ export function App() {
               {
                 type: "error",
                 id: `workspace-error:${thread.id}`,
-                message: `This session's workspace is unavailable: ${message.workspace.error}. Check that the folder exists and the service account can access it.`,
+                message: `This session's workspace is unavailable: ${message.workspace.error}.请确认文件夹存在且服务账户有访问权限。`,
               },
               ...(message.items || []),
             ]
@@ -845,7 +845,7 @@ export function App() {
           running: Boolean(message.running || message.queued || message.unconfirmed),
         };
         setTurnStatusError(
-          message.unconfirmed ? "Task status is unknown. Checking with Codex automatically." : "",
+          message.unconfirmed ? "任务状态未知，正在自动向 Codex 核实。" : "",
         );
         const status =
           typeof message.running === "boolean"
@@ -1070,7 +1070,7 @@ export function App() {
           if (!supersededSubmission) {
             setRunning(true);
             setQueued(false);
-            setTurnStatusError("Task status is unknown. Checking with Codex automatically.");
+            setTurnStatusError("任务状态未知，正在自动向 Codex 核实。");
           }
         }
       } else if (message.type === "turn.failed") {
@@ -1219,14 +1219,14 @@ export function App() {
         setTurnId(message.turnId);
         setTurnStatusError(
           message.unconfirmed
-            ? "Task status is unknown. Codex has not confirmed this turn; checking again automatically."
+            ? "Codex 尚未确认本轮状态，正在自动重新核实。"
             : "",
         );
         const completedKey = `${message.threadId}:${message.completedTurnId}`;
         if (
           !isRunning &&
           (wasRunning || (message.completedTurnId && !reconciledTurns.current.has(completedKey))) &&
-          beginSessionLoading(message.threadId, "Refreshing task result", true)
+          beginSessionLoading(message.threadId, "正在刷新任务结果", true)
         ) {
           reconciledTurns.current.add(completedKey);
           while (reconciledTurns.current.size > 128)
@@ -1302,7 +1302,7 @@ export function App() {
         if (message.action === "turn.status") {
           if (message.threadId === activeRef.current?.id)
             setTurnStatusError(
-              "Task status is unknown. Could not verify it with Codex; checking again automatically.",
+              "暂时无法核实任务状态，正在自动重试。",
             );
           return;
         }
@@ -1321,7 +1321,7 @@ export function App() {
             /workspace selection expired|choose a workspace first/i.test(message.message || "")
           ) {
             setWorkspaceNotice(
-              "The workspace selection expired after the server restarted. Choose the folder again to continue.",
+              "服务器重启后工作区选择已失效，请重新选择文件夹以继续。",
             );
             setWorkspacePicker(true);
           }
@@ -1391,7 +1391,7 @@ export function App() {
         setRecoveryVersion((value) => value + 1);
       })
       .catch(() => {
-        if (live) setRecoveryError("Saved pending messages could not be loaded.");
+        if (live) setRecoveryError("未能加载暂存的待发消息。");
       });
     return () => {
       live = false;
@@ -1464,10 +1464,10 @@ export function App() {
       if (!messages.some((message) => message.type === "settings.updated"))
         setPermissionError(
           messages.find((message) => message.type === "error")?.message ||
-            "Could not save the permission setting. Try again.",
+            "无法保存权限设置，请重试。",
         );
     } catch (error) {
-      setPermissionError(error instanceof Error ? error.message : "Could not save permissions");
+      setPermissionError(error instanceof Error ? error.message : "无法保存权限设置");
     } finally {
       permissionSavingRef.current = false;
       setPermissionSaving(false);
@@ -1486,7 +1486,7 @@ export function App() {
     if (demo || !connected || meta.codexStatus !== "ready" || !sessionToResume.current) return;
     const threadId = sessionToResume.current;
     sessionToResume.current = "";
-    beginSessionLoading(threadId, "Opening session");
+    beginSessionLoading(threadId, "正在打开会话");
     send({ type: "thread.resume", threadId });
   }, [connected, meta.codexStatus, send, beginSessionLoading]);
   useEffect(() => {
@@ -1519,7 +1519,7 @@ export function App() {
   const create = () => {
     if (submitting.current || sessionLoadingRef.current || workspaceSelectingRef.current) return;
     if (!mayChangeContext()) return;
-    if (!demo && !beginSessionLoading("new", "Preparing new session")) return;
+    if (!demo && !beginSessionLoading("new", "正在准备新会话")) return;
     setSidebar(false);
     setFiles(false);
     setFileTarget("");
@@ -1591,7 +1591,7 @@ export function App() {
       setDiff(id === "demo" ? diffFromItems(initialDemoItems) : "");
       return;
     }
-    if (!beginSessionLoading(id, "Opening session")) return;
+    if (!beginSessionLoading(id, "正在打开会话")) return;
     setSidebar(false);
     setMessageHistory({ cursor: null, hasEarlier: false, loading: false });
     send({ type: "thread.resume", threadId: id });
@@ -1639,7 +1639,7 @@ export function App() {
       setTurnId(undefined);
       return;
     }
-    if (beginSessionLoading(`fork:${active.id}`, "Creating branch"))
+    if (beginSessionLoading(`fork:${active.id}`, "正在创建分支"))
       send({ type: "thread.fork", threadId: active.id, turnId: sourceTurnId });
   };
   const mutateThread = (action: "archive" | "unarchive" | "delete", id: string) => {
@@ -1769,7 +1769,7 @@ export function App() {
         setMode(nextMode);
         const id = `reply-${Date.now()}`;
         const words =
-          "I am streaming this response while reasoning and tool activity remain visible.".split(
+          "正在流式输出回复，推理和工具调用过程保持可见。".split(
             " ",
           );
         let index = 0;
@@ -1837,7 +1837,7 @@ export function App() {
               ? {
                   ...item,
                   delivery: "failed",
-                  failure: error instanceof Error ? error.message : "Could not send message",
+                  failure: error instanceof Error ? error.message : "无法发送消息",
                 }
               : item,
           ),
@@ -1859,7 +1859,7 @@ export function App() {
           const requestId = crypto.randomUUID();
           const timer = window.setTimeout(() => {
             pending.current.delete(requestId);
-            resolve({ error: "Request timed out" } as T);
+            resolve({ error: "请求超时" } as T);
           }, 121_000);
           pending.current.set(requestId, (value) => {
             window.clearTimeout(timer);
@@ -1878,7 +1878,7 @@ export function App() {
           const owner = message.scope === "thread" ? fileOwner || "" : metaRef.current.workspace;
           void import("./demo-files")
             .then(({ demoFiles }) => resolve(demoFiles(message, owner) as T))
-            .catch(() => resolve({ error: "Could not open demo files" } as T));
+            .catch(() => resolve({ error: "无法打开演示文件" } as T));
           return;
         }
         window.setTimeout(() => {
@@ -1967,12 +1967,12 @@ export function App() {
       if (demo) {
         const office = officeFormat(file.name);
         if (file.size > (office ? OFFICE_BYTES : 1024 * 1024))
-          throw new Error("The demo accepts Office files up to 5 MiB or text up to 1 MiB.");
+          throw new Error("演示模式支持不超过 5 MiB 的 Office 文件或不超过 1 MiB 的文本文件。");
         const content = office
           ? file
           : new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
         if (typeof content === "string" && content.includes("\0"))
-          throw new Error("The demo accepts text and Office files only.");
+          throw new Error("演示模式仅支持文本和 Office 文件。");
         const result = await request<{ error?: string }>("demo-upload", {
           type: "fs.create",
           scope: fileScope,
@@ -2041,7 +2041,7 @@ export function App() {
       if (demo) {
         const home = "/home/demo";
         const value = path;
-        if (!value.trim()) throw new Error("Enter a folder path");
+        if (!value.trim()) throw new Error("输入文件夹路径");
         const expanded =
           value === "~" ? home : value.startsWith("~/") ? `${home}/${value.slice(2)}` : value;
         const parts: string[] = [];
@@ -2068,12 +2068,12 @@ export function App() {
   );
   const chooseWorkspace = async (path: string) => {
     if (submitting.current || sessionLoadingRef.current)
-      throw new Error("Wait for the current operation to finish before changing folders.");
+      throw new Error("请等待当前操作完成后再切换文件夹。");
     if (
       files &&
       !window.dispatchEvent(new Event("codex:before-workspace-change", { cancelable: true }))
     )
-      throw new Error("The current workspace was not changed.");
+      throw new Error("当前工作区未更改。");
     if (demo) {
       setMeta((old) => ({
         ...old,
@@ -2106,7 +2106,7 @@ export function App() {
         ? "Offline"
         : meta.codexStatus === "ready"
           ? "Connected"
-          : "Not ready",
+          : "未就绪",
     threads: sidebarThreads(threads, active?.id, pendingInteractions),
     archivedThreads: sidebarThreads(archivedThreads, active?.id, pendingInteractions),
     active: active?.id,
@@ -2273,7 +2273,7 @@ export function App() {
     setSettings(false);
     setChanges(false);
     setSidebar(false);
-    if (beginSessionLoading(notificationTarget.threadId, "Opening session")) {
+    if (beginSessionLoading(notificationTarget.threadId, "正在打开会话")) {
       setMessageHistory({ cursor: null, hasEarlier: false, loading: false });
       void send({ type: "thread.resume", threadId: notificationTarget.threadId });
       setNotificationTarget(null);
@@ -2393,7 +2393,7 @@ export function App() {
             <span className="boot-spinner" />
             <div>
               <b>{boot.stage}</b>
-              <small>Loading models and recent sessions…</small>
+              <small>正在加载模型与最近会话…</small>
             </div>
           </div>
         </div>
@@ -2420,7 +2420,7 @@ export function App() {
           <div className="header-leading">
             <button
               className="mobile-menu icon-button"
-              aria-label="Open threads"
+              aria-label="打开的任务列表"
               onClick={() => setSidebar(true)}
             >
               <Menu />
@@ -2428,7 +2428,7 @@ export function App() {
             {sidebarCollapsed && (
               <button
                 className="desktop-sidebar-open icon-button"
-                aria-label="Open threads"
+                aria-label="打开的任务列表"
                 onClick={() => setSidebarCollapsed(false)}
               >
                 <PanelLeftOpen />
@@ -2448,29 +2448,29 @@ export function App() {
               <span>
                 {sending
                   ? active
-                    ? "Sending message…"
-                    : "Creating session…"
+                    ? "正在发送消息…"
+                    : "正在创建会话…"
                   : queued
-                    ? "Waiting in queue"
+                    ? "排队中"
                     : approvals.length
-                      ? "Waiting for approval"
+                      ? "等待审批"
                       : blockingQuestion
-                        ? "Waiting for your answer"
+                        ? "等待你的回答"
                         : running
-                          ? "Codex is working"
+                          ? "Codex 正在工作"
                           : meta.workspaceSelected
                             ? meta.workspace.split("/").filter(Boolean).pop()
-                            : "Choose a workspace"}
+                            : "选择工作区"}
               </span>
             </div>
           </div>
           <div className="header-actions">
             <button
               className="header-button quick-trigger"
-              aria-label="Quick open"
+              aria-label="快速打开"
               aria-haspopup="dialog"
               aria-keyshortcuts="Control+k Meta+k"
-              title="Quick open (Ctrl / ⌘ K)"
+              title="快速打开（Ctrl / ⌘ K）"
               disabled={quickBlocked}
               onClick={() => setQuickOpen(true)}
             >
@@ -2480,29 +2480,29 @@ export function App() {
             {active && (
               <button
                 className="header-button"
-                aria-label="Agents"
+                aria-label="子代理"
                 disabled={
                   !demo && (!connected || meta.codexStatus !== "ready" || Boolean(sessionLoading))
                 }
                 onClick={() => setAgentsThread(active.id)}
               >
                 <Bot />
-                <span>Agents</span>
+                <span>子代理</span>
               </button>
             )}
             {diff && (
               <button
                 className="header-button changes-button"
-                aria-label="Changes"
+                aria-label="变更"
                 onClick={() => setChanges(true)}
               >
                 <GitCompareArrows />
-                <span>Changes</span>
+                <span>变更</span>
               </button>
             )}
             <button
               className="header-button"
-              aria-label="Files"
+              aria-label="文件"
               onClick={() => {
                 if (!active && !meta.workspaceSelected) {
                   setWorkspacePicker(true);
@@ -2514,11 +2514,11 @@ export function App() {
               }}
             >
               <FolderOpen />
-              <span>Files</span>
+              <span>文件</span>
             </button>
             <button
               className="header-icon-button"
-              aria-label="Settings"
+              aria-label="设置"
               onClick={() => setSettings(true)}
             >
               <Settings2 />
@@ -2539,7 +2539,7 @@ export function App() {
                 }
               }}
             >
-              {connectionError ? "Retry connection" : "Start Codex"}
+              {connectionError ? "重试连接" : "启动 Codex"}
             </button>
           </div>
         )}
@@ -2551,12 +2551,12 @@ export function App() {
               <span>
                 {notifications.error ||
                   {
-                    default: "Get browser notifications for tasks, questions and approvals.",
+                    default: "接收任务、提问和审批的浏览器通知。",
                     denied:
-                      "Notifications are blocked. Allow them in your browser's site settings.",
-                    insecure: "Notifications require HTTPS or localhost.",
-                    unsupported: "This browser does not support desktop notifications.",
-                    granted: "Notifications are enabled.",
+                      "通知已被浏览器拦截，请在站点设置中允许通知。",
+                    insecure: "通知功能需要 HTTPS 或 localhost 环境。",
+                    unsupported: "当前浏览器不支持桌面通知。",
+                    granted: "通知已开启。",
                   }[notifications.status]}
               </span>
               {notifications.status === "default" && (
@@ -2565,12 +2565,12 @@ export function App() {
                   disabled={notifications.requesting}
                   onClick={() => void notifications.requestPermission()}
                 >
-                  {notifications.requesting ? "Waiting for permission…" : "Enable notifications"}
+                  {notifications.requesting ? "等待授权中…" : "开启通知"}
                 </button>
               )}
               <button
                 className="icon-button"
-                aria-label="Dismiss notification reminder"
+                aria-label="忽略通知提醒"
                 onClick={() => {
                   setNotificationPromptDismissed(true);
                   notifications.clearError();
@@ -2632,13 +2632,13 @@ export function App() {
                 ((!connected || meta.codexStatus !== "ready" || Boolean(sessionLoading)) && !demo)
               }
               answer={answerQuestion}
-              implementPlan={() => sendTurn("Implement the proposed plan above.", [], "default")}
+              implementPlan={() => sendTurn("实施上述提案计划。", [], "default")}
               revisePlan={() => {
                 setMode("plan");
                 setRestoreDraft({
                   id: crypto.randomUUID(),
                   threadId: active?.id || "",
-                  text: "Revise the plan: ",
+                  text: "调整计划：",
                   attachments: [],
                 });
               }}
@@ -2678,7 +2678,7 @@ export function App() {
                 setItems((current) =>
                   current.map((item) =>
                     item.type === "command" && item.status === "running"
-                      ? { ...item, status: "error", output: item.output + "\nStopped by user" }
+                      ? { ...item, status: "error", output: item.output + "已被用户停止" }
                       : item,
                   ),
                 );

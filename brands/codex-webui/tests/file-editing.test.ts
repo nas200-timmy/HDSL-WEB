@@ -49,8 +49,8 @@ test("invalid UTF-8 is not editable, valid text and its BOM round-trip", async (
     await scope.write("sample.txt", update, original.revision);
     assert.equal(await fs.readFile(file, "utf8"), initial + "end" + separator);
   }
-  assert.throws(() => diskText("a\nb", lineEnding("a\r\nb\n")), /Mixed/);
-  assert.throws(() => diskText("a\nb", lineEnding("a\rb\r\n")), /Mixed/);
+  assert.throws(() => diskText("a\nb", lineEnding("a\r\nb\n")), /混合换行符/);
+  assert.throws(() => diskText("a\nb", lineEnding("a\rb\r\n")), /混合换行符/);
 });
 
 test("preview budgets account for both file size and line count", () => {

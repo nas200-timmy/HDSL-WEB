@@ -480,7 +480,7 @@ public final class BrandRuntime {
                 // and Pi additionally get a stashed config file in the instance
                 // home. The key itself stays in the process environment.
                 java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, launchInstance);
-                if (brand == Brand.KIMI || brand == Brand.PI_WEB) {
+                if (brand == Brand.KIMI || brand == Brand.PI_WEB || brand == Brand.CODEX) {
                     org.jackhuang.hmcl.dsh.DshAccount account =
                             BrandAccounts.find(launchInstance.accountId());
                     if (account != null) {
@@ -488,10 +488,17 @@ public final class BrandRuntime {
                                 org.jackhuang.hmcl.dsh.AccountModels.list(account.key());
                         java.util.Map<String, String> fileEnv = brand == Brand.KIMI
                                 ? KimiAccountConfig.prepare(launchInstance.id(), home, account, catalog)
-                                : PiAccountConfig.prepare(launchInstance.id(), home, account, catalog);
+                                : brand == Brand.CODEX
+                                        ? org.jackhuang.hmcl.web.codex.CodexAccountConfig.prepare(home, account, catalog)
+                                        : PiAccountConfig.prepare(launchInstance.id(), home, account, catalog);
                         if (!fileEnv.isEmpty()) {
                             accountEnv = fileEnv;
+                        } else if (brand == Brand.CODEX) {
+                            accountEnv = java.util.Map.of();
                         }
+                    } else if (brand == Brand.CODEX) {
+                        org.jackhuang.hmcl.web.codex.CodexAccountConfig.clear(home);
+                        accountEnv = java.util.Map.of();
                     }
                 }
                 if (!accountEnv.isEmpty()) {

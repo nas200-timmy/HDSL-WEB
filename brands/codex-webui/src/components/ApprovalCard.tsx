@@ -22,19 +22,19 @@ export function ApprovalCard({
     try {
       await respond(decision);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not submit the approval.");
+      setError(cause instanceof Error ? cause.message : "无法提交审批结果。");
     } finally {
       submitting.current = false;
       setBusy(false);
     }
   };
   const label: Record<string, string> = {
-    accept: "Allow once",
-    acceptForSession: "Allow this session",
-    acceptWithExecpolicyAmendment: "Allow + update exec policy",
-    applyNetworkPolicyAmendment: "Allow + update network policy",
+    accept: "本次允许",
+    acceptForSession: "允许本次会话",
+    acceptWithExecpolicyAmendment: "允许并更新执行策略",
+    applyNetworkPolicyAmendment: "允许并更新网络策略",
     decline: "Deny",
-    cancel: "Cancel",
+    cancel: "取消",
   };
   return (
     <section id={`interaction-${item.id}`} className={`approval-card ${item.status}`}>
@@ -44,9 +44,9 @@ export function ApprovalCard({
       <div className="approval-content">
         <header>
           <div>
-            <b>Approval required</b>
+            <b>需要审批</b>
             <span>
-              Codex wants to {item.approvalKind === "command" ? "run a command" : "modify files"}
+              {item.approvalKind === "command" ? "请求执行命令：" : "请求修改文件："}
             </span>
           </div>
         </header>
@@ -82,7 +82,7 @@ export function ApprovalCard({
               ? "Approved"
               : item.status === "denied"
                 ? "Denied"
-                : "No longer pending"}
+                : "已不再等待"}
           </small>
         )}
         {error && (

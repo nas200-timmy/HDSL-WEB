@@ -79,7 +79,7 @@ export function mountEditor(
     doc,
     extensions: [
       EditorView.contentAttributes.of({
-        "aria-label": "File contents",
+        "aria-label": "文件内容",
         tabindex: "0",
         spellcheck: "false",
         autocapitalize: "off",

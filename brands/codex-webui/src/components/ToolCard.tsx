@@ -50,7 +50,7 @@ export const ToolCard = memo(function ToolCard({
   const region = useRevealWork<HTMLDivElement>(open);
   const label =
     item.type === "thinking"
-      ? "Reasoning"
+      ? "推理强度"
       : item.type === "command"
         ? item.command || "Command"
         : item.type === "file_read"

@@ -14,7 +14,7 @@ import type { Block, OfficeModel, Sheet, Shape, Slide } from "./model";
 
 const requireContent = (ok: unknown) => {
   if (!ok)
-    throw new Error("No previewable content was found. The document may be damaged or encrypted.");
+    throw new Error("未找到可预览的内容，文档可能已损坏或加密。");
 };
 const enabled = (node?: ElementNode) => !!node && !["0", "false", "off"].includes(val(node) ?? "");
 function documentView(doc: Package): OfficeModel {

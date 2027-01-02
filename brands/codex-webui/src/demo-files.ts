@@ -81,7 +81,7 @@ export function demoFiles(message: Message, owner: string) {
       ? new Map([
           [
             "session-notes.md",
-            "# Session notes\n\nAttachments and standalone deliverables for this conversation appear here.\n",
+            "# 会话笔记\n\n本次对话中的附件和交付文件会显示在这里。\n",
           ],
         ])
       : new Map<string, string | Blob | URL>([
@@ -120,13 +120,13 @@ export function demoFiles(message: Message, owner: string) {
   if (message.type === "fs.create") {
     const name = message.name?.trim();
     if (!name || name === "." || name === ".." || /[\\/]/.test(name))
-      return { error: "Invalid file name" };
+      return { error: "无效的文件名" };
     path = [message.directory, name].filter(Boolean).join("/");
     if (files.has(path) || Array.from(files.keys()).some((key) => key.startsWith(path + "/")))
-      return { error: "File already exists" };
+      return { error: "文件已存在" };
     files.set(path, message.content ?? "");
   }
-  if (!files.has(path)) return { error: "File not found" };
+  if (!files.has(path)) return { error: "未找到文件" };
   if (message.type === "fs.delete") {
     files.delete(path);
     return { file: { path } };
@@ -143,7 +143,7 @@ export function demoFiles(message: Message, owner: string) {
         previewable: true,
       },
     };
-  if (typeof content !== "string") return { error: "Unsupported demo file" };
+  if (typeof content !== "string") return { error: "不支持的演示文件" };
   return {
     file: {
       path,

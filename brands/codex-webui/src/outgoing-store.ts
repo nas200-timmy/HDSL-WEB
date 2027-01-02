@@ -21,7 +21,7 @@ function open() {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("Recovery storage is busy in another tab"));
+    request.onblocked = () => reject(new Error("另一个标签页正在占用恢复存储"));
   }));
 }
 

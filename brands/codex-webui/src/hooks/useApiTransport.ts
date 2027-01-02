@@ -44,7 +44,7 @@ export function useApiTransport(
           cache: "no-store",
           signal: controller.signal,
         });
-        task?.update({ stage: "Reading session data" });
+        task?.update({ stage: "正在读取会话数据" });
         const data = await response.json();
         if (!response.ok)
           throw Object.assign(new Error(data.error || `Request failed (${response.status})`), {
@@ -124,10 +124,10 @@ export function useApiTransport(
       source?.close();
       window.clearTimeout(watchdog);
     };
-    const failed = (message = "Live updates are interrupted. Reconnecting automatically…") => {
+    const failed = (message = "实时更新已中断，正在自动重连…") => {
       if (!live) return;
       connectionTask ??= startTask({
-        name: "Codex connection",
+        name: "Codex 连接",
         kind: "connection",
         stage: navigator.onLine ? "Reconnecting" : "Offline",
       });
@@ -153,7 +153,7 @@ export function useApiTransport(
     const retryDelay = () => Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5));
     const reset = () => {
       closeStream();
-      failed("Session updates were interrupted. Restoring the connection automatically…");
+      failed("会话更新连接中断，正在自动恢复…");
       resync = true;
       bootstrapped = false;
       schedule(0, bootstrap);
@@ -171,7 +171,7 @@ export function useApiTransport(
           `${base}/events/stream?page=${pageId}&cursor=${cursor.current}&instance=${encodeURIComponent(instance.current)}`,
         );
       } catch {
-        failed("Live updates could not be opened. Retry the connection.");
+        failed("无法建立实时更新连接，请重试。");
         schedule(retryDelay(), connect);
         return;
       }
@@ -245,7 +245,7 @@ export function useApiTransport(
     const bootstrap = async () => {
       if (!live || bootstrapping) return;
       if (!navigator.onLine) {
-        failed("The server is unreachable. Reconnecting automatically…");
+        failed("服务器暂时不可达，正在自动重连…");
         return;
       }
       bootstrapping = true;
@@ -297,12 +297,12 @@ export function useApiTransport(
         if (data.stage === "error")
           deliver({
             type: "bootstrap.error",
-            message: data.runtime?.lastError || "Codex failed to start",
+            message: data.runtime?.lastError || "Codex 启动失败",
           });
         schedule(data.stage === "error" ? 2500 : 600, bootstrap);
       } catch {
         if (!live) return;
-        failed("Session updates could not be loaded. Retrying automatically…");
+        failed("会话更新加载失败，正在自动重试…");
         schedule(retryDelay(), bootstrap);
       } finally {
         bootstrapping = false;
@@ -412,12 +412,12 @@ export function useApiTransport(
             ),
           )
         )
-          throw new Error("The server did not confirm message delivery. Your draft is preserved.");
+          throw new Error("服务器未确认消息投递，草稿已保留。");
         if (
           message.type === "thread.create" &&
           !messages.some((item: any) => item.type === "thread.active" || item.type === "error")
         )
-          throw new Error("The server did not confirm session creation. Your draft is preserved.");
+          throw new Error("服务器未确认会话创建，你的输入已保留。");
         for (const item of messages) {
           if (item.type === "threads" && listVersion !== threadListVersion.current) continue;
           if (hydrate && item.type === "thread.active") {
@@ -453,10 +453,10 @@ export function useApiTransport(
           error instanceof Error && error.name !== "AbortError"
             ? error.message
             : message.type === "turn.send"
-              ? "Message delivery was not confirmed. Your draft is preserved; retry to check the result."
+              ? "消息投递未确认，草稿已保留，可重试查看结果。"
               : message.type === "thread.create"
-                ? "Session creation was not confirmed. Your draft is preserved; retry to continue."
-                : "Request timed out or connection interrupted; retry to check the result";
+                ? "会话创建未确认，草稿已保留，请重试以继续。"
+                : "请求超时或连接中断，请重试以确认结果";
         const type =
           (
             {
@@ -510,12 +510,12 @@ export function useApiTransport(
           const error =
             xhr.response?.error ||
             (xhr.status === 413
-              ? "File exceeds the server's upload limit"
+              ? "文件超过服务器上传大小限制"
               : `Server did not confirm the upload (${xhr.status})`);
           reject(new Error(error));
         };
-        xhr.onerror = () => reject(new Error("Connection interrupted during upload"));
-        xhr.onabort = () => reject(new Error("Upload interrupted"));
+        xhr.onerror = () => reject(new Error("上传过程中连接中断"));
+        xhr.onabort = () => reject(new Error("上传中断"));
         xhr.open("POST", `${apiBase()}/files/upload`);
         xhr.responseType = "json";
         xhr.setRequestHeader("Content-Type", "application/octet-stream");

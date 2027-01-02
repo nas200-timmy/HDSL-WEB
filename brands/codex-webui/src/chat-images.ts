@@ -47,8 +47,8 @@ let running = 0;
 export function thumbnailStage(id: number, phase: string) {
   for (const job of jobs.values()) {
     if (job.task.id !== id || job.receiving) continue;
-    if (phase === "queued") job.task.update({ stage: "Waiting for thumbnail", queued: true });
-    if (phase === "generating") job.task.update({ stage: "Generating thumbnail", queued: false });
+    if (phase === "queued") job.task.update({ stage: "正在等待缩略图", queued: true });
+    if (phase === "generating") job.task.update({ stage: "正在生成缩略图", queued: false });
   }
 }
 
@@ -70,25 +70,25 @@ async function loadImage(url: string, signal: AbortSignal, job: Job, original = 
   signal.throwIfAborted();
   if (response.status === 304 && cached) {
     storeImage(thumb ? variant : url, cached.blob, cached.tag);
-    task.finish("done", thumb ? "Thumbnail · browser cache" : "Original · browser cache");
+    task.finish("done", thumb ? "缩略图 · 浏览器缓存" : "原图 · 浏览器缓存");
     return { blob: cached.blob, thumbnail: !!thumb };
   }
   if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) {
     await response.body?.cancel();
-    throw new Error("Image unavailable");
+    throw new Error("图片不可用");
   }
   const status = response.headers.get("X-Thumbnail");
   const thumbnail = !!status;
   const stage =
     status === "hit"
-      ? "Thumbnail · server cache"
+      ? "缩略图 · 服务器缓存"
       : thumbnail
-        ? "Thumbnail · generated"
-        : "Original image";
+        ? "缩略图 · 实时生成"
+        : "原始图片";
   const total = Number(response.headers.get("content-length")) || undefined;
   task.update({ stage, queued: false, loaded: 0, total });
   const reader = response.body?.getReader();
-  if (!reader) throw new Error("Empty response");
+  if (!reader) throw new Error("空回复");
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let loaded = 0,
     last = 0;
@@ -117,7 +117,7 @@ function pump() {
     if (job.controller) continue;
     const controller = new AbortController();
     job.controller = controller;
-    job.task.update({ stage: "Requesting image", queued: false });
+    job.task.update({ stage: "正在请求图片", queued: false });
     running++;
     const timeout = globalThis.setTimeout(() => controller.abort(), 90000);
     void loadImage(url, controller.signal, job)
@@ -151,7 +151,7 @@ export function requestImage(url: string, listener: Listener, name?: string) {
     const task = startTask({
       kind: "image",
       name: name || nameFor(url),
-      stage: "Waiting for a slot",
+      stage: "排队等待执行名额",
       queued: true,
       cancel,
     });
@@ -176,7 +176,7 @@ export function fullImage(url: string, done: (blob: Blob | null) => void, close:
   const task = startTask({
     kind: "image",
     name: nameFor(url),
-    stage: "Opening original",
+    stage: "正在打开原文件",
     cancel: close,
   });
   const timer = setTimeout(() => controller.abort(), 90000);

@@ -13,14 +13,14 @@ test("demo file edits persist across reads with byte counts and stay local to th
   assert.equal(saved.file?.size, 7);
   assert.equal(demoFiles(read, root).file?.content, content);
   assert.equal(demoFiles(read, "two").file?.content, contents);
-  assert.equal(demoFiles({ ...read, scope: "thread" }, root).error, "File not found");
+  assert.equal(demoFiles({ ...read, scope: "thread" }, root).error, "未找到文件");
 });
 
 test("demo list, case-insensitive search and delete share the same session files", () => {
   const root = "a";
   const create = { type: "fs.create", scope: "thread" as const, name: "new.ts" };
   assert.equal(demoFiles(create, root).file?.path, "new.ts");
-  assert.match(demoFiles(create, root).error || "", /exists/);
+  assert.match(demoFiles(create, root).error || "", /已存在/);
   const find = { ...create, type: "fs.search", query: "NEW.TS" };
   assert.deepEqual(demoFiles(find, root).entries, [
     { name: "new.ts", type: "file", path: "new.ts" },
@@ -39,6 +39,6 @@ test("demo expands each folder once and keeps directory names reserved", () => {
     { name: "server", path: "src/server", type: "directory" },
   ]);
   const create = { type: "fs.create", scope: "workspace" as const, name: "src" };
-  assert.match(demoFiles(create, "project").error || "", /exists/);
-  assert.match(demoFiles({ ...create, name: "../name" }, "project").error || "", /Invalid/);
+  assert.match(demoFiles(create, "project").error || "", /已存在/);
+  assert.match(demoFiles({ ...create, name: "../name" }, "project").error || "", /无效/);
 });

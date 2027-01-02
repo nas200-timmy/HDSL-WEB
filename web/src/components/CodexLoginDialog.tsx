@@ -140,6 +140,10 @@ export function CodexLoginDialog({
             </button>
           </div>
 
+          <div className="hint" style={{ fontSize: 12, lineHeight: 1.6 }}>
+            想使用面板账户体系里已配好的第三方模型（如 DeepSeek、通义千问、OpenRouter 等 OpenAI 兼容账户）：关闭本弹窗，在下方实例卡片上的「账户」下拉框选择账户并保存，然后启动/重启实例即可生效。无需在新窗口重复填密钥；Anthropic 原生协议账户需要协议转换中转，暂不支持直连。
+          </div>
+
           {tab === "device" && (
             <div style={{ display: "grid", gap: 8 }}>
               {device?.running && !status?.loggedIn ? (

@@ -17,14 +17,14 @@ test("live work prefers a still running tool, counts unique paths and keeps fail
   ];
   assert.deepEqual(summarizeActivity(items), {
     live: "test",
-    detail: "Running npm test",
-    summary: "1 file changed · 2 commands",
+    detail: "正在执行 npm test",
+    summary: "1 个文件变更 · 2 条命令",
     failed: 1,
   });
   const info = summarizeActivity([
     { type: "thinking", id: "plan", text: "hidden", status: "running" },
   ]);
-  assert.equal(info.detail, "Thinking…");
+  assert.equal(info.detail, "正在思考…");
   assert.ok(!info.summary.includes("hidden"));
 });
 test("Office previews stop at 5 MiB including uppercase extensions", () => {
@@ -84,7 +84,7 @@ test("Office XML skips external images, preserves text literally and rejects DTD
   assert.equal(model.limited, true);
   assert.throws(
     () => parseOffice(doc("<!DOCTYPE document><document/>"), "docx"),
-    /unsupported XML/,
+    /不支持的 XML/,
   );
   assert.throws(() => parseOffice(new Uint8Array(30), "docx"));
 });
@@ -111,7 +111,7 @@ test("compressed documents have a separate expansion budget", () => {
     { level: 1 },
   );
   assert.ok(archive.length < OFFICE_BYTES);
-  assert.throws(() => parseOffice(archive, "docx"), /too complex/);
+  assert.throws(() => parseOffice(archive, "docx"), /较复杂/);
 });
 test("stream progress counts bytes and refuses truncated or overlong responses", async () => {
   const signal = new AbortController().signal;
@@ -121,11 +121,11 @@ test("stream progress counts bytes and refuses truncated or overlong responses",
   assert.deepEqual(values, [0, 6]);
   await assert.rejects(
     readBytes(new Response("abc"), 4, signal, () => {}),
-    /Incomplete/,
+    /未完成/,
   );
   await assert.rejects(
     readBytes(new Response("abc"), 2, signal, () => {}),
-    /changed/,
+    /变化/,
   );
   const cancel = new AbortController();
   cancel.abort();

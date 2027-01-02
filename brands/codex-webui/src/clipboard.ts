@@ -14,5 +14,5 @@ export async function copyText(text: string) {
   input.select();
   const copied = document.execCommand("copy");
   input.remove();
-  if (!copied) throw new Error("Copy failed");
+  if (!copied) throw new Error("复制失败");
 }

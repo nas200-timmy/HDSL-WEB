@@ -83,7 +83,9 @@ export function BrandAccountBar({
   const injection = instance.injection;
   const state = injection?.state ?? "none";
   const label =
-    state === "applied"
+    state === "unsupported_protocol"
+      ? "Anthropic 协议需中转，Codex 暂不支持直连"
+      : state === "applied"
       ? I18N["dsh.brand.account.applied"]
       : state === "pending_restart"
         ? I18N["dsh.brand.account.pendingRestart"]
@@ -99,7 +101,7 @@ export function BrandAccountBar({
   const tone =
     state === "applied"
       ? "ok"
-      : state === "missing_account" || state === "offline_account" || state === "needs_model"
+      : state === "unsupported_protocol" || state === "missing_account" || state === "offline_account" || state === "needs_model"
         ? "bad"
         : state === "pending_restart"
           ? "warn"
@@ -134,12 +136,16 @@ export function BrandAccountBar({
         <option value="">{I18N["dsh.brand.account.none"]}</option>
         {(accounts ?? [])
           .filter((account) => account.kind !== "offline")
-          .map((account) => (
-            <option key={account.name} value={account.name}>
-              {account.label || account.vendor || account.name}
-              {!account.model && !(account.models?.length ?? 0) ? "（未设模型）" : ""}
-            </option>
-          ))}
+          .map((account) => {
+            const unsupportedCodex = brand === "codex" && Boolean(account.protocol?.toLowerCase().includes("anthropic"));
+            return (
+              <option key={account.name} value={account.name} disabled={unsupportedCodex}>
+                {account.label || account.vendor || account.name}
+                {!account.model && !(account.models?.length ?? 0) ? "（未设模型）" : ""}
+                {unsupportedCodex ? "（Anthropic 协议需中转，暂不支持）" : ""}
+              </option>
+            );
+          })}
       </select>
       {dirty && (
         <button type="button" className="btn-text brand-account-save" disabled={saving} onClick={() => void save()}>

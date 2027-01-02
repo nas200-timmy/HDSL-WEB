@@ -100,8 +100,8 @@ export function SettingsDrawer({
   const summary = account?.usage?.summary;
   const limits = account?.rateLimits?.rateLimitsByLimitId?.codex || account?.rateLimits?.rateLimits;
   const rates = [
-    { window: limits?.primary, label: "5-hour limit" },
-    { window: limits?.secondary, label: "Weekly limit" },
+    { window: limits?.primary, label: "5 小时限额" },
+    { window: limits?.secondary, label: "每周限额" },
   ].filter((item): item is { window: any; label: string } => Boolean(item.window));
   const contextPercent = threadUsage?.modelContextWindow
     ? (threadUsage.last.inputTokens / threadUsage.modelContextWindow) * 100
@@ -114,10 +114,10 @@ export function SettingsDrawer({
       <section className="settings">
         <header>
           <div>
-            <span>Codex Web</span>
-            <b>Settings & usage</b>
+            <span>Codex</span>
+            <b>设置与用量</b>
           </div>
-          <button className="icon-button" aria-label="Close settings" onClick={close}>
+          <button className="icon-button" aria-label="关闭设置" onClick={close}>
             <X />
           </button>
         </header>
@@ -125,14 +125,13 @@ export function SettingsDrawer({
           <section className="settings-section appearance-settings">
             <h3 id="appearance-heading">
               <Palette />
-              Appearance
-            </h3>
+              外观</h3>
             <div className="theme-options" role="group" aria-labelledby="appearance-heading">
               {(
                 [
-                  { value: "light", label: "Light", icon: Sun },
-                  { value: "dark", label: "Dark", icon: Moon },
-                  { value: "system", label: "System", icon: Monitor },
+                  { value: "light", label: "浅色", icon: Sun },
+                  { value: "dark", label: "深色", icon: Moon },
+                  { value: "system", label: "跟随系统", icon: Monitor },
                 ] as const
               ).map(({ value, label, icon: Icon }) => (
                 <button
@@ -146,24 +145,23 @@ export function SettingsDrawer({
                 </button>
               ))}
             </div>
-            <p>System follows your device’s appearance. Your choice is saved in this browser.</p>
+            <p>界面外观跟随系统设置，你的选择会保存在当前浏览器中。</p>
           </section>
           <section className="settings-section notification-settings">
             <h3>
               <Bell />
-              Task notifications
-            </h3>
+              任务通知</h3>
             <p>
               {
                 {
                   granted:
-                    "Enabled. Tasks, questions and approvals send notifications while this page stays open.",
-                  default: "Allow browser notifications for task updates and requests.",
+                    "已开启。本页面保持打开时，任务完成、提问和审批都会推送通知。",
+                  default: "允许浏览器推送任务进度与请求通知。",
                   denied:
-                    "Blocked. Allow notifications in your browser’s site settings to enable them.",
+                    "已被拦截。请在浏览器站点设置中允许通知。",
                   insecure:
-                    "Notifications require HTTPS or localhost. Open this site over HTTPS to enable them.",
-                  unsupported: "This browser does not support desktop notifications.",
+                    "通知需要 HTTPS 或 localhost，请通过 HTTPS 访问本站以开启。",
+                  unsupported: "当前浏览器不支持桌面通知。",
                 }[notifications.status]
               }
             </p>
@@ -174,24 +172,21 @@ export function SettingsDrawer({
                 disabled={notifications.requesting}
                 onClick={() => void notifications.requestPermission()}
               >
-                {notifications.requesting ? "Waiting for permission…" : "Enable notifications"}
+                {notifications.requesting ? "等待授权中…" : "开启通知"}
               </button>
             )}
             {notifications.status === "granted" && (
               <button className="notification-enable" onClick={notifications.sendTest}>
-                Send test notification
-              </button>
+                发送测试通知</button>
             )}
           </section>
           <section className="settings-section runtime-controls">
             <h3>
               <Activity />
-              Codex runtime
-            </h3>
+              Codex 运行时</h3>
             {meta.runtime?.queued > 0 && (
               <p>
-                {meta.runtime.queued} waiting in queue · {meta.runtime.maxConcurrentTurns || 1}{" "}
-                concurrent task limit
+                {meta.runtime.queued} 个任务排队中 · 并发上限 {meta.runtime.maxConcurrentTurns || 1}
               </p>
             )}
             <div className="runtime-card">
@@ -201,95 +196,91 @@ export function SettingsDrawer({
                 </span>
                 <small>
                   {meta.codexStatus === "stopped"
-                    ? "Codex is stopped; files remain available."
+                    ? "Codex 已停止，文件仍可浏览。"
                     : meta.codexStatus === "error"
-                      ? meta.runtime?.lastError || "The service exited unexpectedly."
-                      : `PID ${meta.runtime?.pid || "–"}${meta.runtime?.startedAt ? ` · started ${new Date(meta.runtime.startedAt).toLocaleTimeString()}` : ""}`}
+                      ? meta.runtime?.lastError || "服务进程意外退出。"
+                      : `PID ${meta.runtime?.pid || "–"}${meta.runtime?.startedAt ? ` · 启动于 ${new Date(meta.runtime.startedAt).toLocaleTimeString()}` : ""}`}
                 </small>
               </div>
               <div className="runtime-actions">
                 {meta.codexStatus === "stopped" || meta.codexStatus === "error" ? (
                   <button className="primary" onClick={() => runtimeAction("start")}>
                     <Play />
-                    Start
-                  </button>
+                    启动</button>
                 ) : (
                   <button onClick={() => runtimeAction("stop")}>
                     <Square />
-                    Stop
-                  </button>
+                    停止</button>
                 )}
                 <button onClick={() => runtimeAction("restart")}>
                   <RefreshCw />
-                  Restart
-                </button>
+                  重启</button>
               </div>
             </div>
           </section>
           <section className="settings-section">
             <h3>
               <Activity />
-              Resources <small>Live</small>
+              资源<small>实时</small>
             </h3>
             {resources ? (
               <div className="resource-card">
                 <div className="resource-total">
                   <span>
-                    <small>Process tree resident memory</small>
+                    <small>进程树常驻内存</small>
                     <b>{bytes(resources.totalRss)}</b>
                   </span>
                   <em>
                     {resources.processCount == null
-                      ? "Process tree unavailable"
-                      : `${resources.processCount} processes`}{" "}
-                    · {duration(resources.uptime)} uptime
+                      ? "进程树信息不可用"
+                      : `${resources.processCount} 个进程`}{" "}
+                    · 已运行 {duration(resources.uptime)}
                   </em>
                 </div>
                 <div className="resource-grid">
                   <div>
-                    <small>Harness RSS</small>
+                    <small>运行内存</small>
                     <b>{bytes(resources.rss)}</b>
                   </div>
                   <div>
-                    <small>Codex RSS</small>
+                    <small>Codex 内存占用</small>
                     <b>{bytes(resources.codexRss)}</b>
                   </div>
                   <div>
-                    <small>Tools & child processes</small>
+                    <small>工具与子进程</small>
                     <b>{bytes(resources.childRss)}</b>
                   </div>
                   <div>
-                    <small>Event buffer</small>
+                    <small>事件缓冲</small>
                     <b>{bytes(resources.eventBytes)}</b>
                   </div>
                   <div>
-                    <small>Node heap</small>
+                    <small>Node 堆内存</small>
                     <b>
                       {bytes(resources.heapUsed)} / {bytes(resources.heapLimit)}
                     </b>
                     <Meter value={(resources.heapUsed / resources.heapLimit) * 100} />
                   </div>
                   <div>
-                    <small>External buffers</small>
+                    <small>外部缓冲</small>
                     <b>{bytes(resources.external)}</b>
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="settings-empty">Waiting for resource metrics…</div>
+              <div className="settings-empty">正在等待资源指标…</div>
             )}
           </section>
           <section className="settings-section">
             <h3>
               <CircleGauge />
-              Context window
-            </h3>
+              上下文窗口</h3>
             {active ? (
               threadUsage ? (
                 <div className="context-card">
                   <div className="context-primary">
                     <span>
-                      <small>Last turn context load</small>
+                      <small>上一轮上下文占用</small>
                       <b>
                         {number(threadUsage.last.inputTokens)}
                         {threadUsage.modelContextWindow
@@ -302,59 +293,57 @@ export function SettingsDrawer({
                   {contextPercent != null && <Meter value={contextPercent} />}
                   <div className="context-details">
                     <span>
-                      Total thread tokens <b>{number(threadUsage.total.totalTokens)}</b>
+                      本对话累计 Token<b>{number(threadUsage.total.totalTokens)}</b>
                     </span>
                     <span>
-                      Last output <b>{number(threadUsage.last.outputTokens)}</b>
+                      最近输出<b>{number(threadUsage.last.outputTokens)}</b>
                     </span>
                     <span>
-                      Reasoning <b>{number(threadUsage.last.reasoningOutputTokens)}</b>
+                      推理强度<b>{number(threadUsage.last.reasoningOutputTokens)}</b>
                     </span>
                   </div>
                 </div>
               ) : (
                 <div className="settings-empty">
-                  Token usage appears after the next model response.
-                </div>
+                  Token 用量将在下一轮模型回复后显示。</div>
               )
             ) : (
-              <div className="settings-empty">Select a session to view its context usage.</div>
+              <div className="settings-empty">选择一个会话以查看其上下文占用。</div>
             )}
           </section>
           <section className="settings-section">
             <h3>
               <Timer />
-              Account usage
-            </h3>
+              账户用量</h3>
             {account?.unavailable ? (
-              <div className="settings-empty">Unavailable for the current authentication mode.</div>
+              <div className="settings-empty">当前认证方式下不可用。</div>
             ) : summary || rates.length ? (
               <div className="account-card">
                 {rates.map(({ window, label }) => (
                   <div className="rate-usage" key={label}>
                     <span>
                       <small>{label}</small>
-                      <b>{window.usedPercent.toFixed(0)}% used</b>
+                      <b>已用 {window.usedPercent.toFixed(0)}%</b>
                     </span>
                     <Meter value={window.usedPercent} />
                     <em>
                       {window.resetsAt
-                        ? `Resets ${new Date(window.resetsAt * 1000).toLocaleString()}`
-                        : `${window.windowDurationMins || "–"} minute window`}
+                        ? `重置时间 ${new Date(window.resetsAt * 1000).toLocaleString()}`
+                        : `统计周期 ${window.windowDurationMins || "–"} 分钟`}
                     </em>
                   </div>
                 ))}
                 <div className="account-grid">
                   <div>
-                    <small>Lifetime tokens</small>
+                    <small>累计 Token 数</small>
                     <b>{number(summary?.lifetimeTokens)}</b>
                   </div>
                   <div>
-                    <small>Peak daily</small>
+                    <small>单日峰值</small>
                     <b>{number(summary?.peakDailyTokens)}</b>
                   </div>
                   <div>
-                    <small>Current streak</small>
+                    <small>当前连续天数</small>
                     <b>
                       {summary?.currentStreakDays == null
                         ? "Unavailable"
@@ -362,7 +351,7 @@ export function SettingsDrawer({
                     </b>
                   </div>
                   <div>
-                    <small>Longest turn</small>
+                    <small>最长单轮耗时</small>
                     <b>
                       {summary?.longestRunningTurnSec == null
                         ? "Unavailable"
@@ -372,32 +361,32 @@ export function SettingsDrawer({
                 </div>
               </div>
             ) : (
-              <div className="settings-empty">Loading account usage…</div>
+              <div className="settings-empty">正在加载账户用量…</div>
             )}
           </section>
           <section className="settings-section system-details">
-            <h3>System</h3>
+            <h3>跟随系统</h3>
             <dl>
               <div>
-                <dt>Workspace</dt>
-                <dd>{meta.workspace || "Not selected"}</dd>
+                <dt>工作区</dt>
+                <dd>{meta.workspace || "未选择"}</dd>
               </div>
               <div>
-                <dt>Codex status</dt>
+                <dt>Codex 状态</dt>
                 <dd>
                   <span className={`badge ${meta.codexStatus}`}>{meta.codexStatus}</span>
                 </dd>
               </div>
               <div>
-                <dt>Version</dt>
+                <dt>版本</dt>
                 <dd>{meta.codexVersion}</dd>
               </div>
               <div>
-                <dt>Connection</dt>
-                <dd>{connected ? "SSE connected" : "Disconnected"}</dd>
+                <dt>连接</dt>
+                <dd>{connected ? "SSE 已连接" : "未连接"}</dd>
               </div>
               <div>
-                <dt>Base path</dt>
+                <dt>基础路径</dt>
                 <dd>{meta.basePath}</dd>
               </div>
             </dl>

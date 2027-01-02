@@ -26,9 +26,9 @@ export function PlanCard({
     setBusy(true);
     setError("");
     try {
-      if (!(await implement())) setError("Could not start execution. Please retry.");
+      if (!(await implement())) setError("无法开始执行，请重试。");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not start execution.");
+      setError(cause instanceof Error ? cause.message : "无法开始执行。");
     } finally {
       lock.current = false;
       setBusy(false);
@@ -41,18 +41,18 @@ export function PlanCard({
           {item.streaming ? <LoaderCircle /> : <ClipboardList />}
         </span>
         <div>
-          <b>{item.streaming ? "Preparing a plan" : "Proposed plan"}</b>
+          <b>{item.streaming ? "正在制定方案" : "提议的计划"}</b>
           <small>
             {actionable
-              ? "Review the plan, then choose what happens next"
+              ? "审阅计划，然后决定下一步操作"
               : item.streaming
-                ? "Codex is working through the approach"
-                : "Plan saved in this conversation"}
+                ? "Codex 正在按方案推进"
+                : "计划已保存在此对话中"}
           </small>
         </div>
       </header>
       <details open={item.streaming || actionable}>
-        <summary>View plan</summary>
+        <summary>查看计划</summary>
         <div className="assistant-body plan-body">{children}</div>
       </details>
       {actionable && (
@@ -64,8 +64,7 @@ export function PlanCard({
             onClick={revise}
           >
             <Pencil />
-            Revise plan
-          </button>
+            修改计划</button>
           <button
             type="button"
             className="interaction-primary"
@@ -73,7 +72,7 @@ export function PlanCard({
             onClick={() => void run()}
           >
             {busy ? <LoaderCircle /> : <ArrowUpRight />}
-            {busy ? "Starting…" : "Implement this plan"}
+            {busy ? "Starting…" : "实施此计划"}
           </button>
         </footer>
       )}

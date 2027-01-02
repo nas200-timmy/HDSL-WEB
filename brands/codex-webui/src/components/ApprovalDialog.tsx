@@ -25,14 +25,14 @@ export function ApprovalDialog({
         className="approval-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="Review approval request"
+        aria-label="审查审批请求"
       >
         <header>
-          <b>Review approval request</b>
+          <b>审查审批请求</b>
           <button
             data-dialog-focus
             className="icon-button"
-            aria-label="Close approval request"
+            aria-label="关闭审批请求"
             onClick={close}
           >
             <X />

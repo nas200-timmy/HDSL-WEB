@@ -50,12 +50,12 @@ export function useSidebarResize() {
     handleProps: {
       role: "separator",
       tabIndex: 0,
-      "aria-label": "Resize sidebar",
+      "aria-label": "调整侧栏宽度",
       "aria-orientation": "vertical" as const,
       "aria-valuemin": minWidth,
       "aria-valuemax": limit,
       "aria-valuenow": width,
-      title: "Drag to resize · Double-click to reset",
+      title: "拖动调整宽度 · 双击恢复默认",
       onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
         if (event.button !== 0) return;
         event.preventDefault();

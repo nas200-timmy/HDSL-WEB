@@ -127,16 +127,16 @@ export function WorkspacePicker({
         className="workspace-picker"
         role="dialog"
         aria-modal="true"
-        aria-label="Choose workspace"
+        aria-label="选择工作区"
       >
         <header>
           <div>
-            <span>Open folder</span>
-            <b>Choose workspace</b>
+            <span>打开文件夹</span>
+            <b>选择工作区</b>
           </div>
           <button
             className="icon-button"
-            aria-label="Close workspace picker"
+            aria-label="关闭工作区选择器"
             disabled={selecting}
             onClick={close}
           >
@@ -145,7 +145,7 @@ export function WorkspacePicker({
         </header>
         <div className="workspace-breadcrumb">
           <button
-            aria-label="Filesystem root"
+            aria-label="文件系统根目录"
             title={browseBase}
             disabled={selecting || resolving}
             onClick={() => setPath("")}
@@ -174,7 +174,7 @@ export function WorkspacePicker({
             void navigate();
           }}
         >
-          <label htmlFor="workspace-path">Folder path</label>
+          <label htmlFor="workspace-path">文件夹路径</label>
           <div>
             <input
               id="workspace-path"
@@ -200,20 +200,18 @@ export function WorkspacePicker({
               disabled={selecting || resolving}
               onChange={(event) => setShowHidden(event.target.checked)}
             />{" "}
-            Show hidden folders
-          </label>
-          <span title={browseBase}>Filesystem root: {browseBase}</span>
+            显示隐藏文件夹</label>
+          <span title={browseBase}>文件系统根目录：{browseBase}</span>
         </div>
         <div className="workspace-current">
           <FolderOpen />
           <span>
-            <small>Selected folder</small>
+            <small>已选文件夹</small>
             <b title={absolute}>{absolute}</b>
           </span>
           {isCurrent && (
             <em>
-              <Check /> Current
-            </em>
+              <Check /> 当前</em>
           )}
         </div>
         <div className="workspace-folders">
@@ -224,13 +222,13 @@ export function WorkspacePicker({
             >
               <ArrowLeft />
               <span>
-                <b>Parent folder</b>
-                <small>Go up one level</small>
+                <b>上级文件夹</b>
+                <small>返回上一级目录</small>
               </span>
             </button>
           )}
           {loading ? (
-            <p>Loading folders…</p>
+            <p>正在加载文件夹…</p>
           ) : (
             entries.map((entry) => (
               <button
@@ -246,7 +244,7 @@ export function WorkspacePicker({
               </button>
             ))
           )}
-          {!loading && !listError && !entries.length && <p>This folder has no subfolders.</p>}
+          {!loading && !listError && !entries.length && <p>此文件夹下没有子文件夹。</p>}
         </div>
         {(error || listError) && (
           <p className="workspace-error" role="alert">
@@ -256,8 +254,8 @@ export function WorkspacePicker({
         <footer>
           <span>
             {active
-              ? "Changing folders starts a new conversation."
-              : "Choose the working folder for this conversation."}
+              ? "更换文件夹会开始一个新对话。"
+              : "为此对话选择工作文件夹。"}
           </span>
           <button
             disabled={loading || resolving || selecting || Boolean(listError)}
@@ -266,10 +264,10 @@ export function WorkspacePicker({
             {selecting
               ? "Opening…"
               : active && isCurrent
-                ? "Keep current workspace"
+                ? "保持当前工作区"
                 : active
-                  ? "Start new conversation"
-                  : "Use this folder"}
+                  ? "开始新对话"
+                  : "使用此文件夹"}
           </button>
         </footer>
       </section>

@@ -87,15 +87,15 @@ const fileKind = (file: File): ComposerAttachment["kind"] =>
         ? "text"
         : "file";
 const kindLabel = (kind: ComposerAttachment["kind"]) =>
-  kind === "image" ? "Image" : kind === "audio" ? "Audio" : kind === "text" ? "Text file" : "File";
+  kind === "image" ? "Image" : kind === "audio" ? "Audio" : kind === "text" ? "文本文件" : "文件";
 
 const compactNumber = (value: number) =>
   new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const permissionLabels: Record<PermissionPreset, string> = {
-  ask: "Ask when needed",
-  full: "Full access",
+  ask: "需要时询问",
+  full: "完全访问",
   "read-only": "Read-only",
-  config: "Use config.toml",
+  config: "使用 config.toml 配置",
 };
 
 function PermissionPicker({
@@ -113,23 +113,23 @@ function PermissionPicker({
   return (
     <ComposerPicker
       kind="permission"
-      label="Permission for all sessions"
+      label="所有会话的权限"
       icon={icons[permission]}
       value={permission}
       disabled={disabled}
-      title={`${activeLabel} · All sessions · Applies from the next turn`}
-      note="All sessions · Next turns and queued tasks"
+      title={`${activeLabel} · 对所有会话生效，从下一轮开始`}
+      note="所有会话 · 下一轮及排队任务生效"
       options={values.map((value) => ({
         value,
         label: permissionLabels[value],
         description:
           value === "config"
-            ? "Follow each workspace's Codex configuration"
+            ? "跟随各工作区的 Codex 配置"
             : value === "full"
-              ? "No sandbox or approval prompts"
+              ? "无沙箱限制且不弹审批"
               : value === "ask"
-                ? "Workspace access with approvals"
-                : "Inspect files without changes",
+                ? "工作区访问（需审批）"
+                : "只查看文件，不做修改",
       }))}
       onChange={(value) => onPermission(value as PermissionPreset)}
     />
@@ -139,18 +139,18 @@ function PermissionPicker({
 const suggestions = [
   [
     FolderTree,
-    "Explore project",
-    "Walk me through this project’s structure, main entry points, and how to run it.",
+    "了解项目结构",
+    "带我了解一下这个项目的目录结构、主要入口和运行方式。",
   ],
   [
     GitPullRequest,
-    "Review changes",
-    "Review the current changes for bugs and missing tests. Include file references.",
+    "审查变更",
+    "审查当前改动中的 bug 和缺失测试，并附文件位置。",
   ],
   [
     FlaskConical,
-    "Find test gaps",
-    "Look for important behavior that the current tests miss and suggest focused test cases.",
+    "查找测试盲区",
+    "找出当前测试遗漏的重要行为，并补充针对性的测试用例。",
   ],
 ] as const;
 
@@ -413,7 +413,7 @@ export function Composer({
       if (await send(text.trim(), attachments, submissionId)) settleSubmission(submissionId, true);
     } catch (error) {
       setAttachmentError(
-        error instanceof Error ? error.message : "Could not send; your draft is preserved",
+        error instanceof Error ? error.message : "发送失败，草稿已保留",
       );
     } finally {
       submitting.current = false;
@@ -429,19 +429,19 @@ export function Composer({
     try {
       const { maxFiles, maxFileBytes, maxTotalBytes } = uploadLimit;
       const remaining = Math.max(0, maxFiles - attachments.length);
-      if (files.length > remaining) setAttachmentError(`Choose at most ${maxFiles} attachments`);
+      if (files.length > remaining) setAttachmentError(`最多选择${maxFiles} attachments`);
       const next: ComposerAttachment[] = [];
       let totalSize = attachments.reduce((sum, attachment) => sum + attachment.size, 0);
       for (const file of Array.from(files).slice(0, remaining)) {
         if (file.size > maxFileBytes) {
           setAttachmentError(
-            `${file.name} exceeds the ${uploadSizeLabel(maxFileBytes)} attachment limit. Upload large files from the Files panel.`,
+             `${file.name} 超过单文件上限 ${uploadSizeLabel(maxFileBytes)}，大文件请从文件面板上传。`,
           );
           continue;
         }
         if (totalSize + file.size > maxTotalBytes) {
           setAttachmentError(
-            `Attachments exceed the ${uploadSizeLabel(maxTotalBytes)} total limit. Upload large files from the Files panel.`,
+            `本次附件总大小超过 ${uploadSizeLabel(maxTotalBytes)}，请分批上传或从文件面板添加。`,
           );
           continue;
         }
@@ -476,7 +476,7 @@ export function Composer({
       }
       if (input.current) input.current.value = "";
     } catch (error) {
-      setAttachmentError(error instanceof Error ? error.message : "Could not read attachment");
+      setAttachmentError(error instanceof Error ? error.message : "无法读取附件");
     } finally {
       attachmentTarget.current = null;
       adding.current = false;
@@ -515,10 +515,10 @@ export function Composer({
             <ShieldCheck />
             <span>
               {pendingApprovals === 1
-                ? "Approval is needed to continue"
-                : `${pendingApprovals} approvals need review`}
+                ? "需要批准后继续"
+                : `${pendingApprovals} 项审批待处理`}
             </span>
-            <b>Review</b>
+            <b>审查</b>
           </button>
         )}
         {pendingQuestions > 0 && (
@@ -526,10 +526,10 @@ export function Composer({
             <CircleHelp />
             <span>
               {blockingQuestion
-                ? "Your answer is needed to continue"
-                : `${pendingQuestions} question${pendingQuestions === 1 ? "" : "s"} from Codex`}
+                ? "需要你的回答才能继续"
+                : `${pendingQuestions} 条来自 Codex 的提问`}
             </span>
-            <b>Answer ↑</b>
+            <b>回答 ↑</b>
           </button>
         )}
         <div className="composer-workspace">
@@ -537,13 +537,13 @@ export function Composer({
             type="button"
             className={`workspace-trigger${workspace ? "" : " unselected"}`}
             disabled={addingFiles || sending}
-            aria-label={workspace ? `Change working folder: ${workspace}` : "Choose working folder"}
-            title={workspace || "Choose working folder"}
+            aria-label={workspace ? `Change working folder: ${workspace}` : "选择工作目录"}
+            title={workspace || "选择工作目录"}
             onClick={onChooseWorkspace}
           >
             <FolderOpen aria-hidden="true" />
-            <span className="workspace-trigger-label">Folder</span>
-            <span className="workspace-trigger-path">{workspaceLabel || "Choose folder"}</span>
+            <span className="workspace-trigger-label">文件夹</span>
+            <span className="workspace-trigger-path">{workspaceLabel || "选择文件夹"}</span>
             <ChevronDown aria-hidden="true" />
           </button>
         </div>
@@ -576,8 +576,7 @@ export function Composer({
           {draggingFiles && !attachmentsDisabled && (
             <div className="composer-drop-hint" role="status">
               <Paperclip aria-hidden="true" />
-              Drop files to attach
-            </div>
+              拖放文件到此添加附件</div>
           )}
           {alternateCount > 0 && (
             <button
@@ -586,7 +585,7 @@ export function Composer({
               disabled={unavailable || running || addingFiles}
               onClick={switchDraft}
             >
-              Switch to saved draft ({alternateCount})
+              切换到已存草稿（{alternateCount}）
             </button>
           )}
           {attachments.length > 0 && (
@@ -631,8 +630,7 @@ export function Composer({
           )}
           {attachments.length > 0 && (
             <p className="attachment-location-hint">
-              Attachments will be saved in Session files when sent.
-            </p>
+              附件发送后会保存在「会话文件」中。</p>
           )}
           {attachmentError && <div className="attachment-error">{attachmentError}</div>}
           {permissionError && (
@@ -647,16 +645,16 @@ export function Composer({
             rows={1}
             placeholder={
               disabled
-                ? "Connect to Codex to start…"
+                ? "正在连接 Codex 以开始…"
                 : queued
-                  ? "Waiting in queue…"
+                  ? "排队等待中…"
                   : blockingQuestion
-                    ? "Answer the question above to continue…"
+                    ? "回答上方问题以继续…"
                     : running
-                      ? "Codex is working…"
+                      ? "Codex 正在工作…"
                       : mode === "plan"
-                        ? "Describe what you want to plan…"
-                        : "Ask Codex to work on your code"
+                        ? "描述你想规划的内容…"
+                        : "让 Codex 帮你编写代码"
             }
             onPaste={paste}
             onChange={(event) => {
@@ -696,8 +694,8 @@ export function Composer({
                 className="attach-button"
                 type="button"
                 disabled={attachmentsDisabled}
-                aria-label="Add attachment"
-                title="Attach files to this conversation"
+                aria-label="添加附件"
+                title="为此对话添加附件"
                 onClick={() => input.current?.click()}
               >
                 <Paperclip />
@@ -721,13 +719,13 @@ export function Composer({
                 className={`mode-toggle ${mode}`}
                 disabled={unavailable || running}
                 aria-label={
-                  mode === "plan" ? "Plan mode: switch to Code" : "Code mode: switch to Plan"
+                  mode === "plan" ? "当前为计划模式：切换为代码模式" : "当前为代码模式：切换为计划模式"
                 }
                 aria-pressed={mode === "plan"}
                 title={
                   mode === "plan"
-                    ? "Explore and plan before making changes"
-                    : "Work on the task directly"
+                    ? "先探索项目并规划，再动手修改"
+                    : "直接动手完成任务"
                 }
                 onClick={() => onMode(mode === "plan" ? "default" : "plan")}
               >
@@ -745,7 +743,7 @@ export function Composer({
                 <div
                   className={`context-indicator ${compaction?.status || ""}`}
                   tabIndex={0}
-                  aria-label="Context window usage"
+                  aria-label="上下文窗口占用"
                 >
                   <span
                     style={{ "--context-used": `${contextPercent || 0}%` } as React.CSSProperties}
@@ -754,26 +752,23 @@ export function Composer({
                   </span>
                   <div className="context-tooltip">
                     <b>
-                      {compaction?.status === "running" ? "Compacting context…" : "Context window"}
+                      {compaction?.status === "running" ? "正在压缩上下文…" : "上下文窗口"}
                     </b>
                     {contextPercent != null && threadUsage?.modelContextWindow ? (
                       <>
                         <strong>
-                          {contextPercent.toFixed(0)}% used ({(100 - contextPercent).toFixed(0)}%
-                          left)
+                          已用 {contextPercent.toFixed(0)}%（剩余 {(100 - contextPercent).toFixed(0)}%）
                         </strong>
                         <em>
-                          {compactNumber(threadUsage.last.inputTokens)} /{" "}
-                          {compactNumber(threadUsage.modelContextWindow)} tokens used
+                          {compactNumber(threadUsage.last.inputTokens)} / {compactNumber(threadUsage.modelContextWindow)} Token
                         </em>
                       </>
                     ) : (
-                      <em>Usage appears after the next response</em>
+                      <em>用量将在下一轮回复后显示</em>
                     )}
                     {compaction?.status === "completed" && (
                       <small>
-                        Context compacted
-                        {compaction.at ? ` · ${new Date(compaction.at).toLocaleTimeString()}` : ""}
+                        上下文已压缩{compaction.at ? ` · ${new Date(compaction.at).toLocaleTimeString()}` : ""}
                       </small>
                     )}
                   </div>
@@ -781,7 +776,7 @@ export function Composer({
               )}
               <button
                 className={`send ${running ? "stop" : ""}`}
-                aria-label={running ? "Stop" : sending ? "Sending" : "Send"}
+                aria-label={running ? "停止" : sending ? "Sending" : "发送"}
                 disabled={
                   !running &&
                   (sending || disabled || addingFiles || (!text.trim() && !attachments.length))
@@ -812,8 +807,7 @@ export function Composer({
           </div>
         )}
         <div className="composer-hint">
-          Codex can make mistakes. Review changes before committing.
-        </div>
+          Codex 也可能出错，提交前请审查变更。</div>
       </div>
       {preview && (
         <div
@@ -822,7 +816,7 @@ export function Composer({
           aria-label={preview.name}
           onMouseDown={(event) => event.target === event.currentTarget && setPreview(null)}
         >
-          <button type="button" aria-label="Close image preview" onClick={() => setPreview(null)}>
+          <button type="button" aria-label="关闭图片预览" onClick={() => setPreview(null)}>
             <X />
           </button>
           <img src={preview.data} alt={preview.name} />

@@ -22,11 +22,11 @@ function splitDiff(diff: string): DiffFile[] {
     if (line.startsWith("diff --git ")) {
       finish();
       const match = line.match(/ b\/(.+)$/);
-      current = { path: match?.[1] || "Changed file", lines: [line] };
+      current = { path: match?.[1] || "变更文件", lines: [line] };
       continue;
     }
     if (line.startsWith("--- ") && current?.lines.some((item) => item.startsWith("+++ "))) finish();
-    if (!current) current = { path: "Changed file", lines: [] };
+    if (!current) current = { path: "变更文件", lines: [] };
     if (line.startsWith("+++ "))
       current.path = line.replace(/^\+\+\+\s+(?:b\/)?/, "") || current.path;
     current.lines.push(line);
@@ -34,7 +34,7 @@ function splitDiff(diff: string): DiffFile[] {
   finish();
   const grouped = new Map<string, string[]>();
   files.forEach((file, index) => {
-    const name = file.path === "/dev/null" ? `Deleted file ${index + 1}` : file.path;
+    const name = file.path === "/dev/null" ? `已删除文件${index + 1}` : file.path;
     grouped.set(name, [...(grouped.get(name) || []), ...file.lines]);
   });
   return Array.from(grouped, ([path, lines]) => {
@@ -60,16 +60,16 @@ export function DiffDrawer({ diff, close }: { diff: string; close: () => void })
       <section className="diff-drawer">
         <header>
           <div>
-            <span>Working tree</span>
+            <span>工作区变更</span>
             <b>
-              Changes · {files.length} {files.length === 1 ? "file" : "files"}
+              变更 ·{files.length} {files.length === 1 ? "file" : "files"}
             </b>
           </div>
           <div className="diff-count">
             <strong>+{total.additions}</strong>
             <em>-{total.deletions}</em>
           </div>
-          <button className="icon-button" aria-label="Close changes" onClick={close}>
+          <button className="icon-button" aria-label="关闭变更面板" onClick={close}>
             <X />
           </button>
         </header>
@@ -126,8 +126,8 @@ export function DiffDrawer({ diff, close }: { diff: string; close: () => void })
           ) : (
             <div className="preview-empty">
               <FileDiff />
-              <b>No changes yet</b>
-              <p>Edits from the current thread appear here.</p>
+              <b>暂无变更</b>
+              <p>当前任务产生的修改将显示在这里。</p>
             </div>
           )}
         </div>

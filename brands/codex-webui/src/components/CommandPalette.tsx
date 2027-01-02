@@ -78,7 +78,7 @@ export function CommandPalette({
     { id: "new", name: "New thread", icon: SquarePen, run: create },
     {
       id: "project",
-      name: "Project files",
+      name: "项目文件",
       icon: FolderOpen,
       run: () => openFile("", "workspace"),
     },
@@ -86,23 +86,23 @@ export function CommandPalette({
   if (active)
     actions.push({
       id: "session",
-      name: "Session files",
+      name: "会话文件",
       icon: FolderOpen,
       run: () => openFile("", "thread"),
     });
   if (hasChanges)
     actions.push({
       id: "changes",
-      name: "Review changes",
+      name: "审查变更",
       icon: GitCompareArrows,
       run: openChanges,
     });
   actions.push({ id: "settings", name: "Settings", icon: Settings2, run: openSettings });
   const result = lookup && matches?.term === term ? matches : undefined;
   const groups: { label: string; items: Choice[] }[] = [
-    { label: "Actions", items: actions.filter((item) => item.name.toLowerCase().includes(term)) },
+    { label: "操作", items: actions.filter((item) => item.name.toLowerCase().includes(term)) },
     {
-      label: "Recent threads",
+      label: "最近的任务",
       items: threads
         .filter(
           (t) =>
@@ -113,7 +113,7 @@ export function CommandPalette({
         .map((t) => ({
           id: "thread-" + t.id,
           name: t.name || t.preview || "New thread",
-          detail: t.id === active ? "Current" : t.cwd?.split("/").pop(),
+          detail: t.id === active ? "当前" : t.cwd?.split("/").pop(),
           icon: MessageSquare,
           run: () => {
             if (t.id !== active) select(t.id);
@@ -121,7 +121,7 @@ export function CommandPalette({
         })),
     },
     {
-      label: "Project files",
+      label: "项目文件",
       items: (result?.entries || []).slice(0, 12).map((file) => ({
         id: "file-" + file.path,
         name: file.name,
@@ -144,15 +144,15 @@ export function CommandPalette({
   }, [activeId, term]);
   const status =
     lookup && !result
-      ? "Searching project files…"
+      ? "正在搜索项目文件…"
       : result?.failed
-        ? "File search unavailable. Try again."
+        ? "文件搜索暂不可用，请重试。"
         : result && (result.truncated || result.entries.length > 12)
-          ? "File results limited. Try a more specific path."
+          ? "文件结果已达上限，请尝试更具体的路径。"
           : !items.length
             ? term.length < 2 && canSearch
-              ? "Type at least two characters to find files."
-              : "No matching results"
+              ? "输入至少两个字符以搜索文件。"
+              : "没有匹配的结果"
             : "";
 
   return (
@@ -166,7 +166,7 @@ export function CommandPalette({
         className="quick-panel"
         role="dialog"
         aria-modal="true"
-        aria-label="Quick open"
+        aria-label="快速打开"
         ref={dialog}
       >
         <div className="quick-search">
@@ -177,10 +177,10 @@ export function CommandPalette({
             aria-expanded="true"
             aria-controls={list}
             aria-activedescendant={activeId}
-            aria-label="Search actions, threads and files"
+            aria-label="搜索操作、任务和文件"
             aria-autocomplete="list"
             placeholder={
-              canSearch ? "Search threads, files, and actions…" : "Search threads and actions…"
+              canSearch ? "搜索任务、文件与操作…" : "搜索任务与操作…"
             }
             autoComplete="off"
             autoCapitalize="none"
@@ -205,12 +205,12 @@ export function CommandPalette({
               }
             }}
           />
-          <button aria-label="Close quick open" onClick={close}>
+          <button aria-label="关闭快速打开" onClick={close}>
             <kbd>Esc</kbd>
             <X />
           </button>
         </div>
-        <div className="quick-results" role="listbox" id={list} aria-label="Results">
+        <div className="quick-results" role="listbox" id={list} aria-label="结果">
           {groups.map(
             (group) =>
               group.items.length > 0 && (
@@ -243,14 +243,11 @@ export function CommandPalette({
         <footer>
           <span>
             <kbd>↑</kbd>
-            <kbd>↓</kbd> Navigate
-          </span>
+            <kbd>↓</kbd> 导航</span>
           <span>
-            <kbd>↵</kbd> Open
-          </span>
+            <kbd>↵</kbd> 打开</span>
           <span>
-            <kbd>Esc</kbd> Close
-          </span>
+            <kbd>Esc</kbd> 关闭</span>
         </footer>
       </section>
     </div>

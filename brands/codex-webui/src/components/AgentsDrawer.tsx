@@ -48,9 +48,9 @@ export function AgentsDrawer({
     const data = await response.json();
     const error = data.messages?.find((message: any) => message.type === "error");
     if (!response.ok || error)
-      throw new Error(error?.message || data.error || "Could not load agents");
+      throw new Error(error?.message || data.error || "无法加载子代理列表");
     const message = data.messages?.find((entry: any) => entry.type.startsWith("agents."));
-    if (!message) throw new Error("Could not load agents");
+    if (!message) throw new Error("无法加载子代理列表");
     return message;
   };
 
@@ -102,7 +102,7 @@ export function AgentsDrawer({
       .catch((error) => {
         if (!live) return;
         if (!controller.signal.aborted) setListError(String(error.message || error));
-        else setListError("Loading agents timed out. Refresh to retry.");
+        else setListError("加载子代理超时，请刷新重试。");
       })
       .finally(() => {
         window.clearTimeout(timer);
@@ -130,7 +130,7 @@ export function AgentsDrawer({
         if (!live) return;
         setResultError(
           controller.signal.aborted
-            ? "Loading the result timed out. Refresh to retry."
+            ? "加载结果超时，请刷新重试。"
             : error.message,
         );
       })
@@ -156,25 +156,24 @@ export function AgentsDrawer({
       >
         <header>
           <div>
-            <span>Current thread</span>
-            <b id="agents-title">Agents{list ? ` · ${list.agents.length}` : ""}</b>
+            <span>当前任务</span>
+            <b id="agents-title">子代理{list ? ` · ${list.agents.length}` : ""}</b>
           </div>
           <button
             className="icon-button"
-            aria-label="Refresh agents"
+            aria-label="刷新子代理状态"
             disabled={loading}
             onClick={() => setRefresh((value) => value + 1)}
           >
             <RefreshCw />
           </button>
-          <button className="icon-button" aria-label="Close agents" onClick={close}>
+          <button className="icon-button" aria-label="关闭代理面板" onClick={close}>
             <X />
           </button>
         </header>
         <div className="agents-body">
           <p className="agents-note">
-            Tasks delegated by this thread. Refresh to see the latest status and results.
-          </p>
+            由此对话派生的子任务。点击刷新可查看最新状态和结果。</p>
           {(listError || list?.warning) && (
             <p className="agents-error" role="status">
               {listError || list?.warning}
@@ -182,14 +181,13 @@ export function AgentsDrawer({
           )}
           {loading && (
             <p className="agents-note" role="status">
-              Loading agents…
-            </p>
+              正在加载子代理…</p>
           )}
           {!loading && !listError && list?.agents.length === 0 && (
             <div className="preview-empty">
               <Bot />
-              <b>No agents yet</b>
-              <p>Delegated tasks will appear here.</p>
+              <b>暂无子代理</b>
+              <p>委派的子任务将显示在这里。</p>
             </div>
           )}
           {list?.agents.map((agent) => {
@@ -209,7 +207,7 @@ export function AgentsDrawer({
                   <Bot />
                   <span className="agent-name">
                     <b>{agent.name}</b>
-                    <small>{agent.task || "Delegated task"}</small>
+                    <small>{agent.task || "子任务"}</small>
                   </span>
                   <span className={`agent-state ${status}`}>{agent.waiting || labels[status]}</span>
                   <ChevronRight className={open ? "expanded" : ""} />
@@ -218,8 +216,7 @@ export function AgentsDrawer({
                   <div className="agent-detail">
                     {!result && !resultError && (
                       <p className="agents-note" role="status">
-                        <LoaderCircle /> Loading result…
-                      </p>
+                        <LoaderCircle /> 正在加载结果…</p>
                     )}
                     {resultError && (
                       <p className="agents-error" role="status">
@@ -232,12 +229,12 @@ export function AgentsDrawer({
                     ) : result ? (
                       <p className="agents-note">
                         {result.status === "running"
-                          ? "Still working. Refresh later to view the final result."
-                          : "No final result is available."}
+                          ? "仍在处理中，稍后刷新可查看最终结果。"
+                          : "暂未生成最终结果。"}
                       </p>
                     ) : null}
                     {result?.truncated && (
-                      <p className="agents-note">The result is longer than the preview limit.</p>
+                      <p className="agents-note">结果超出预览长度上限。</p>
                     )}
                   </div>
                 )}
@@ -245,7 +242,7 @@ export function AgentsDrawer({
             );
           })}
           {list?.hasMore && (
-            <p className="agents-note">Showing up to 50 recent and 50 archived agents.</p>
+            <p className="agents-note">最多显示 50 个最近及 50 个已归档的代理。</p>
           )}
         </div>
       </section>

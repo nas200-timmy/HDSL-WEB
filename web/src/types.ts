@@ -281,6 +281,7 @@ export interface Account {
   /** The catalogue the last pull returned; the first id is the launch default. */
   models?: string[];
   endpoint: string | null;
+  protocol?: string;
   maskedKey: string;
   skinSet?: boolean;
 }
@@ -979,6 +980,7 @@ export interface BrandInjection {
     | "needs_model"
     | "pending_start"
     | "pending_restart"
+    | "unsupported_protocol"
     | "applied";
   mechanism?: "env" | "file";
   target?: string;

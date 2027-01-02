@@ -2,16 +2,16 @@ import type { Thread, UiItem } from "./types";
 
 const demoNow = Date.now();
 export const demoThreads: Thread[] = [
-  { id: "demo", preview: "Improve error handling", updatedAt: Date.now() / 1000 },
-  { id: "cache", preview: "Add caching layer", updatedAt: Date.now() / 1000 - 86400 },
-  { id: "auth", preview: "Refactor auth flow", updatedAt: Date.now() / 1000 - 172800 },
-  { id: "tests", preview: "Fix flaky tests", updatedAt: Date.now() / 1000 - 259200 },
+  { id: "demo", preview: "完善错误处理", updatedAt: Date.now() / 1000 },
+  { id: "cache", preview: "添加缓存层", updatedAt: Date.now() / 1000 - 86400 },
+  { id: "auth", preview: "重构认证流程", updatedAt: Date.now() / 1000 - 172800 },
+  { id: "tests", preview: "修复不稳定的测试", updatedAt: Date.now() / 1000 - 259200 },
 ];
 export const demoItems: UiItem[] = [
   {
     type: "user_message",
     id: "u1",
-    text: "Add input validation for the /api/users endpoint.",
+    text: "为 /api/users 接口添加参数校验。",
     timestamp: demoNow - 85_000,
     turnId: "demo-turn-1",
     turnStartedAt: demoNow - 85_000,
@@ -29,7 +29,7 @@ export const demoItems: UiItem[] = [
   {
     type: "thinking",
     id: "t1",
-    text: "Inspecting the endpoint and its request schema before making a small, focused change.",
+    text: "我先查看接口及其请求结构，再做一个小范围、针对性的修改。",
     status: "done",
     turnId: "demo-turn-1",
   },
@@ -81,7 +81,7 @@ const demoProgress: UiItem[] = [
     turnId: "demo-turn-1",
     phase: "commentary",
     streaming: false,
-    text: "I’ll check how the users endpoint handles invalid requests and which tests cover it.",
+    text: "我先看一下用户接口如何处理非法请求，以及现有测试覆盖了哪些场景。",
   },
   demoItems[3],
   {
@@ -99,7 +99,7 @@ const demoProgress: UiItem[] = [
     turnId: "demo-turn-1",
     phase: "commentary",
     streaming: false,
-    text: "The handler checks for missing fields but accepts malformed email addresses. I’ll validate both fields before saving a user, then run the tests.",
+    text: "接口目前只检查字段是否存在、未校验邮箱格式。我会补上字段校验，然后运行测试验证。",
   },
   demoItems[5],
   demoItems[6],
@@ -142,14 +142,14 @@ export const demoQuestionItems: UiItem[] = [
   {
     type: "user_message",
     id: "question-user",
-    text: "Help me plan an interactive question-and-answer flow.",
+    text: "帮我规划一个交互式问答流程。",
     timestamp: demoNow - 20_000,
     turnId: "question-turn",
   },
   {
     type: "assistant_message",
     id: "question-intro",
-    text: "I can start by checking the current workflow. A couple of preferences will help shape the implementation.",
+    text: "我先了解一下现有工作流，有几个偏好需要确认后再开始实现。",
     streaming: false,
     timestamp: demoNow - 15_000,
     turnId: "question-turn",
@@ -166,24 +166,24 @@ export const demoQuestionItems: UiItem[] = [
       {
         id: "scope",
         header: "Scope",
-        question: "Which interactions should the Web UI support?",
+        question: "这个网页工作台需要支持哪些交互方式？",
         isOther: true,
         isSecret: false,
         options: [
           {
-            label: "Questions and plan confirmation (Recommended)",
-            description: "Answer during work, then review a plan before execution.",
+            label: "提问确认与计划确认（推荐）",
+            description: "先回答执行中的提问，再审阅计划后执行。",
           },
           {
-            label: "Questions only",
-            description: "Keep the current workflow and add native question cards.",
+            label: "仅提问确认",
+            description: "保持现有工作流程，并加入原生问答卡片。",
           },
         ],
       },
       {
         id: "experience",
         header: "Experience",
-        question: "Any preferences for the interaction or layout?",
+        question: "对交互或界面布局有什么偏好？",
         isOther: true,
         isSecret: false,
         options: null,
@@ -195,7 +195,7 @@ export const demoPlanItems: UiItem[] = [
   {
     type: "user_message",
     id: "plan-user",
-    text: "Plan an interactive question-and-answer flow for the Web UI.",
+    text: "为网页工作台规划一个交互式问答流程。",
     timestamp: demoNow - 20_000,
     turnId: "plan-turn",
   },

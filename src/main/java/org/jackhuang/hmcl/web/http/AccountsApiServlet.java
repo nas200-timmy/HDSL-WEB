@@ -494,6 +494,7 @@ public final class AccountsApiServlet extends HttpServlet {
         JsonObject json = new JsonObject();
         json.addProperty("name", account.key());
         json.addProperty("vendor", account.vendorId());
+        json.addProperty("protocol", org.jackhuang.hmcl.web.codex.CodexAccountConfig.protocolOf(account));
         json.addProperty("kind", kindName(account.kind()));
         json.add("label", account.label() == null ? JsonNull.INSTANCE : new JsonPrimitive(account.label()));
         json.add("model", account.model() == null ? JsonNull.INSTANCE : new JsonPrimitive(account.model()));

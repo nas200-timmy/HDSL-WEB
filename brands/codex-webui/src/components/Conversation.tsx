@@ -60,7 +60,7 @@ import { useRevealWork } from "../hooks/useRevealWork";
 type AssistantMessage = Extract<UiItem, { type: "assistant_message" }>;
 
 function StatusLine({ item }: { item: Extract<UiItem, { type: "status" }> }) {
-  const Icon = item.title.includes("Plan")
+  const Icon = (item.title.includes("Plan") || item.title.includes("计划"))
     ? ClipboardList
     : item.tone === "success"
       ? CheckCircle2
@@ -125,7 +125,7 @@ function ActivityDuration({ startedAt, durationMs }: { startedAt?: number; durat
   return (
     <span
       className="activity-duration"
-      title={startedAt === undefined ? "Total turn duration" : "Elapsed turn duration"}
+      title={startedAt === undefined ? "本轮总耗时" : "本轮耗时"}
     >
       {" "}
       {formatDuration(elapsed)}
@@ -155,7 +155,7 @@ function OperationSummary({ step }: { step: ToolBatch }) {
         <Icon aria-hidden="true" />
         <span>
           {label}
-          {failures > 0 && <span className="activity-error"> · {failures} failed</span>}
+          {failures > 0 && <span className="activity-error"> · 失败 {failures} 项</span>}
         </span>
         <ChevronRight aria-hidden="true" className="activity-chevron" />
       </button>
@@ -163,7 +163,7 @@ function OperationSummary({ step }: { step: ToolBatch }) {
         <div className="work-tools" id={id}>
           {hidden > 0 && (
             <button type="button" className="work-older" onClick={() => setLimit(limit + 24)}>
-              Show {Math.min(hidden, 24)} earlier operations
+              再显示 {Math.min(hidden, 24)} 条早期操作
             </button>
           )}
           {step.items.slice(-limit).map((item) => (
@@ -195,14 +195,14 @@ const ActivityGroup = memo(
         >
           {active && <LoaderCircle className="work-spinner" aria-hidden="true" />}
           <span className="work-title">
-            {active ? "Working" : durationMs !== undefined ? "Worked for" : "Work details"}
+            {active ? "Working" : durationMs !== undefined ? "已工作" : "工作详情"}
             <ActivityDuration
               startedAt={active ? startedAt : undefined}
               durationMs={active ? undefined : durationMs}
             />
           </span>
           <ChevronRight className="activity-chevron" aria-hidden="true" />
-          {failed > 0 && <span className="activity-error">{failed} failed</span>}
+          {failed > 0 && <span className="activity-error">{failed} 项失败</span>}
           {active && !open && (
             <span className="work-current" title={detail}>
               {detail}
@@ -217,7 +217,7 @@ const ActivityGroup = memo(
                 className="work-older"
                 onClick={() => setLimit((value) => value + 24)}
               >
-                Show {Math.min(24, hidden)} earlier steps
+                再显示 {Math.min(24, hidden)} 个早期步骤
               </button>
             )}
             {steps.slice(-limit).map((step) =>
@@ -232,8 +232,8 @@ const ActivityGroup = memo(
                 <div className="work-compaction" key={step.id} title={step.detail}>
                   <Logs aria-hidden="true" />
                   {step.tone === "success"
-                    ? "Optimized the conversation"
-                    : "Optimizing the conversation"}
+                    ? "已优化对话"
+                    : "正在优化对话"}
                 </div>
               ) : (
                 <OperationSummary step={step} key={step.id} />
@@ -293,7 +293,7 @@ function UserMessageText({ text }: { text: string }) {
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
         >
-          {expanded ? "Show less" : "Show more"}
+          {expanded ? "收起" : "展开更多"}
         </button>
       )}
     </>
@@ -344,7 +344,7 @@ const MarkdownBody = memo(function MarkdownBody({
       a: ({ href = "", children, ...props }) => {
         if (!href)
           return (
-            <span className="unavailable-file-link" title="Invalid file link">
+            <span className="unavailable-file-link" title="无效的文件链接">
               {children}
             </span>
           );
@@ -366,7 +366,7 @@ const MarkdownBody = memo(function MarkdownBody({
           return (
             <span
               className="unavailable-file-link"
-              title="Use an absolute local file path to open a file outside the project"
+              title="输入绝对文件路径可打开项目外的文件"
             >
               {children}
             </span>
@@ -393,12 +393,12 @@ const MarkdownBody = memo(function MarkdownBody({
           return (
             <a
               className="workspace-file-link file-link-thread"
-              title="Download from the original session"
+              title="从原始会话下载"
               href={`${prefix}/api/files/download?path=${encodeURIComponent(local.path)}&scope=thread&threadId=${encodeURIComponent(local.ownerThreadId)}`}
               download
             >
               {children}
-              <small className="file-link-scope">Earlier session</small>
+              <small className="file-link-scope">较早的会话</small>
             </a>
           );
         if (local.scope === "local")
@@ -410,13 +410,13 @@ const MarkdownBody = memo(function MarkdownBody({
               download
             >
               {children}
-              <small className="file-link-scope">Local file</small>
+              <small className="file-link-scope">本地文件</small>
             </a>
           );
         return (
           <a
             className={`workspace-file-link file-link-${local.scope}`}
-            title={local.scope === "thread" ? "Open in Session files" : "Open in Project files"}
+            title={local.scope === "thread" ? "在会话文件中打开" : "在项目文件中打开"}
             href={workspaceLinkUrl(local.path, prefix, local.scope, threadId)}
             onClick={(event) => {
               event.preventDefault();
@@ -658,7 +658,7 @@ export function Conversation({
             }}
           >
             {loadingEarlier && <LoaderCircle />}
-            <span>{loadingEarlier ? "Loading…" : "Show earlier messages"}</span>
+            <span>{loadingEarlier ? "加载中…" : "显示更早的消息"}</span>
           </button>
         )}
         {items.length === 0 && (
@@ -666,8 +666,12 @@ export function Conversation({
             <span className="empty-logo">
               <CodexLogo />
             </span>
-            <h1>What are we building?</h1>
-            <p>Ask about this project, plan a change, or start coding.</p>
+            <h1>今天想做点什么？</h1>
+            <p>询问项目问题、规划改动或直接开始编程。</p>
+            <div style={{ maxWidth: 680, margin: "14px auto 0", padding: "10px 14px", borderRadius: 12, border: "1px solid rgba(128,128,128,0.25)", fontSize: 12.5, lineHeight: 1.7, textAlign: "left" }}>
+              <div>快速上手：先选下方的工作目录和模型，输入需求即可开始；改代码前也可以切换到「计划模式」先出方案。</div>
+              <div>用面板模型账户：回到实例管理页，在 Codex 实例卡的「账户」下拉中选择已配置的 OpenAI / 兼容接口账户，保存并启动/重启实例即可（也可点实例菜单的「Codex 登录」使用 ChatGPT 账号或登录授权）。</div>
+            </div>
           </div>
         )}
         {segments.map((segment) =>
@@ -713,8 +717,8 @@ export function Conversation({
                       {image.turnId && branchableItems.has(image.id) && (
                         <button
                           type="button"
-                          aria-label="Branch from this response"
-                          title="Branch from this response"
+                          aria-label="从此回复创建分支"
+                          title="从此回复创建分支"
                           onClick={() => branch(image.turnId!)}
                         >
                           <GitFork />
@@ -800,27 +804,25 @@ export function Conversation({
                 <MessageTime value={segment.item.timestamp} />
                 {segment.item.delivery === "sending" && (
                   <small className="delivery-state" role="status">
-                    Sending…
-                  </small>
+                    发送中…</small>
                 )}
                 {segment.item.delivery === "queued" && (
-                  <small className="delivery-state">Waiting in queue</small>
+                  <small className="delivery-state">排队中</small>
                 )}
                 {(segment.item.delivery === "failed" || segment.item.delivery === "unknown") && (
                   <div className="delivery-failed">
                     <span>
                       {segment.item.failure ||
                         (segment.item.delivery === "unknown"
-                          ? "Delivery unconfirmed; your draft is preserved"
-                          : "Message failed")}
+                          ? "发送未确认，草稿已保留"
+                          : "消息发送失败")}
                     </span>
                     <button
                       type="button"
                       disabled={running}
                       onClick={() => retry?.(segment.item.id)}
                     >
-                      Restore draft
-                    </button>
+                      恢复草稿</button>
                   </div>
                 )}
               </div>
@@ -849,8 +851,8 @@ export function Conversation({
                       {segment.item.turnId && branchableItems.has(segment.item.id) && (
                         <button
                           type="button"
-                          aria-label="Branch from this response"
-                          title="Branch from this response"
+                          aria-label="从此回复创建分支"
+                          title="从此回复创建分支"
                           onClick={() => branch(segment.item.turnId!)}
                         >
                           <GitFork />
@@ -860,9 +862,9 @@ export function Conversation({
                         type="button"
                         className={copiedId === segment.item.id ? "copied" : ""}
                         aria-label={
-                          copiedId === segment.item.id ? "Copied response" : "Copy response"
+                          copiedId === segment.item.id ? "已复制回复" : "复制回复"
                         }
-                        title={copiedId === segment.item.id ? "Copied" : "Copy response"}
+                        title={copiedId === segment.item.id ? "Copied" : "复制回复"}
                         onClick={() => copyResponse(segment.item)}
                       >
                         {copiedId === segment.item.id ? <Check /> : <Copy />}
@@ -930,7 +932,7 @@ export function Conversation({
             <div>
               <b>
                 {statusError
-                  ? "Status unknown"
+                  ? "状态未知"
                   : progress.phase === "queued"
                     ? "Queued"
                     : progress.phase === "starting"
@@ -940,10 +942,10 @@ export function Conversation({
               <span>
                 {statusError ||
                   (progress.phase === "queued"
-                    ? "Waiting for another task to finish. You can cancel with Stop."
+                    ? "正在等待另一任务完成，可点击「停止」取消。"
                     : progress.phase === "starting"
-                      ? "Codex is preparing the turn"
-                      : "Waiting for the next update")}
+                      ? "Codex 正在准备本轮任务"
+                      : "等待下一次更新")}
               </span>
             </div>
             {!statusError && progress.phase === "working" && (
@@ -956,8 +958,8 @@ export function Conversation({
         <button
           type="button"
           className="conversation-to-bottom"
-          aria-label="Scroll to latest message"
-          title="Scroll to bottom"
+          aria-label="滚动到最新消息"
+          title="滚动到底部"
           onClick={() => {
             const element = scroll.current;
             if (!element) return;
@@ -972,12 +974,12 @@ export function Conversation({
         <div
           className="image-lightbox"
           role="dialog"
-          aria-label={previewImage.alt || "Image preview"}
+          aria-label={previewImage.alt || "图片预览"}
           onMouseDown={(event) => event.target === event.currentTarget && setPreviewImage(null)}
         >
           <button
             type="button"
-            aria-label="Close image preview"
+            aria-label="关闭图片预览"
             onClick={() => setPreviewImage(null)}
           >
             <X />

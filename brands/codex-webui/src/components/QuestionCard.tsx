@@ -83,7 +83,7 @@ export function QuestionCard({
       const missing = item.questions.findIndex((question) => !answerFor(question.id));
       if (missing >= 0) {
         setIndex(missing);
-        setError("Please choose an option or enter your answer.");
+        setError("请选择一项或输入你的回答。");
         return;
       }
     }
@@ -99,7 +99,7 @@ export function QuestionCard({
       );
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "Could not submit. Your answers are preserved.",
+        cause instanceof Error ? cause.message : "提交失败，你的回答已保留。",
       );
     } finally {
       submitting.current = false;
@@ -111,7 +111,7 @@ export function QuestionCard({
     <section
       id={`interaction-${item.id}`}
       className={`question-card ${pending ? "pending" : "settled"}`}
-      aria-label="Codex questions"
+      aria-label="Codex 提问"
       onKeyDown={(event) => {
         if (
           (event.ctrlKey || event.metaKey) &&
@@ -131,22 +131,22 @@ export function QuestionCard({
           <b>
             {pending
               ? item.blocking
-                ? "Your input is needed"
-                : "A question from Codex"
+                ? "需要你的输入"
+                : "Codex 的提问"
               : item.status === "answered"
-                ? "Answer submitted"
+                ? "已提交回答"
                 : item.status === "dismissed"
-                  ? "Question dismissed"
-                  : "Question closed"}
+                  ? "提问已忽略"
+                  : "提问已关闭"}
           </b>
           <small>
             {pending
               ? item.blocking
-                ? "Answer to continue this task"
-                : "Codex can keep working while you decide"
+                ? "回答以继续当前任务"
+                : "你做决定期间 Codex 可以继续工作"
               : item.status === "expired"
-                ? "This question is no longer awaiting an answer"
-                : "Saved in this conversation"}
+                ? "此问题已无需回答"
+                : "已保存在此对话中"}
           </small>
         </div>
         {pending && item.questions.length > 1 && (
@@ -158,7 +158,7 @@ export function QuestionCard({
       {pending && question ? (
         <>
           {item.questions.length > 1 && (
-            <nav className="question-tabs" aria-label="Questions">
+            <nav className="question-tabs" aria-label="提问">
               {item.questions.map((entry, position) => (
                 <button
                   type="button"
@@ -194,7 +194,7 @@ export function QuestionCard({
                       setExpandedQuestion(expandedQuestion === question.id ? "" : question.id)
                     }
                   >
-                    {expandedQuestion === question.id ? "Show less" : "Show full question"}
+                    {expandedQuestion === question.id ? "收起" : "显示完整问题"}
                   </button>
                 )}
               </legend>
@@ -254,10 +254,10 @@ export function QuestionCard({
                           }
                         >
                           {expanded
-                            ? "Show less"
+                            ? "收起"
                             : longLabel
-                              ? "Show full option"
-                              : "Show full description"}
+                              ? "显示完整选项"
+                              : "显示完整描述"}
                         </button>
                       )}
                     </div>
@@ -277,12 +277,12 @@ export function QuestionCard({
                           update({ choice: OTHER, text: draft[question.id]?.text || "" })
                         }
                       />
-                      <span>Write your own answer</span>
+                      <span>自行输入回答</span>
                     </label>
                   )}
                   {question.isSecret ? (
                     <input
-                      aria-label="Your answer"
+                      aria-label="你的回答"
                       type="password"
                       autoComplete="off"
                       disabled={disabled || busy}
@@ -292,11 +292,11 @@ export function QuestionCard({
                     />
                   ) : (
                     <textarea
-                      aria-label="Your answer"
+                      aria-label="你的回答"
                       rows={3}
                       disabled={disabled || busy}
                       maxLength={16000}
-                      placeholder="Add your answer or a different preference…"
+                      placeholder="补充你的回答或选择其他偏好…"
                       value={draft[question.id]?.text || ""}
                       onChange={(event) => update({ choice: OTHER, text: event.target.value })}
                     />
@@ -319,10 +319,9 @@ export function QuestionCard({
                   disabled={disabled || busy}
                   onClick={() => void submit(true)}
                 >
-                  Dismiss
-                </button>
+                  忽略</button>
               )}
-              <span className="question-shortcut">Ctrl / ⌘ Enter to submit</span>
+              <span className="question-shortcut">Ctrl / ⌘ + Enter 提交</span>
             </div>
             <div>
               {index > 0 && (
@@ -333,8 +332,7 @@ export function QuestionCard({
                   onClick={() => setIndex(index - 1)}
                 >
                   <ChevronLeft />
-                  Back
-                </button>
+                  返回</button>
               )}
               {index < item.questions.length - 1 ? (
                 <button
@@ -343,8 +341,7 @@ export function QuestionCard({
                   disabled={disabled || busy || !answerFor(question.id)}
                   onClick={() => setIndex(index + 1)}
                 >
-                  Next
-                  <ChevronRight />
+                  下一步<ChevronRight />
                 </button>
               ) : (
                 <button
@@ -354,7 +351,7 @@ export function QuestionCard({
                   onClick={() => void submit()}
                 >
                   {busy && <LoaderCircle />}
-                  {busy ? "Submitting…" : item.blocking ? "Submit & continue" : "Submit answer"}
+                  {busy ? "Submitting…" : item.blocking ? "提交并继续" : "提交回答"}
                 </button>
               )}
             </div>
@@ -363,7 +360,7 @@ export function QuestionCard({
       ) : (
         <details className="question-receipt">
           <summary>
-            View {item.status === "answered" ? "questions and answers" : "question details"}
+            {item.status === "answered" ? "查看问答内容" : "查看问题详情"}
           </summary>
           {item.questions.map((question) => (
             <div key={question.id}>

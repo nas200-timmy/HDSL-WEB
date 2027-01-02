@@ -32,11 +32,11 @@ export const rgb = (color?: string) =>
   color && /^[a-f\d]{6}$/i.test(color) ? "#" + color : undefined;
 const tooLarge = () => {
   throw new Error(
-    "This document is too complex for a browser preview. Download the original to continue.",
+    "文档结构较复杂，不适合浏览器预览。请下载原文件查看。",
   );
 };
 const unsafe = () => {
-  throw new Error("This document contains unsupported XML.");
+  throw new Error("文档包含暂不支持的 XML 内容。");
 };
 
 function pixels(data: Uint8Array) {
