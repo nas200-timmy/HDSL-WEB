@@ -17,6 +17,9 @@
  */
 package org.jackhuang.hmcl.web.codex;
 
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.ModelContexts;
 import org.jackhuang.hmcl.dsh.DshVendor;
@@ -27,6 +30,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 
 import java.io.IOException;
 import java.net.URI;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -62,6 +66,9 @@ public final class CodexAccountConfig {
     public static final String PROVIDER_LABEL_ENV = "HDSL_CODEX_PROVIDER_LABEL";
 
     static final String PROVIDER_KEY = "hdsl";
+    static final String CATALOG_FILENAME = "hdsl-model-catalog.json";
+    private static final String BASE_INSTRUCTIONS_FALLBACK =
+            "You are Codex, an AI coding agent. Collaborate with the user on their task.";
     private static final String TOP_BEGIN = "# >>> HDSL PANEL ACCOUNT BEGIN";
     private static final String TOP_END = "# <<< HDSL PANEL ACCOUNT END";
     private static final String TABLE_BEGIN = "# >>> HDSL PANEL PROVIDER BEGIN";
@@ -123,19 +130,6 @@ public final class CodexAccountConfig {
         String label = account.label() != null && !account.label().isBlank()
                 ? account.label().trim() : account.vendorId();
 
-        Path codexHome = home.resolve(".codex");
-        Path config = codexHome.resolve("config.toml");
-        try {
-            Privileges.prepareAgentDirectory(codexHome, Privileges.AGENT_PRIVATE_DIRECTORY);
-            String original = Files.isRegularFile(config)
-                    ? Files.readString(config, StandardCharsets.UTF_8) : "";
-            Files.writeString(config, compose(original, label, baseUrl, wireApi, model), StandardCharsets.UTF_8);
-            Privileges.handToAgent(config, Privileges.AGENT_PRIVATE_FILE);
-        } catch (IOException e) {
-            LOG.warning("Could not write the Codex config for account injection", e);
-            return Map.of();
-        }
-
         List<String> models = new ArrayList<>();
         models.add(model);
         if (catalog != null) {
@@ -144,6 +138,22 @@ public final class CodexAccountConfig {
                     models.add(id.trim());
                 }
             }
+        }
+        Path codexHome = home.resolve(".codex");
+        Path config = codexHome.resolve("config.toml");
+        Path catalogFile = codexHome.resolve(CATALOG_FILENAME);
+        try {
+            Privileges.prepareAgentDirectory(codexHome, Privileges.AGENT_PRIVATE_DIRECTORY);
+            String original = Files.isRegularFile(config)
+                    ? Files.readString(config, StandardCharsets.UTF_8) : "";
+            // 先写 catalog 再写 config，避免配置引用了尚不存在的 catalog 文件。
+            Files.writeString(catalogFile, buildCatalogJson(models), StandardCharsets.UTF_8);
+            Privileges.handToAgent(catalogFile, Privileges.AGENT_PRIVATE_FILE);
+            Files.writeString(config, compose(original, label, baseUrl, wireApi, model, catalogFile), StandardCharsets.UTF_8);
+            Privileges.handToAgent(config, Privileges.AGENT_PRIVATE_FILE);
+        } catch (IOException e) {
+            LOG.warning("Could not write the Codex config for account injection", e);
+            return Map.of();
         }
         Map<String, String> environment = new LinkedHashMap<>();
         environment.put(KEY_ENV, account.apiKey());
@@ -158,7 +168,13 @@ public final class CodexAccountConfig {
         if (home == null) {
             return;
         }
-        Path config = home.resolve(".codex").resolve("config.toml");
+        Path codexHome = home.resolve(".codex");
+        try {
+            Files.deleteIfExists(codexHome.resolve(CATALOG_FILENAME));
+        } catch (IOException e) {
+            LOG.warning("Could not remove injected Codex model catalog", e);
+        }
+        Path config = codexHome.resolve("config.toml");
         if (!Files.isRegularFile(config)) {
             return;
         }
@@ -174,17 +190,21 @@ public final class CodexAccountConfig {
         }
     }
 
-    static String compose(String original, String label, String baseUrl, String wireApi, String model) {
+    static String compose(String original, String label, String baseUrl, String wireApi, String model, Path catalogFile) {
         String clean = stripManaged(original);
-        // Codex 对非内置模型名查不到规格时会退回 fallback 并警告元数据缺失（压缩阈值失真）。
-        // 用面板 ModelContexts 的真实窗口写入顶层覆盖，自动压缩阈值取窗口的 75%，给回复留足余量。
+        // 实测 Codex 0.180.0：非内置模型名只写 model_context_window 会被 fallback 元数据的
+        // 272000 窗口封顶（上报 258400）。提供 model_catalog_json 后 Codex 采用目录条目的
+        // context_window 元数据，此时 model_auto_compact_token_limit 才真正参与自动压缩。
+        // 自动压缩阈值取窗口的 75%，给回复与工具输出留出余量。
         int contextWindow = ModelContexts.contextOf(model);
         long autoCompactLimit = contextWindow * 75L / 100L;
+        String catalogAbs = catalogFile.toAbsolutePath().normalize().toString();
         String top = TOP_BEGIN + "\n"
                 + "model_provider = " + toml(PROVIDER_KEY) + "\n"
                 + "model = " + toml(model) + "\n"
                 + "model_context_window = " + contextWindow + "\n"
                 + "model_auto_compact_token_limit = " + autoCompactLimit + "\n"
+                + "model_catalog_json = " + toml(catalogAbs) + "\n"
                 + TOP_END + "\n\n";
         String table = TABLE_BEGIN + "\n"
                 + "[model_providers." + PROVIDER_KEY + "]\n"
@@ -194,6 +214,66 @@ public final class CodexAccountConfig {
                 + "env_key = " + toml(KEY_ENV) + "\n"
                 + TABLE_END + "\n";
         return top + (clean.isEmpty() ? "" : clean.stripTrailing() + "\n\n") + table;
+    }
+
+    /// 生成 Codex 模型目录 JSON（`{"models":[...]}`）。条目必填字段按 Codex 0.180.0 内置
+    /// serde 结构实测确定；instructions 直接给纯文本 `base_instructions`，不带模板占位符，
+    /// 也不复制 GPT-6 型号人格。
+    static String buildCatalogJson(List<String> models) {
+        JsonArray arr = new JsonArray();
+        int priority = 1;
+        for (String m : models) {
+            JsonObject obj = new JsonObject();
+            obj.addProperty("slug", m);
+            obj.addProperty("display_name", m);
+            obj.addProperty("context_window", ModelContexts.contextOf(m));
+            obj.addProperty("effective_context_window_percent", 100);
+            obj.addProperty("base_instructions", baseInstructions());
+            JsonArray levels = new JsonArray();
+            levels.add(effortLevel("low", "轻量快速响应"));
+            levels.add(effortLevel("medium", "均衡速度与推理深度"));
+            levels.add(effortLevel("high", "更深度的推理（适合复杂任务）"));
+            levels.add(effortLevel("xhigh", "最高推理强度"));
+            obj.add("supported_reasoning_levels", levels);
+            obj.addProperty("shell_type", "shell_command");
+            obj.addProperty("visibility", "list");
+            obj.addProperty("supported_in_api", true);
+            obj.addProperty("priority", priority++);
+            obj.addProperty("support_verbosity", false);
+            JsonObject truncation = new JsonObject();
+            truncation.addProperty("mode", "tokens");
+            truncation.addProperty("limit", 10000);
+            obj.add("truncation_policy", truncation);
+            obj.add("experimental_supported_tools", new JsonArray());
+            arr.add(obj);
+        }
+        JsonObject root = new JsonObject();
+        root.add("models", arr);
+        return new GsonBuilder().setPrettyPrinting().create().toJson(root);
+    }
+
+    private static JsonObject effortLevel(String effort, String description) {
+        JsonObject o = new JsonObject();
+        o.addProperty("effort", effort);
+        o.addProperty("description", description);
+        return o;
+    }
+
+    private static String loadBaseInstructions() {
+        try (InputStream in = CodexAccountConfig.class.getResourceAsStream("/codex/catalog-base-instructions.txt")) {
+            if (in != null) {
+                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        } catch (IOException ignored) {
+            // 退回简短中性默认提示。
+        }
+        return BASE_INSTRUCTIONS_FALLBACK;
+    }
+
+    private static final String LOADED_INSTRUCTIONS = loadBaseInstructions();
+
+    static String baseInstructions() {
+        return LOADED_INSTRUCTIONS;
     }
 
     static String stripManaged(String content) {
