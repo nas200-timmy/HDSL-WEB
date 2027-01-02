@@ -959,8 +959,10 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 > **libc 基线：glibc 优先，musl（Alpine）已覆盖主要运行时。** ComfyUI（PyTorch）、
 > Octop 便携包与 glibc 版自举工具链仍按 glibc 构建，在 musl 上会被自举层拦截并提示改用
 > 系统包（如 `apk add git`），不会下载后无法启动。
-> **托管 Node** 在 musl 上自动改用 Node.js 非官方构建站（`unofficial-builds.nodejs.org`）的
-> `linux-x64-musl` / `linux-arm64-musl` 归档（同样校验 SHASUMS256），所以「设置 → Node.js」
+> **托管 Node** 在 musl 上使用非官方 musl 构建的 `linux-x64-musl` / `linux-arm64-musl` 归档（同样校验 SHASUMS256）：
+> 选择 npmmirror 镜像源（默认安装走 `MIRROR`）时优先从 `npmmirror.com/mirrors/node-unofficial-builds/` 拉取，
+> 官方 `unofficial-builds.nodejs.org` 作备选；选官方源则反过来（官方站优先、npmmirror 镜像兜底），两个源的归档与
+> `SHASUMS256.txt` 字节级一致。所以「设置 → Node.js」
 > 可以像 glibc 主机一样一键安装；其它架构仍需系统包。非官方 musl 归档动态链接
 > `libstdc++.so.6` 与 `libgcc_s.so.1`，Alpine 底包没有这两个库，因此首次使用或安装 Node 前，
 > 面板的 musl 运行时闭包会自动下载固定版本的 Alpine `libstdc++` / `libgcc` 并注入子进程环境

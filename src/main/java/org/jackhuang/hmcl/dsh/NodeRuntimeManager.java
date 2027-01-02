@@ -84,7 +84,7 @@ public final class NodeRuntimeManager {
 
     /// The platform tag on a musl host, which is the glibc tag with `-musl`
     /// appended. nodejs.org publishes no musl archive, so the tag is only
-    /// meaningful together with [NodeSource#UNOFFICIAL].
+    /// meaningful with the unofficial-builds source or its npmmirror mirror.
     ///
     /// @param platform the platform to name
     /// @param musl     whether the host links musl
@@ -104,34 +104,46 @@ public final class NodeRuntimeManager {
         };
     }
 
-    /// The source an install actually fetches from. A musl host can only use
-    /// the unofficial musl builds, so any chosen source resolves to that.
+    /// The source an install fetches from first. A musl host can only use musl
+    /// builds, which nodejs.org does not publish: musl archives live on the
+    /// official unofficial-builds site and on npmmirror's byte-identical
+    /// `node-unofficial-builds` mirror. Choosing the npmmirror mirror (or leaving
+    /// the default mirror source) uses the fast npmmirror mirror first; official
+    /// sources use the upstream unofficial site first, with the mirror as fallback.
     ///
     /// @param source the requested source
-    /// @return the source to fetch from
+    /// @return the primary source to fetch from
     public static NodeSource effectiveSource(NodeSource source) {
         return effectiveSource(source, PythonRuntimeManager.isMusl());
     }
 
     static NodeSource effectiveSource(NodeSource source, boolean musl) {
-        return musl ? NodeSource.UNOFFICIAL : source;
+        if (musl) {
+            return source == NodeSource.MIRROR
+                    ? NodeSource.UNOFFICIAL_MIRROR : NodeSource.UNOFFICIAL;
+        }
+        return source == NodeSource.UNOFFICIAL_MIRROR ? NodeSource.MIRROR : source;
     }
 
-    /// The sources to try, in order. On musl only the unofficial builds carry
-    /// an archive; elsewhere the unofficial host is skipped because its index
-    /// has no glibc entries.
+    /// The sources to try, in order. On musl both musl-capable hosts are listed
+    /// (chosen preferred host first, the other as fallback); elsewhere the
+    /// unofficial musl hosts are skipped.
     ///
     /// @param source the requested source
     /// @param musl   whether the host links musl
     /// @return the candidate sources, never empty
     static List<NodeSource> candidateSources(NodeSource source, boolean musl) {
         if (musl) {
-            return List.of(NodeSource.UNOFFICIAL);
+            if (source == NodeSource.MIRROR || source == NodeSource.UNOFFICIAL_MIRROR) {
+                return List.of(NodeSource.UNOFFICIAL_MIRROR, NodeSource.UNOFFICIAL);
+            }
+            return List.of(NodeSource.UNOFFICIAL, NodeSource.UNOFFICIAL_MIRROR);
         }
         List<NodeSource> candidates = new ArrayList<>();
-        candidates.add(source == NodeSource.UNOFFICIAL ? NodeSource.OFFICIAL : source);
+        candidates.add(source.isUnofficialBuilds()
+                ? NodeSource.OFFICIAL : source);
         for (NodeSource other : NodeSource.values()) {
-            if (other != NodeSource.UNOFFICIAL && !candidates.contains(other)) {
+            if (!other.isUnofficialBuilds() && !candidates.contains(other)) {
                 candidates.add(other);
             }
         }
@@ -533,16 +545,40 @@ public final class NodeRuntimeManager {
             throw new DshException("Failed to prepare " + staging, e);
         }
 
-        NodeSource effective = effectiveSource(source);
-        String url = effective.archiveUrl(normalized, fileName);
+        // 首选源失败后自动尝试下一个候选源（musl 下为 npmmirror 镜像与官方非官方构建站互备）。
+        // 哈希不匹配同样视为该源失败：删包换源，不让坏包进入解压阶段。
+        List<NodeSource> archiveCandidates = candidateSources(source, PythonRuntimeManager.isMusl());
+        IOException downloadFailure = null;
+        boolean downloaded = false;
+
+        stage(onStage, "Downloading " + fileName);
+        for (NodeSource candidate : archiveCandidates) {
+            String url = candidate.archiveUrl(normalized, fileName);
+            try {
+                if (candidate != archiveCandidates.get(0)) {
+                    stage(onStage, "Trying mirror " + candidate.host() + " for " + fileName);
+                }
+                download(url, archive, onStage);
+                stage(onStage, "Verifying " + fileName);
+                verifyChecksum(archive, normalized, fileName, candidate);
+                downloaded = true;
+                break;
+            } catch (IOException e) {
+                FileUtils.deleteQuietly(archive);
+                downloadFailure = e;
+                LOG.warning("Downloading " + fileName + " from " + candidate.host()
+                        + " failed (" + e.getMessage() + "); trying the next source if any");
+            }
+        }
+
+        if (!downloaded) {
+            FileUtils.deleteQuietly(staging);
+            throw new DshException("Failed to install Node.js " + normalized + ": "
+                    + (downloadFailure != null ? downloadFailure.getMessage() : "all download sources failed"),
+                    downloadFailure);
+        }
 
         try {
-            stage(onStage, "Downloading " + fileName);
-            download(url, archive, onStage);
-
-            stage(onStage, "Verifying " + fileName);
-            verifyChecksum(archive, normalized, fileName, effective);
-
             stage(onStage, "Unpacking " + fileName);
             extractArchive(archive, staging);
         } catch (IOException e) {

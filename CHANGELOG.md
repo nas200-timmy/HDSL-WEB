@@ -60,6 +60,8 @@
 - **修复 Rescue 会话菜单/弹窗被遮挡、点了没反应与重命名保存旧标题**：顶栏「会话」菜单与侧栏 `⋯` 菜单原先受 `.portal` 或卡片 `overflow:hidden` / 层叠上下文影响；所有菜单与 `RwModal` 弹窗统一 `createPortal` 到 `document.body` 并包一层 `body > .rw-root` 作用域（不铺满视口拦点击），菜单层级提升到遮罩之上并计算锚点位置；重命名弹窗改为提交 `renameValue`（原先误把打开时的旧 `renameTarget.title` 当新标题发送），失败时保留输入内容并提示，支持 Enter 保存 / Esc 取消及保存中防重复。后端 `renameSession` 对不在内存 `sessions` 里的未打开会话也允许重命名（先校验磁盘 `meta` 存在），落盘 `title` 事件带 `manual:true` 标记并向当前会话广播带 `id` 的 `title_changed` 事件（前端只更新匹配会话，不串台）；重新加载会话时凭 `manual` 标记保留用户改名，即使改回默认名「新会话」也不会被自动标题覆盖。附 `RescueRenameSessionTest` 回归测试。
 - **收敛 Rescue 工具/思考展开衬底的磨砂存在感**：工具行胶囊与展开思考体底色透明度从 84%/78% 降到 40%/36%，模糊调到 12–14px，正文与展开工具组标题保持原底色/透明处理，壁纸下更清晰不抢字。
 
+- **修复 musl（Alpine）托管 Node 下载死磕海外站导致极慢（30 KB/s 级）**：旧逻辑 `musl` 无条件把源强制改成 `NodeSource.UNOFFICIAL`（`unofficial-builds.nodejs.org`），注释还停留在“npmmirror 不提供 musl 包”。实测 npmmirror 已提供字节级一致的 `node-unofficial-builds` 镜像（`index.json`、`SHASUMS256.txt` 与所有归档均与官方相同，实测 37.5MB 包 5 秒下完、SHA256 完全一致）。新增 `NodeSource.UNOFFICIAL_MIRROR`（`https://npmmirror.com/mirrors/node-unofficial-builds/`），并修正平台标签注释：musl 下选镜像源（含默认安装 `MIRROR`）优先走 npmmirror 镜像、官方 `UNOFFICIAL` 兜底；选官方源则官方优先、npmmirror 镜像兜底。同时把归档安装下载接入候选源重试（非 musl 同样受益）：下载失败或 SHA256 校验不通过时删除坏包自动切下一个源再下，再失败才报错。
+
 ### TLS 与证书
 
 - **修复多主域名 SNI 下证书「当前状态」把 ACME 标签贴到上传证书**：`GET /api/settings/tls` 原先把 `CertificateManager` 的全局 source（多证书 active 集合安装后固定成 ACME）与 keystore 第一张证书拼成一组，导致 `nas200.top` 实际生效的上传 DigiCert 证书被标成 ACME，从另一个主域名访问时还可能展示别的域名的证书。现按请求 Host 在证书注册表里找覆盖该域名的 active 条目（精确 SAN 优先于 `*.apex` 单层通配），返回它自己的来源和 subject/issuer/SAN/到期/指纹；没有匹配时回退旧的单证书路径。补 `CertificateStore.activeForHost` 与 `CertificateManager.infoOfPem` 测试。

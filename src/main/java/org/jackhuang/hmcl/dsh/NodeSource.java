@@ -45,10 +45,15 @@ public enum NodeSource {
     /// The mirror the npm registry the launcher already reaches is run beside.
     MIRROR("mirror", "https://npmmirror.com/mirrors/node/"),
 
-    /// The Node.js project's unofficial builds, the only place that publishes
-    /// Linux musl archives. Neither nodejs.org nor the mirror carries those, so
-    /// a musl host always fetches from here whatever source was chosen.
-    UNOFFICIAL("unofficial", "https://unofficial-builds.nodejs.org/download/release/");
+    /// The Node.js project's unofficial builds, the upstream source that publishes
+    /// Linux musl archives. Standard nodejs.org releases do not carry those.
+    UNOFFICIAL("unofficial", "https://unofficial-builds.nodejs.org/download/release/"),
+
+    /// The npmmirror mirror of `unofficial-builds`, keeping the same directory layout
+    /// (`index.json`, `vX.Y.Z/SHASUMS256.txt` and archives are byte-identical to upstream).
+    /// Used for musl installs when a fast mirror is preferred or the official
+    /// unofficial-builds host is slow/unreachable.
+    UNOFFICIAL_MIRROR("unofficial-mirror", "https://npmmirror.com/mirrors/node-unofficial-builds/");
 
     /// The name used in settings files.
     private final String id;
@@ -101,6 +106,12 @@ public enum NodeSource {
     /// @return the URL
     public String checksumsUrl(String version) {
         return base + "v" + version + "/SHASUMS256.txt";
+    }
+
+    /// Whether this source serves the unofficial-builds layout (musl archives and
+    /// their mirrors) rather than the standard nodejs.org release layout.
+    public boolean isUnofficialBuilds() {
+        return this == UNOFFICIAL || this == UNOFFICIAL_MIRROR;
     }
 
     /// Resolves a source from its stored name.

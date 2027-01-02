@@ -75,13 +75,24 @@ class NodeArtifactNamingTest {
                 NodeRuntimeManager.archiveFileName("26.15.1", "linux-x64-musl"));
         assertEquals("linux-x64", NodeRuntimeManager.platformTag(Platform.LINUX_X86_64, false));
 
-        assertEquals(NodeSource.UNOFFICIAL, NodeRuntimeManager.effectiveSource(NodeSource.MIRROR, true));
-        assertEquals(NodeSource.UNOFFICIAL, NodeRuntimeManager.effectiveSource(NodeSource.OFFICIAL, true));
+        assertEquals(NodeSource.UNOFFICIAL_MIRROR,
+                NodeRuntimeManager.effectiveSource(NodeSource.MIRROR, true));
+        assertEquals(NodeSource.UNOFFICIAL,
+                NodeRuntimeManager.effectiveSource(NodeSource.OFFICIAL, true));
         assertEquals(NodeSource.MIRROR, NodeRuntimeManager.effectiveSource(NodeSource.MIRROR, false));
-        assertEquals(java.util.List.of(NodeSource.UNOFFICIAL),
+        assertEquals(java.util.List.of(NodeSource.UNOFFICIAL_MIRROR, NodeSource.UNOFFICIAL),
                 NodeRuntimeManager.candidateSources(NodeSource.MIRROR, true));
+        assertEquals(java.util.List.of(NodeSource.UNOFFICIAL, NodeSource.UNOFFICIAL_MIRROR),
+                NodeRuntimeManager.candidateSources(NodeSource.OFFICIAL, true));
         assertEquals(java.util.List.of(NodeSource.MIRROR, NodeSource.OFFICIAL),
                 NodeRuntimeManager.candidateSources(NodeSource.MIRROR, false));
+        assertEquals(
+                "https://npmmirror.com/mirrors/node-unofficial-builds/v26.15.1/node-v26.15.1-linux-x64-musl.tar.xz",
+                NodeSource.UNOFFICIAL_MIRROR.archiveUrl("26.15.1", "node-v26.15.1-linux-x64-musl.tar.xz"));
+        assertEquals(
+                "https://npmmirror.com/mirrors/node-unofficial-builds/v26.15.1/SHASUMS256.txt",
+                NodeSource.UNOFFICIAL_MIRROR.checksumsUrl("26.15.1"));
+        assertEquals(true, NodeSource.UNOFFICIAL_MIRROR.isUnofficialBuilds());
 
         assertThrows(DshException.class,
                 () -> NodeRuntimeManager.platformTag(Platform.LINUX_RISCV64, true));
