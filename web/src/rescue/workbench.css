@@ -3979,7 +3979,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   border-radius: 6px;
   padding: 4px 8px;
 }
-.rw-root.rw-wallpaper-on .studio-toolgroup-body:has(.studio-toolrow) {
+.rw-root.rw-wallpaper-on .studio-toolgroup-body {
   background: color-mix(in srgb, var(--monet-surface-container-lowest) 78%, transparent);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
