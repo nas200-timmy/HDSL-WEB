@@ -16,6 +16,7 @@ import { updateMinimaxAppearance } from "./appearance";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { withBase } from "../base";
 import { toast } from "../store";
+import { api as panelApi } from "../api";
 import type { MinimaxApi } from "./api";
 import { createMinimaxApi, MinimaxApiError } from "./api";
 import { extractLoginDescriptor } from "./loginFlow";
@@ -66,6 +67,8 @@ import { MinimaxSidebar } from "./MinimaxSidebar";
 import { MinimaxTimeline } from "./MinimaxTimeline";
 import { MinimaxComposer, type ComposerSendPayload } from "./MinimaxComposer";
 import { attachmentsToUpstreamPayload, isImageMime } from "./attachmentModel";
+import { activePanelSelection, buildPanelPickerGroups, linkedProviderIdMap } from "./panelModelGroups";
+import type { ChatAccountProfile } from "../types";
 import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
 import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
 import type { LastCompactionSummary } from "./ContextMeter";
@@ -219,6 +222,7 @@ export function MinimaxWorkbench() {
   const [account, setAccount] = useState<AccountState | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [panelAccounts, setPanelAccounts] = useState<PanelAccountOption[]>([]);
+  const [chatAccounts, setChatAccounts] = useState<ChatAccountProfile[]>([]);
   const [providers, setProviders] = useState<ModelProviderRef[]>([]);
   const [panelLinks, setPanelLinks] = useState<Record<string, string>>(() => readPanelLinks(instanceId));
   const [panelLinkBusy, setPanelLinkBusy] = useState(false);
@@ -337,6 +341,12 @@ export function MinimaxWorkbench() {
       if (mountedRef.current) setPanelAccounts(list);
     } catch {
       // 面板账户列表不可用时保留旧列表。
+    }
+    try {
+      const r = await panelApi.chat.accounts();
+      if (mountedRef.current) setChatAccounts(Array.isArray(r.accounts) ? r.accounts : []);
+    } catch {
+      // 能力徽章数据拿不到时退回 panelAccounts 自带的模型 id 列表。
     }
   }, [api]);
 
@@ -945,6 +955,19 @@ export function MinimaxWorkbench() {
     toast("info", `有会话正在执行任务，请等当前回合结束（或先点停止）后再${action}`);
     return true;
   }, []);
+
+  const panelModelGroups = useMemo(
+    () => buildPanelPickerGroups(panelAccounts, chatAccounts),
+    [panelAccounts, chatAccounts],
+  );
+  const linkedPanelMap = useMemo(
+    () => linkedProviderIdMap(panelAccounts, providers, panelLinks),
+    [panelAccounts, providers, panelLinks],
+  );
+  const activePanelSel = useMemo(
+    () => activePanelSelection(panelModelGroups, currentModel?.providerId, currentModel?.modelId, linkedPanelMap),
+    [panelModelGroups, currentModel, linkedPanelMap],
+  );
 
   const contextSnapshot = useMemo(() => {
     const snap = snapshotFromMessages(messages, currentModel?.contextLimit);
@@ -1688,58 +1711,6 @@ export function MinimaxWorkbench() {
     return () => window.clearInterval(t);
   }, [loginModalOpen, loginPrompt, closeLoginModal, loadAccount, loadModels, loadProviders, loadSessions]);
 
-  // 面板账户体系：只负责把面板账号接进这个实例（密钥在后端流转），模型仍在模型选择器里选。
-  const handleLinkPanelAccount = async (accountKey: string): Promise<void> => {
-    if (panelLinkBusy) return;
-    setPanelLinkBusy(true);
-    try {
-      await ensureServerReady();
-      const res = await api.linkPanelAccount(accountKey);
-      if (res.providerId) {
-        setPanelLinks((prev) => {
-          const next = { ...prev, [accountKey]: res.providerId as string };
-          writePanelLinks(instanceId, next);
-          return next;
-        });
-      }
-      await loadModels();
-      await loadProviders();
-      await loadPanelAccounts();
-      if (res.failed > 0 || !res.providerId) {
-        toast("error", res.errors.length > 0 ? res.errors.join("；") : "接入面板账号失败");
-        return;
-      }
-      toast("success", "已接入面板账号，可在模型选择器的「共享供应商」里选用");
-    } catch (e) {
-      toast("error", "接入面板账号失败：" + (e as Error).message);
-    } finally {
-      setPanelLinkBusy(false);
-    }
-  };
-
-  const handleSyncAllPanelAccounts = async (): Promise<void> => {
-    if (panelLinkBusy) return;
-    setPanelLinkBusy(true);
-    try {
-      await ensureServerReady();
-      const res = await api.linkPanelAccount();
-      await loadModels();
-      await loadProviders();
-      await loadPanelAccounts();
-      if (res.failed > 0) {
-        toast("info", `同步完成：成功 ${res.synced} 个、失败 ${res.failed} 个${res.errors[0] ? "（" + res.errors[0] + "）" : ""}`);
-      } else if (res.synced === 0) {
-        toast("info", "面板账户列表为空，请先在面板「账户管理」中添加 API 账号");
-      } else {
-        toast("success", `已将 ${res.synced} 个面板账号同步为 MiniMax 模型供应商`);
-      }
-    } catch (e) {
-      toast("error", "同步面板账号失败：" + (e as Error).message);
-    } finally {
-      setPanelLinkBusy(false);
-    }
-  };
-
   // 直接使用面板账户体系：点选模型时后端幂等 upsert 供应商（linkPanelAccount 支持传 modelId），
   // 返回 providerId + modelId 后立即 models/select 切到该模型，不需要用户先手动接入再去模型目录找。
   const handleUsePanelModel = async (accountKey: string, modelId: string): Promise<boolean> => {
@@ -2073,14 +2044,12 @@ export function MinimaxWorkbench() {
             onPermissionModeChange={(m) => void handlePermissionMode(m)}
             onSelectModel={handleSelectModel}
             onSelectContextLimit={handleSelectContextLimit}
-            panelAccounts={panelAccounts}
-            providers={providers}
-            panelLinks={panelLinks}
+            panelModelGroups={panelModelGroups}
+            panelModelGroup={activePanelSel?.groupName ?? null}
+            panelModelId={activePanelSel?.modelId ?? null}
             accountLoggedIn={account ? loggedIn : null}
-            onLinkPanelAccount={handleLinkPanelAccount}
             onUsePanelModel={handleUsePanelModel}
             panelLinkBusy={panelLinkBusy}
-            onSyncAllPanelAccounts={handleSyncAllPanelAccounts}
             onOpenProviders={() => openSettings("providers")}
             contextSnapshot={contextSnapshot}
             compressing={compressing}

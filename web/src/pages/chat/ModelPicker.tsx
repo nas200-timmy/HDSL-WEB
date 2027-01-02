@@ -62,7 +62,7 @@ function familyKey(source: string, family: string): string {
 
 /** 模型选择器：资源管理器式树，来源（盘符）→ 品牌（文件夹）→ 模型（文件）。 */
 export function ModelPicker({
-  groups, account, model, disabled, onPick, onManage, onAdd,
+  groups, account, model, disabled, onPick, onManage, onAdd, popupClassName, emptyLabel = "选择模型",
 }: {
   groups: ModelGroup[];
   account: string | null;
@@ -71,6 +71,10 @@ export function ModelPicker({
   onPick: (account: string, model: string) => void;
   onManage: () => void;
   onAdd: () => void;
+  /** 追加到弹层根节点的自定义类名（供嵌入方做换肤，不改变默认聊天样式）。 */
+  popupClassName?: string;
+  /** 未命中当前来源模型时触发器显示的文字。 */
+  emptyLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -184,7 +188,7 @@ export function ModelPicker({
         title={current ? `${current.id} · 上下文 ${current.capabilities.maxContext}` : "选择模型"}
       >
         <span className="chat-model-button-main">
-          <span className="chat-model-button-label">{current?.id ?? "选择模型"}</span>
+          <span className="chat-model-button-label">{current?.id ?? emptyLabel}</span>
           {currentGroup && <span className="chat-model-button-provider">{currentGroup.label}</span>}
         </span>
         <KeyboardArrowDownIcon size={14} />
@@ -194,7 +198,7 @@ export function ModelPicker({
         open={open}
         anchor={anchor.current}
         onClose={() => setOpen(false)}
-        className="chat-model-popup"
+        className={`chat-model-popup${popupClassName ? ` ${popupClassName}` : ""}`}
         repositionKey={layoutKey}
       >
         <div className="chat-model-popup-head">

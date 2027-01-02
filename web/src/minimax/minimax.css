@@ -713,58 +713,80 @@
 }
 .mm-pill-dropdown, .mm-context-meter{ position: relative; display: inline-flex; }
 
-/* 面板账户直接选用弹层 */
-.mm-panel-acct-trigger { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; font-size: 12.5px; color: var(--mm-text-secondary); white-space: nowrap; }
-.mm-root .mm-panel-acct-trigger:hover, .mm-root .mm-panel-acct-trigger.open { background: var(--mm-bg-hover); color: var(--mm-text); }
-.mm-panel-acct-menu { max-width: min(400px, 92vw); }
-.mm-panel-acct-pop { display: flex; flex-direction: column; width: 384px; max-width: min(384px, 92vw); max-height: min(62vh, 540px); overflow: hidden; }
-.mm-pap-head { padding: 12px 14px 8px; border-bottom: 1px solid var(--mm-border-light); }
-.mm-pap-title { font-size: 13.5px; font-weight: 600; color: var(--mm-text, #171717); }
-.mm-pap-sub { margin-top: 2px; font-size: 11.5px; line-height: 1.45; color: var(--mm-text-tertiary); }
-.mm-pap-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 10px; }
-.mm-pap-empty { padding: 10px 6px; font-size: 12.5px; line-height: 1.6; color: var(--mm-text-tertiary); }
-.mm-pap-account { border: 1px solid var(--mm-border-light); border-radius: 10px; padding: 9px 10px; background: var(--mm-bg, #fff); }
-.mm-pap-acct-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.mm-pap-acct-copy { min-width: 0; flex: 1; }
-.mm-pap-acct-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--mm-text); }
-.mm-pap-acct-sub { margin-top: 2px; font-size: 11px; color: var(--mm-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mm-pap-sync-btn { width: 26px; height: 26px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--mm-text-tertiary); }
-.mm-pap-sync-btn:hover { background: var(--mm-bg-hover); color: var(--mm-text); }
-.mm-pap-models { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.mm-pap-model-chip {
+/* 面板账户来源：直接复用面板 pages/chat/ModelPicker，覆盖成白色 / MiniMax 色板 */
+.mm-root .mm-panel-model-picker { display: inline-flex; align-items: center; min-width: 0; }
+.mm-root .mm-panel-model-picker .chat-model-button {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  min-height: 26px;
-  padding: 3px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--mm-border);
-  background: var(--mm-bg-secondary);
-  font-size: 11.5px;
-  line-height: 1.3;
-  color: var(--mm-text);
+  gap: 5px;
+  max-width: 210px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--mm-text-secondary);
+  font-size: 12.5px;
 }
-.mm-pap-model-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mm-pap-model-chip:hover { background: var(--mm-bg-hover); border-color: var(--mm-text-tertiary); }
-.mm-pap-model-chip.active { border-color: var(--mm-accent); background: var(--mm-accent-soft, rgba(0, 148, 252, 0.1)); color: var(--mm-accent); font-weight: 500; }
-.mm-pap-more { display: inline-flex; align-items: center; gap: 2px; min-height: 26px; padding: 3px 8px; font-size: 11.5px; color: var(--mm-accent); }
-.mm-pap-more svg { transform: rotate(90deg); }
-.mm-pap-more svg.up { transform: rotate(-90deg); }
-.mm-pap-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--mm-border-light); }
-.mm-pap-foot a { text-decoration: none; }
-.mm-account-menu {
-  bottom: calc(100% + 6px);
-  left: 8px;
-  right: 8px;
-  z-index: 115;
-  width: auto;
+.mm-root .mm-panel-model-picker .chat-model-button:hover:not(:disabled) { background: var(--mm-bg-hover); color: var(--mm-text); }
+.mm-root .mm-panel-model-picker .chat-model-button-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.mm-root .mm-panel-model-picker .chat-model-button-label { font-size: 12.5px; font-weight: 400; color: var(--mm-text); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-root .mm-panel-model-picker .chat-model-button-provider { font-size: 11px; color: var(--mm-text-tertiary); max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mm-panel-tree-popup, .mm-panel-tree-popup *, .mm-panel-tree-popup *::before, .mm-panel-tree-popup *::after { box-sizing: border-box; }
+.mm-panel-tree-popup button {
+  border: 0;
+  outline: none;
+  background-color: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mm-panel-tree-popup button:disabled { cursor: not-allowed; opacity: 0.5; }
+.popup-menu.mm-panel-tree-popup {
+  box-sizing: border-box;
+  width: 380px;
+  max-width: calc(100vw - 16px);
+  background: #ffffff;
+  color: #171717;
+  border: 1px solid rgba(10, 10, 10, 0.09);
+  border-radius: 14px;
   padding: 6px;
+  box-shadow: 0 10px 36px rgba(10, 10, 10, 0.14);
 }
-.mm-rail .mm-account-menu { left: calc(100% + 6px); right: auto; bottom: 8px; width: 236px; }
-.mm-account-menu .mm-am-item { text-decoration: none; color: var(--mm-text); white-space: nowrap; }
-.mm-account-menu .mm-am-head { padding-bottom: 8px; margin-bottom: 2px; border-bottom: 1px solid var(--mm-border-light); }
-.mm-account-menu .mm-am-sub { font-weight: 400; margin-top: 2px; }
+.mm-panel-tree-popup .chat-model-popup-head input { outline: none; border: 0; }
+.mm-panel-tree-popup .chat-model-popup-head { background: #fafafa; border-bottom: 1px solid rgba(10, 10, 10, 0.07); border-radius: 8px; color: #666666; margin-bottom: 4px; }
+.mm-panel-tree-popup .chat-model-popup-head input { background: transparent; color: #171717; }
+.mm-panel-tree-popup .chat-model-popup-list { background: #ffffff; }
+.mm-panel-tree-popup .chat-model-tree-row { color: #171717; border-radius: 8px; }
+.mm-panel-tree-popup .chat-model-tree-family { color: #4a4a4a; }
+.mm-panel-tree-popup .chat-model-tree-toggle { color: inherit; }
+.mm-panel-tree-popup .chat-model-tree-toggle:hover { background: #f5f5f5; color: #171717; }
+.mm-panel-tree-popup .chat-model-popup-chevron { color: #666666; }
+.mm-panel-tree-popup .chat-model-popup-count { background: #f0f0f0; color: #666666; }
+.mm-panel-tree-popup .chat-model-popup-provider-hide { color: #999999; }
+.mm-panel-tree-popup .chat-model-popup-provider-hide:hover { background: #f5f5f5; color: #171717; }
+.mm-panel-tree-popup .chat-model-popup-item { background: transparent; color: #171717; border-radius: 8px; }
+.mm-panel-tree-popup .chat-model-popup-item:hover { background: #f5f5f5; color: #171717; }
+.mm-panel-tree-popup .chat-model-popup-item.selected { background: rgba(0, 148, 252, 0.1); color: #0077d9; }
+.mm-panel-tree-popup .chat-model-popup-id { color: #171717; }
+.mm-panel-tree-popup .chat-model-popup-item.selected .chat-model-popup-id { color: #0077d9; }
+.mm-panel-tree-popup .chat-cap-badge { background: #f0f0f0; color: #4a4a4a; }
+.mm-panel-tree-popup .chat-cap-badge.vision { background: #e8f3ff; color: #0077d9; }
+.mm-panel-tree-popup .chat-cap-badge.reasoning { background: #f3efff; color: #6b4fc4; }
+.mm-panel-tree-popup .chat-cap-badge.tools { background: #eaf8f0; color: #16803c; }
+.mm-panel-tree-popup .chat-cap-badge.files { background: #fff4e5; color: #b45309; }
+.mm-panel-tree-popup .chat-cap-badge.unknown { display: none; }
+.mm-panel-tree-popup .chat-model-popup-empty { color: #666666; }
+.mm-panel-tree-popup .chat-model-popup-hidden { border-top: 1px solid rgba(10, 10, 10, 0.07); }
+.mm-panel-tree-popup .chat-model-popup-hidden-toggle { background: transparent; color: #666666; }
+.mm-panel-tree-popup .chat-model-popup-hidden-toggle:hover { background: #f5f5f5; }
+.mm-panel-tree-popup .chat-model-popup-hidden-row { color: #333333; }
+.mm-panel-tree-popup .chat-model-popup-hidden-row button { background: transparent; color: #0094fc; }
+.mm-panel-tree-popup .chat-model-popup-foot { background: #ffffff; border-top: 1px solid rgba(10, 10, 10, 0.07); }
+.mm-panel-tree-popup .chat-model-popup-foot button { background: transparent; color: #4a4a4a; border-radius: 8px; }
+.mm-panel-tree-popup .chat-model-popup-foot button:hover { background: #f5f5f5; color: #171717; }
+
 .mm-pill-menu { bottom: 36px; left: 0; min-width: 170px; max-width: 300px; padding: 5px; max-height: 340px; overflow-y: auto; }
 .mm-option-list { display: flex; flex-direction: column; gap: 1px; }
 .mm-option-item, .mm-pill-option {

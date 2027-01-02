@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "../store";
-import type { ContextSnapshot, ModelInfo, ModelProviderRef, PanelAccountOption } from "./types";
+import type { ContextSnapshot, ModelInfo } from "./types";
+import type { ModelGroup } from "../pages/chat/ModelPicker";
 import { PillDropdown } from "./MinimaxUi";
 import { ContextMeter, type LastCompactionSummary } from "./ContextMeter";
 import { MinimaxPanelAccounts } from "./MinimaxPanelAccounts.tsx";
@@ -50,17 +51,15 @@ interface Props {
   onPermissionModeChange: (mode: string) => void;
   onSelectModel: (m: ModelInfo, extra?: Record<string, unknown>) => Promise<void>;
   onSelectContextLimit?: (m: ModelInfo, limit: number) => Promise<void>;
-  panelAccounts: PanelAccountOption[];
-  providers: ModelProviderRef[];
-  panelLinks: Record<string, string>;
+  /** 面板账户来源：走面板那套 ModelPicker 树（来源→家族→模型）。 */
+  panelModelGroups: ModelGroup[];
+  panelModelGroup: string | null;
+  panelModelId: string | null;
   accountLoggedIn: boolean | null;
-  /** 把一个面板账号接入当前实例（密钥只在后端流转）。 */
-  onLinkPanelAccount: (accountKey: string) => Promise<void>;
   /** 点选面板账户的模型：未接入自动同步并切换选中模型。 */
   onUsePanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
-  /** 面板账号正在接入 / 同步。 */
+  /** 面板账号正在接入 / 切换。 */
   panelLinkBusy: boolean;
-  onSyncAllPanelAccounts: () => Promise<void>;
   onOpenProviders: () => void;
   contextSnapshot: ContextSnapshot | null;
   compressing: boolean;
@@ -432,16 +431,12 @@ export function MinimaxComposer(props: Props) {
             />
 
             <MinimaxPanelAccounts
-              panelAccounts={props.panelAccounts}
-              providers={props.providers}
-              panelLinks={props.panelLinks}
+              groups={props.panelModelGroups}
+              activeGroup={props.panelModelGroup}
+              activeModel={props.panelModelId}
               busy={props.panelLinkBusy}
-              onLink={props.onLinkPanelAccount}
               onUseModel={props.onUsePanelModel}
-              onSyncAll={props.onSyncAllPanelAccounts}
               onManage={props.onOpenProviders}
-              activeProviderId={props.currentModel?.providerId}
-              activeModelId={props.currentModel?.modelId}
             />
 
             <WebuiModelPicker
