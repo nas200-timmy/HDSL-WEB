@@ -21,6 +21,17 @@ import { createMinimaxApi, MinimaxApiError } from "./api";
 import { extractLoginDescriptor } from "./loginFlow";
 import { classifyCompactionError, formatContextWindowLabel, formatTokenCount, snapshotFromMessages } from "./contextUsage";
 import {
+  classifyAdmissionFailure,
+  describeTurnError,
+  enqueueBody,
+  extractErrorKey,
+  friendlyAdmissionError,
+  pausedQueueBody,
+  parseQueueSnapshot,
+  readSessionRunning,
+  type QueueSnapshotView,
+} from "./submissionModel";
+import {
   bool,
   isAccountLoggedIn,
   normalizeAccount,
@@ -183,6 +194,10 @@ function listFrom(raw: unknown, keys: string[]): Record<string, unknown>[] {
   return [];
 }
 
+function makeClientRequestId(): string {
+  return `mm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /** 单个会话的历史分页状态：服务端只返回最新一页，更早的靠 nextCursor 往前翻。 */
 interface HistoryState {
   hasMore: boolean;
@@ -231,6 +246,14 @@ export function MinimaxWorkbench() {
   const [sending, setSending] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const compressingRef = useRef(false);
+  const sendingRef = useRef(false);
+  const [queueBySession, setQueueBySession] = useState<Record<string, QueueSnapshotView>>({});
+  const queueBySessionRef = useRef<Record<string, QueueSnapshotView>>({});
+  const [sendErrorBySession, setSendErrorBySession] = useState<Record<string, string>>({});
+  const [recoveringBySession, setRecoveringBySession] = useState<Record<string, boolean>>({});
+  const [pausedPrompt, setPausedPrompt] = useState<{ sessionId: string; body: Record<string, unknown>; payload: ComposerSendPayload } | null>(null);
+  const [pausedChoiceBusy, setPausedChoiceBusy] = useState(false);
+  const [composerClearToken, setComposerClearToken] = useState(0);
   const [lastCompactionBySession, setLastCompactionBySession] = useState<Record<string, LastCompactionSummary>>({});
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
@@ -357,9 +380,13 @@ export function MinimaxWorkbench() {
       const list = listFrom(r, ["sessions", "items"]).map(normalizeSession).filter((s) => s.sessionId);
       if (mountedRef.current) {
         setSessions(list);
-        const nextRunning: Record<string, boolean> = { ...runningIdsRef.current };
+        const nextRunning: Record<string, boolean> = {};
         for (const s of list) {
-          if (s.running) nextRunning[s.sessionId] = true;
+          const localActive = promptControllersRef.current.has(s.sessionId) && runningIdsRef.current[s.sessionId] === true;
+          nextRunning[s.sessionId] = Boolean(s.running) || localActive;
+        }
+        for (const [id, v] of Object.entries(runningIdsRef.current)) {
+          if (!(id in nextRunning)) nextRunning[id] = v;
         }
         runningIdsRef.current = nextRunning;
         setRunningIds(nextRunning);
@@ -633,10 +660,71 @@ export function MinimaxWorkbench() {
       .catch(() => {});
   }, [instanceId]);
 
-  // 切换会话时加载该会话的消息；草稿态清空输入区（草稿保留在组件内）。
+  const setSendError = useCallback((sid: string, message: string) => {
+    setSendErrorBySession((prev) => {
+      if (!message) {
+        if (!(sid in prev)) return prev;
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      }
+      if (prev[sid] === message) return prev;
+      return { ...prev, [sid]: message };
+    });
+  }, []);
+
+  const setRecovering = useCallback((sid: string, value: boolean) => {
+    setRecoveringBySession((prev) => (Boolean(prev[sid]) === value ? prev : { ...prev, [sid]: value }));
+  }, []);
+
+  const refreshQueue = useCallback(async (sid: string): Promise<QueueSnapshotView | null> => {
+    if (!sid) return null;
+    try {
+      const r = await api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/queue`);
+      const snap = parseQueueSnapshot(r);
+      queueBySessionRef.current = { ...queueBySessionRef.current, [sid]: snap };
+      if (mountedRef.current) setQueueBySession(queueBySessionRef.current);
+      return snap;
+    } catch {
+      return null;
+    }
+  }, [api]);
+
+  const reconcileDisconnectedTurn = useCallback((sid: string) => {
+    const delays = [1500, 4000, 10000];
+    delays.forEach((ms, idx) => {
+      window.setTimeout(() => {
+        void (async () => {
+          try {
+            const r = await api.get("/minimax-desktop/api/v1/agent/mavis/session", { limit: 100, include_archived: true });
+            const running = readSessionRunning(r, sid);
+            if (running === false || (idx === delays.length - 1 && running !== true)) {
+              markRunning(sid, false);
+              setRecovering(sid, false);
+              void loadMessages(sid, true);
+              void refreshQueue(sid);
+            } else {
+              void loadMessages(sid);
+            }
+          } catch {
+            if (idx === delays.length - 1) {
+              markRunning(sid, false);
+              setRecovering(sid, false);
+              void loadMessages(sid, true);
+            }
+          }
+        })();
+      }, ms);
+    });
+  }, [api, loadMessages, markRunning, refreshQueue, setRecovering]);
+
+  // 切换会话时加载该会话的消息与队列快照；草稿保留在 drafts 内。
   useEffect(() => {
-    if (activeSessionId) void loadMessages(activeSessionId);
-  }, [activeSessionId, loadMessages]);
+    if (activeSessionId) {
+      void loadMessages(activeSessionId);
+      void refreshQueue(activeSessionId);
+    }
+  }, [activeSessionId, loadMessages, refreshQueue]);
 
   // 全局事件流（带重连与退避）+ 6 秒兜底轮询。
   useEffect(() => {
@@ -649,21 +737,31 @@ export function MinimaxWorkbench() {
       const sid = str(p.session_id ?? p.sessionId);
       switch (type) {
         case "session.start":
-          if (sid) markRunning(sid, true);
+          if (sid) {
+            markRunning(sid, true);
+            setSendError(sid, "");
+            setRecovering(sid, false);
+            void refreshQueue(sid);
+          }
           break;
         case "session.finish":
         case "session.abort":
         case "session.error": {
           if (sid) {
             markRunning(sid, false);
+            setRecovering(sid, false);
             window.setTimeout(() => {
               void loadMessages(sid, true);
+              void refreshQueue(sid);
               if (type === "session.error") void loadPermissions();
             }, 250);
           }
           if (type === "session.error") {
             const errMsg = str(p.error, "模型调用出错");
-            if (errMsg) toast("error", errMsg.slice(0, 240));
+            if (errMsg) {
+              if (sid) setSendError(sid, errMsg);
+              toast("error", errMsg.slice(0, 240));
+            }
           }
           scheduleSessionsReload();
           break;
@@ -693,6 +791,7 @@ export function MinimaxWorkbench() {
           void loadModels();
           break;
         default:
+          if (sid && type.toLowerCase().includes("queue")) void refreshQueue(sid);
           break;
       }
     };
@@ -768,6 +867,9 @@ export function MinimaxWorkbench() {
         if (active && runningIdsRef.current[active]) {
           void loadMessages(active);
         }
+        if (active && (runningIdsRef.current[active] || (queueBySessionRef.current[active]?.items.length ?? 0) > 0)) {
+          void refreshQueue(active);
+        }
       })();
     }, 2500);
 
@@ -776,7 +878,7 @@ export function MinimaxWorkbench() {
       if (eventAbortRef.current === controller) eventAbortRef.current = null;
       window.clearInterval(pollTimer);
     };
-  }, [phase, api, loadAccount, loadModels, loadPermissions, loadSessions, loadMessages, markRunning, normalizeStatusAndCache, handleQuestionnaireEvent]);
+  }, [phase, api, loadAccount, loadModels, loadPermissions, loadSessions, loadMessages, markRunning, normalizeStatusAndCache, handleQuestionnaireEvent, refreshQueue, setSendError, setRecovering]);
 
 
   const [sessionPicks, setSessionPicks] = useState<Record<string, { providerId: string; modelId: string; displayName: string }>>(
@@ -875,60 +977,153 @@ export function MinimaxWorkbench() {
   const attachmentsToUpstream = (p: ComposerSendPayload): Record<string, unknown>[] | undefined =>
     attachmentsToUpstreamPayload(p.attachments);
 
-  const runPromptStream = useCallback((sid: string, body: Record<string, unknown>, pendingId?: string) => {
-    if (promptControllersRef.current.has(sid)) {
-      // 已有流在跑时改为排队，不重复起两个并发的 SendMessage。
-      const content = str(body.content);
-      void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/queue`, {
-        content,
-        model: body.model,
-        attachments: body.attachments,
-      }).then(() => toast("info", "当前回合尚未结束，已加入队列")).catch((e: Error) => toast("error", e.message));
-      return;
-    }
-    const controller = new AbortController();
-    promptControllersRef.current.set(sid, controller);
-    markRunning(sid, true);
+  const removeBubble = useCallback((sid: string, id?: string) => {
+    if (id) updateCache(sid, (items) => items.filter((m) => m.id !== id));
+  }, [updateCache]);
 
-    void (async () => {
-      try {
-        await api.streamSse(
-          "POST",
-          `/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`,
-          body,
-          { _mavis_stream_scope: `turn-${Date.now()}` },
-          controller.signal,
-          (raw) => {
-            const action = interpretSseData(raw);
-            if (action.kind === "chunk") {
-              updateCache(sid, (items) => applyStreamChunk(items, action.chunk));
-            } else if (action.kind === "complete") {
-              updateCache(sid, (items) => applyCompleteMessage(items, action.message));
-            } else if (action.kind === "status" && !action.running) {
-              markRunning(sid, false);
-            } else if (action.kind === "done") {
-              markRunning(sid, false);
-            }
-          },
-        );
-      } catch (e) {
-        if (!controller.signal.aborted) {
-          toast("error", (e as Error).message || "消息发送失败");
-          // 发送失败：撤掉这次乐观插入的气泡，别让它一直挂在时间线上。
-          if (pendingId) updateCache(sid, (items) => items.filter((m) => m.id !== pendingId));
-        }
-      } finally {
-        if (promptControllersRef.current.get(sid) === controller) {
-          promptControllersRef.current.delete(sid);
-          markRunning(sid, false);
+  const saveDraftKey = useCallback((key: string, text: string) => {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      if (text) next[key] = text;
+      else delete next[key];
+      writeDrafts(instanceId, next);
+      return next;
+    });
+  }, [instanceId]);
+
+  const enqueueIntoQueue = useCallback(async (sid: string, input: { content: string; attachments?: Record<string, unknown>[] }) => {
+    await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/queue`, enqueueBody({
+      content: input.content || "请查看我上传的附件。",
+      model: modelSelectionBody(),
+      attachments: input.attachments,
+      clientRequestId: makeClientRequestId(),
+    }));
+    await refreshQueue(sid);
+  }, [api, modelSelectionBody, refreshQueue]);
+
+  type TurnSubmitOutcome = { kind: "accepted" } | { kind: "queued" } | { kind: "paused" } | { kind: "failed"; message: string };
+
+  // 发起一次 SendMessage 流：第一帧到达（服务端 open marker / 已受理）即视为回合建立并返回 accepted；
+  // 建流前失败（409 队列暂停 / 忙 / 压缩中、网络或 HTTP 错误）绝不静默重试，分类交回上层处理。
+  const requestTurn = useCallback((sid: string, body: Record<string, unknown>, pendingId?: string): Promise<TurnSubmitOutcome> => {
+    const openStream = (): Promise<{ kind: "accepted" }> => new Promise((resolve, reject) => {
+      const controller = new AbortController();
+      promptControllersRef.current.set(sid, controller);
+      let admitted = false;
+      let sawDone = false;
+      let terminalReceived = false;
+      let queueFallback = false;
+      let turnError = "";
+
+      const afterAdmittedEnd = () => {
+        if (controller.signal.aborted) {
           void loadMessages(sid, true);
+        } else if (turnError) {
+          setSendError(sid, turnError);
+          toast("error", turnError.slice(0, 200));
+          void loadMessages(sid, true);
+        } else if (!sawDone && !terminalReceived) {
+          // Java 桥在底层流异常中断时也只会正常结束 HTTP 200：没有 [DONE] 或终态帧不能当完成。
+          setRecovering(sid, true);
+          void loadMessages(sid);
+          reconcileDisconnectedTurn(sid);
+        } else {
+          void loadMessages(sid, true);
+        }
+        if (queueFallback) void refreshQueue(sid);
+      };
+
+      void (async () => {
+        try {
+          await api.streamSse(
+            "POST",
+            `/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`,
+            body,
+            { _mavis_stream_scope: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` },
+            controller.signal,
+            (raw) => {
+              if (!admitted) {
+                admitted = true;
+                markRunning(sid, true);
+                resolve({ kind: "accepted" });
+              }
+              const action = interpretSseData(raw);
+              if (action.kind === "chunk") {
+                updateCache(sid, (items) => applyStreamChunk(items, action.chunk));
+              } else if (action.kind === "complete") {
+                updateCache(sid, (items) => applyCompleteMessage(items, action.message));
+              } else if (action.kind === "status") {
+                if (action.errorMessage !== undefined || action.errorCode !== undefined) {
+                  const friendly = describeTurnError({
+                    message: action.errorMessage,
+                    errorDetail: action.errorDetail,
+                    errorCode: action.errorCode,
+                    errorSource: action.errorSource,
+                  });
+                  if (friendly) turnError = friendly;
+                }
+                if (!action.running) {
+                  terminalReceived = true;
+                  markRunning(sid, false);
+                } else {
+                  markRunning(sid, true);
+                }
+              } else if (action.kind === "queue-fallback") {
+                queueFallback = true;
+                removeBubble(sid, pendingId);
+                toast("info", "当前回合无法直接接收，消息已转入执行队列");
+                void refreshQueue(sid);
+              } else if (action.kind === "done") {
+                sawDone = true;
+                markRunning(sid, false);
+              }
+            },
+          );
+          if (!admitted) {
+            reject(new MinimaxApiError(0, "后端未返回任何执行流数据，消息未被接收", "empty_stream"));
+            return;
+          }
+          afterAdmittedEnd();
+        } catch (e) {
+          if (!admitted) {
+            reject(e);
+            return;
+          }
+          if (!controller.signal.aborted) afterAdmittedEnd();
+        } finally {
+          if (promptControllersRef.current.get(sid) === controller) {
+            promptControllersRef.current.delete(sid);
+          }
+          if (admitted && (sawDone || terminalReceived || controller.signal.aborted)) {
+            markRunning(sid, false);
+          }
           void loadSessions();
           void loadModels();
           void loadPermissions();
         }
+      })();
+    });
+
+    return openStream().catch(async (e: unknown): Promise<TurnSubmitOutcome> => {
+      if ((e as Error)?.name === "AbortError") return { kind: "failed", message: "" };
+      const status = e instanceof MinimaxApiError ? e.status : undefined;
+      const code = (e instanceof MinimaxApiError && e.code) ? e.code : extractErrorKey(e);
+      const msg = (e as Error)?.message || String(e);
+      const action = classifyAdmissionFailure(status, code, msg);
+      if (action === "queue") {
+        try {
+          const attachments = Array.isArray(body.attachments) ? (body.attachments as Record<string, unknown>[]) : undefined;
+          await enqueueIntoQueue(sid, { content: str(body.content), attachments });
+          removeBubble(sid, pendingId);
+          return { kind: "queued" };
+        } catch (qe) {
+          return { kind: "failed", message: `直接发送被拒且排队失败：${(qe as Error).message || msg}` };
+        }
       }
-    })();
-  }, [api, loadMessages, loadModels, loadPermissions, loadSessions, markRunning, updateCache]);
+      if (action === "paused-prompt") return { kind: "paused" };
+      return { kind: "failed", message: friendlyAdmissionError(status, code, msg) };
+    });
+  }, [api, enqueueIntoQueue, loadMessages, loadModels, loadPermissions, loadSessions, markRunning, reconcileDisconnectedTurn, refreshQueue, removeBubble, setRecovering, setSendError, updateCache]);
 
   const ensureServerReady = useCallback(async () => {
     if (phaseRef.current === "ready") return true;
@@ -937,10 +1132,13 @@ export function MinimaxWorkbench() {
   }, [startRuntime]);
 
   const handleSend = async (p: ComposerSendPayload): Promise<boolean> => {
+    if (sendingRef.current) return false;
+    sendingRef.current = true;
     setSending(true);
     try {
       await ensureServerReady();
       let sid = activeSessionId;
+      let createdSession = false;
       if (!sid) {
         const ws = (draftWorkspace || serverStatus?.workspace || "").trim();
         if (!ws) {
@@ -954,61 +1152,142 @@ export function MinimaxWorkbench() {
         }));
         sid = str(created.session_id ?? created.sessionId ?? rec(created.session).session_id);
         if (!sid) throw new Error("创建会话未返回 session_id");
+        createdSession = true;
         setActiveSessionId(sid);
         void loadSessions();
       }
+      const content = p.text.trim() ? p.text : "请查看我上传的附件。";
       const body: Record<string, unknown> = {
-        content: p.text.trim() ? p.text : "请查看我上传的附件。",
+        content,
         permission_mode: permissionMode,
       };
       const model = modelSelectionBody();
       if (model) body.model = model;
       const attachments = attachmentsToUpstream(p);
       if (attachments) body.attachments = attachments;
-      const pendingId = appendPendingUserMessage(sid, p);
-      runPromptStream(sid, body, pendingId);
-      return true;
+
+      setSendError(sid, "");
+
+      // 对齐上游 admission：已知当前会话有活动回合时直接走队列，不再拿 /message 撞 409。
+      if (runningIdsRef.current[sid] || promptControllersRef.current.has(sid)) {
+        try {
+          await enqueueIntoQueue(sid, { content, attachments });
+          toast("info", "当前回合执行中，已加入执行队列");
+          return true;
+        } catch (qe) {
+          const msg = "加入队列失败：" + ((qe as Error).message || "未知错误");
+          setSendError(sid, msg);
+          toast("error", msg.slice(0, 180));
+          if (createdSession) saveDraftKey(sid, p.text);
+          return false;
+        }
+      }
+
+      const pendingId = appendPendingUserMessage(sid, { ...p, text: content });
+      const outcome = await requestTurn(sid, body, pendingId);
+      if (outcome.kind === "accepted") return true;
+      if (outcome.kind === "queued") {
+        toast("info", "当前回合尚未结束，已加入执行队列");
+        return true;
+      }
+      removeBubble(sid, pendingId);
+      if (outcome.kind === "paused") {
+        setPausedPrompt({ sessionId: sid, body, payload: { ...p, text: content } });
+        if (createdSession) saveDraftKey(sid, p.text);
+        return false;
+      }
+      if (outcome.message) {
+        setSendError(sid, outcome.message);
+        toast("error", outcome.message.slice(0, 180));
+      }
+      if (createdSession) saveDraftKey(sid, p.text);
+      return false;
     } catch (e) {
       toast("error", (e as Error).message || "发送失败");
       return false;
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
 
-  const handleQueue = async (p: ComposerSendPayload) => {
-    if (!activeSessionId) return;
+  const resolvePausedPrompt = async (choice: "keep" | "clear") => {
+    const pp = pausedPrompt;
+    if (!pp || pausedChoiceBusy) return;
+    setPausedChoiceBusy(true);
+    sendingRef.current = true;
+    setSending(true);
+    setPausedPrompt(null);
+    setSendError(pp.sessionId, "");
+    const body = { ...pp.body, ...pausedQueueBody(choice) };
+    const pendingId = appendPendingUserMessage(pp.sessionId, pp.payload);
     try {
-      await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/queue`, {
-        content: p.text.trim() ? p.text : "请查看我上传的附件。",
-        model: modelSelectionBody(),
-        attachments: attachmentsToUpstream(p),
-      });
-      appendPendingUserMessage(activeSessionId, p);
-      toast("info", "已加入执行队列");
-    } catch (e) {
-      toast("error", (e as Error).message);
+      const outcome = await requestTurn(pp.sessionId, body, pendingId);
+      if (outcome.kind === "accepted" || outcome.kind === "queued") {
+        saveDraftKey(pp.sessionId, "");
+        setComposerClearToken((t) => t + 1);
+        if (outcome.kind === "queued") toast("info", "已加入执行队列");
+        return;
+      }
+      removeBubble(pp.sessionId, pendingId);
+      if (outcome.kind === "paused") {
+        setPausedPrompt(pp);
+      } else if (outcome.message) {
+        setSendError(pp.sessionId, outcome.message);
+        toast("error", outcome.message.slice(0, 180));
+      }
+    } finally {
+      setPausedChoiceBusy(false);
+      sendingRef.current = false;
+      setSending(false);
     }
   };
 
-  const handleSteer = async (p: ComposerSendPayload) => {
-    if (!activeSessionId) return;
+  const handleQueue = async (p: ComposerSendPayload): Promise<boolean> => {
+    if (!activeSessionId) return false;
     try {
-      const q = await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/queue`, {
+      await enqueueIntoQueue(activeSessionId, {
         content: p.text.trim() ? p.text : "请查看我上传的附件。",
-        model: modelSelectionBody(),
         attachments: attachmentsToUpstream(p),
       });
-      appendPendingUserMessage(activeSessionId, p);
+      toast("info", "已加入执行队列");
+      return true;
+    } catch (e) {
+      const msg = "排队失败：" + ((e as Error).message || "未知错误");
+      setSendError(activeSessionId, msg);
+      toast("error", msg);
+      return false;
+    }
+  };
+
+  const handleSteer = async (p: ComposerSendPayload): Promise<boolean> => {
+    if (!activeSessionId) return false;
+    const content = p.text.trim() ? p.text : "请查看我上传的附件。";
+    try {
+      const q = await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/queue`, enqueueBody({
+        content,
+        model: modelSelectionBody(),
+        attachments: attachmentsToUpstream(p),
+        clientRequestId: makeClientRequestId(),
+      }));
       const itemId = str(rec(q).item_id ?? rec(q).itemId);
       if (itemId) {
-        await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/steer`, { queue_item_id: itemId });
-        toast("info", "已插话给当前任务");
+        try {
+          await api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(activeSessionId)}/steer`, { queue_item_id: itemId });
+          toast("info", "已插话给当前任务");
+        } catch {
+          toast("info", "已加入队列（插话未立即生效，将在回合间隙执行）");
+        }
       } else {
-        toast("info", "已加入队列");
+        toast("info", "已加入执行队列");
       }
+      await refreshQueue(activeSessionId);
+      return true;
     } catch (e) {
-      toast("error", (e as Error).message);
+      const msg = "发送失败：" + ((e as Error).message || "未知错误");
+      setSendError(activeSessionId, msg);
+      toast("error", msg);
+      return false;
     }
   };
 
@@ -1021,8 +1300,11 @@ export function MinimaxWorkbench() {
         // 本地同时断开该会话的 SendMessage 消费流（服务端回合状态仍由 abort 接口终止）。
         promptControllersRef.current.get(sid)?.abort();
         markRunning(sid, false);
-        window.setTimeout(() => void loadMessages(sid, true), 300);
-        toast("info", "已发送停止指令");
+        window.setTimeout(() => {
+          void loadMessages(sid, true);
+          void refreshQueue(sid);
+        }, 300);
+        toast("info", "已发送停止指令（队列如有剩余项会暂停，可在发送下条消息时继续）");
       } catch (e) {
         toast("error", (e as Error).message);
       }
@@ -1682,7 +1964,52 @@ export function MinimaxWorkbench() {
             onLoadOlder={() => { if (activeSessionId) void loadOlderMessages(activeSessionId); }}
             onForkMessage={handleForkMessage}
             onRewindMessage={(m) => setRewindTarget(m)}
+            onFillComposer={(text) => {
+              setComposerText(text);
+              window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".mm-textarea")?.focus(), 50);
+            }}
           />
+
+          {activeSessionId && sendErrorBySession[activeSessionId] && (
+            <div className="mm-docks-anchor">
+              <div className="mm-send-banner is-error" role="alert">
+                <span className="mm-send-banner-text">{sendErrorBySession[activeSessionId]}</span>
+                <button type="button" className="mm-icon-act" aria-label="关闭提示" title="关闭提示" onClick={() => setSendError(activeSessionId, "")}>
+                  <CloseIcon size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeSessionId && recoveringBySession[activeSessionId] && (
+            <div className="mm-docks-anchor">
+              <div className="mm-send-banner is-info">
+                <span className="mm-row-spinner sm" />
+                <span className="mm-send-banner-text">连接中断，正在从服务端同步会话进度…</span>
+              </div>
+            </div>
+          )}
+
+          {activeSessionId && queueBySession[activeSessionId] && (queueBySession[activeSessionId].paused || queueBySession[activeSessionId].items.length > 0) && (
+            <div className="mm-docks-anchor">
+              <div className={`mm-queue-bar${queueBySession[activeSessionId].paused ? " is-paused" : ""}`}>
+                <span className="mm-queue-bar-title">
+                  {queueBySession[activeSessionId].paused
+                    ? `队列已暂停 · ${queueBySession[activeSessionId].pendingCount || queueBySession[activeSessionId].items.length} 条待执行`
+                    : `队列中 ${queueBySession[activeSessionId].pendingCount || queueBySession[activeSessionId].items.length} 条消息`}
+                </span>
+                {queueBySession[activeSessionId].items[0]?.content && (
+                  <span className="mm-queue-bar-preview" title={queueBySession[activeSessionId].items[0].content}>
+                    {queueBySession[activeSessionId].items[0].content}
+                  </span>
+                )}
+                {queueBySession[activeSessionId].paused && (
+                  <span className="mm-queue-bar-hint">发送下一条消息时可选择保留或清空队列继续</span>
+                )}
+                <button type="button" className="mm-link-btn" onClick={() => { setRightTab("tasks"); setRightOpen(true); }}>查看队列</button>
+              </div>
+            </div>
+          )}
 
           {(permissions.length > 0 || questions.length > 0) && (
             <div className="mm-docks-anchor">
@@ -1718,6 +2045,7 @@ export function MinimaxWorkbench() {
             onSend={handleSend}
             onQueue={handleQueue}
             onSteer={handleSteer}
+            clearToken={composerClearToken}
             onStop={handleStop}
             onCompress={handleCompress}
             isDraft={!activeSessionId}
@@ -1740,6 +2068,7 @@ export function MinimaxWorkbench() {
         onClose={() => setRightOpen(false)}
         api={api}
         sessionId={activeSessionId}
+        onQueueChanged={() => { if (activeSessionId) void refreshQueue(activeSessionId); }}
       />
       </div>
 
@@ -1750,8 +2079,10 @@ export function MinimaxWorkbench() {
         api={api}
         status={serverStatus}
         isDark={theme.isDark}
+        account={account}
         running={anyRunning}
         panelLinks={panelLinks}
+        onOpenLogin={() => { setSettingsOpen(false); setLoginModalOpen(true); }}
         onRegionChange={async (region) => {
           if (blockIfRunning("切换区服")) return;
           try {
@@ -1786,6 +2117,35 @@ export function MinimaxWorkbench() {
         }}
         onModelsChanged={async () => { await loadModels(); await loadProviders(); }}
       />
+
+      <MmModal
+        open={Boolean(pausedPrompt)}
+        title="会话队列已暂停"
+        onClose={() => { if (!pausedChoiceBusy) setPausedPrompt(null); }}
+        closeOnBackdrop={false}
+        footer={
+          <>
+            <button type="button" className="mm-btn mm-btn-ghost" disabled={pausedChoiceBusy} onClick={() => setPausedPrompt(null)}>
+              取消（保留输入内容）
+            </button>
+            <button type="button" className="mm-btn mm-btn-secondary" disabled={pausedChoiceBusy} onClick={() => void resolvePausedPrompt("keep")}>
+              {pausedChoiceBusy ? "发送中…" : "保留队列并发送"}
+            </button>
+            <button type="button" className="mm-btn mm-btn-danger" disabled={pausedChoiceBusy} onClick={() => void resolvePausedPrompt("clear")}>
+              清空队列并发送
+            </button>
+          </>
+        }
+      >
+        <div className="mm-confirm-text">
+          之前手动停止任务或回合执行失败，上游暂停了这个会话的消息队列。此时直接发送会被服务端拒绝（local_session_queue_paused），请选择继续方式：
+          <ul className="mm-paused-help">
+            <li><b>保留队列并发送</b>：恢复队列自动出队，新消息一并排队执行。</li>
+            <li><b>清空队列并发送</b>：先清掉队列里积压的旧消息，只执行当前这条。</li>
+            <li><b>取消</b>：不发送，输入框里的内容原样保留。</li>
+          </ul>
+        </div>
+      </MmModal>
 
       <MmModal
         open={loginModalOpen}

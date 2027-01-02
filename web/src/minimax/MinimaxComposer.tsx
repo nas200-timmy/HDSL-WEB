@@ -67,8 +67,10 @@ interface Props {
   text: string;
   onTextChange: (v: string) => void;
   onSend: (p: ComposerSendPayload) => Promise<boolean>;
-  onQueue: (p: ComposerSendPayload) => Promise<void>;
-  onSteer: (p: ComposerSendPayload) => Promise<void>;
+  onQueue: (p: ComposerSendPayload) => Promise<boolean>;
+  onSteer: (p: ComposerSendPayload) => Promise<boolean>;
+  /** 外部确认已发送（如暂停队列弹窗里重发成功）时递增，用来清掉输入区附件条。 */
+  clearToken?: number;
   onStop: () => void;
   onCompress: () => void;
   isDraft: boolean;
@@ -113,6 +115,15 @@ export function MinimaxComposer(props: Props) {
     el.style.height = "auto";
     el.style.height = Math.min(180, Math.max(52, el.scrollHeight)) + "px";
   }, [props.text]);
+
+  const prevClearTokenRef = useRef(props.clearToken ?? 0);
+  useEffect(() => {
+    const t = props.clearToken ?? 0;
+    if (t !== prevClearTokenRef.current) {
+      prevClearTokenRef.current = t;
+      setAttachments([]);
+    }
+  }, [props.clearToken]);
 
   useEffect(() => {
     if (!plusOpen) return;
@@ -236,15 +247,15 @@ export function MinimaxComposer(props: Props) {
   const submitQueue = async () => {
     const payload = makePayload();
     if (!payload) return;
-    await props.onQueue(payload);
-    clearInput();
+    const ok = await props.onQueue(payload);
+    if (ok) clearInput();
   };
 
   const submitSteer = async () => {
     const payload = makePayload();
     if (!payload) return;
-    await props.onSteer(payload);
-    clearInput();
+    const ok = await props.onSteer(payload);
+    if (ok) clearInput();
   };
 
   const chooseModel = async (m: ModelInfo, extra?: Record<string, unknown>) => {

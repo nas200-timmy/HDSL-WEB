@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RefreshIcon, CloseIcon, FolderIcon } from "../components/icons";
 import { toast } from "../store";
 import type { MinimaxApi } from "./api";
-import { normalizeProvider, rec, str } from "./normalize";
+import { isAccountLoggedIn, normalizeProvider, rec, str } from "./normalize";
 import { isOfficialAccountSource, matchPanelAccount, officialAccountBadge } from "./modelSources";
-import type { ModelProviderRef, PanelAccountOption } from "./types";
-import { prettyJson, MmModal } from "./MinimaxUi";
+import type { AccountState, ModelProviderRef, PanelAccountOption } from "./types";
+import { MmSettingsRow, MmSettingsSection, prettyJson } from "./MinimaxUi";
 import { MinimaxAppearancePanel } from "./MinimaxAppearancePanel";
+import { IconArrowLeft, IconSearch, IconSliders, IconSun, IconTerminal } from "./MinimaxIcons";
+import { formatFileSize } from "./attachmentModel";
 
 function extractList(raw: unknown, keys: string[]): Record<string, unknown>[] {
   if (Array.isArray(raw)) return raw.map(rec);
@@ -27,6 +29,7 @@ export function MinimaxRightDrawer({
   onClose,
   api,
   sessionId,
+  onQueueChanged,
 }: {
   open: boolean;
   tab: RightTab;
@@ -34,6 +37,7 @@ export function MinimaxRightDrawer({
   onClose: () => void;
   api: MinimaxApi;
   sessionId: string | null;
+  onQueueChanged?: () => void;
 }) {
   return (
     <aside className={`mm-right-drawer${open ? " open" : ""}`}>
@@ -51,7 +55,7 @@ export function MinimaxRightDrawer({
         ) : tab === "files" ? (
           <FilesDiffPanel api={api} sessionId={sessionId} />
         ) : tab === "tasks" ? (
-          <TasksQueuePanel api={api} sessionId={sessionId} />
+          <TasksQueuePanel api={api} sessionId={sessionId} onQueueChanged={onQueueChanged} />
         ) : (
           <GoalPanel api={api} sessionId={sessionId} />
         )}
@@ -86,8 +90,9 @@ function FilesDiffPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string
 
   useEffect(() => { void load(); }, [load]);
 
-  const files = extractList(filesRaw, ["files", "items", "file_changes", "changes"]);
-  const diffs = extractList(diffRaw, ["files", "diffs", "changes", "turn_diffs", "results"]);
+  // ListSessionFilesResp 的正式字段是 nodes（DriveNode），GetSessionDiffResp 是 diffs（FileDiffInfoView，路径字段为 file）。
+  const files = extractList(filesRaw, ["nodes", "files", "items", "file_changes", "changes"]);
+  const diffs = extractList(diffRaw, ["diffs", "files", "file_changes", "changes", "turn_diffs"]);
 
   return (
     <div>
@@ -98,28 +103,54 @@ function FilesDiffPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string
       </div>
       {error && <div className="mm-error-inline">{error}</div>}
       <div className="mm-sub-caption">会话文件（{files.length}）</div>
-      {files.length === 0 && !loading && <RawFallback data={filesRaw} emptyText="暂无可列出的文件记录" />}
+      {files.length === 0 && <div className="mm-empty-small">{loading ? "正在加载…" : "暂无可列出的交付文件（生成文件后会出现在这里）"}</div>}
       {files.map((f, i) => {
-        const path = str(f.relative_path ?? f.relativePath ?? f.path ?? f.file_path ?? f.filePath, "");
-        const name = path || str(f.name ?? f.file_name, `文件 ${i + 1}`);
+        const path = str(f.relative_path ?? f.relativePath ?? f.path ?? f.drive_path ?? f.drivePath ?? f.file_path, "");
+        const rawName = str(f.name ?? f.file_name, path || `文件 ${i + 1}`);
+        const ext = str(f.file_ext ?? f.fileExt).replace(/^\./, "");
+        const label = ext && !rawName.toLowerCase().endsWith("." + ext.toLowerCase()) ? `${rawName}.${ext}` : rawName;
+        const category = str(f.category, "");
+        const sizeBytes = Number(f.size_bytes ?? f.sizeBytes ?? 0);
+        const mime = str(f.mime_type ?? f.mimeType, "");
         return (
-          <details className="mm-file-item" key={path || i}>
-            <summary><FolderIcon size={14} /> <span>{name}</span></summary>
-            {path !== name && <div className="mm-path-full">{path}</div>}
-            <pre>{prettyJson(JSON.stringify(f), 8000)}</pre>
+          <details className="mm-file-item" key={str(f.node_id) || path || label || i}>
+            <summary>
+              <FolderIcon size={14} />
+              <span className="mm-file-summary-name" title={label}>{label}</span>
+              {ext && <em className="mm-mini-tag">{ext.toUpperCase()}</em>}
+            </summary>
+            <div className="mm-file-meta">
+              {path && <div>路径：{path}</div>}
+              {category && <div>分类：{category}</div>}
+              {mime && <div>类型：{mime}</div>}
+              {sizeBytes > 0 && <div>大小：{formatFileSize(sizeBytes)}</div>}
+            </div>
           </details>
         );
       })}
 
       <div className="mm-sub-caption">改动差异（{diffs.length}）</div>
-      {diffs.length === 0 ? <RawFallback data={diffRaw} emptyText="暂无 diff 汇总（发送一次修改代码的指令后再看）" /> : (
+      {diffs.length === 0 ? <div className="mm-empty-small">暂无 diff 汇总（发送一次修改代码的指令后再看）</div> : (
         diffs.map((d, i) => {
-          const title = str(d.relative_path ?? d.relativePath ?? d.path ?? d.file_path ?? d.filePath, `变更 ${i + 1}`);
-          const patch = str(d.diff ?? d.patch ?? d.content ?? d.patch_text, "");
+          const title = str(d.file ?? d.relative_path ?? d.relativePath ?? d.path, `变更 ${i + 1}`);
+          const add = Number(d.additions);
+          const del = Number(d.deletions);
+          const patchObj = rec(d.patch);
+          const patch = str(d.diff) || (typeof d.patch === "string" ? d.patch : "") || str(patchObj.diff ?? patchObj.text);
+          const status = str(d.status, "");
           return (
             <details className="mm-file-item" key={`d-${title}-${i}`}>
-              <summary><span>{title}</span></summary>
-              <pre className="mm-diff-pre">{patch || prettyJson(JSON.stringify(d), 12000)}</pre>
+              <summary>
+                <span className="mm-file-summary-name" title={title}>{title}</span>
+                {(Number.isFinite(add) || Number.isFinite(del)) && (
+                  <span className="mm-diff-stats">
+                    {Number.isFinite(add) && add > 0 && <em className="add">+{add}</em>}
+                    {Number.isFinite(del) && del > 0 && <em className="del">-{del}</em>}
+                  </span>
+                )}
+                {status && <em className="mm-mini-tag">{status}</em>}
+              </summary>
+              {patch ? <pre className="mm-diff-pre">{patch}</pre> : <div className="mm-file-meta">无文本补丁预览</div>}
             </details>
           );
         })
@@ -128,34 +159,53 @@ function FilesDiffPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string
   );
 }
 
-function RawFallback({ data, emptyText }: { data: unknown; emptyText: string }) {
-  if (data === null || data === undefined) return <div className="mm-empty-small">{emptyText}</div>;
-  const text = prettyJson(JSON.stringify(data), 4000);
-  if (!text || text === "{}" || text === "[]") return <div className="mm-empty-small">{emptyText}</div>;
-  return <pre className="mm-raw-pre">{text}</pre>;
-}
-
-function TasksQueuePanel({ api, sessionId }: { api: MinimaxApi; sessionId: string }) {
+function TasksQueuePanel({ api, sessionId, onQueueChanged }: { api: MinimaxApi; sessionId: string; onQueueChanged?: () => void }) {
   const [queue, setQueue] = useState<Record<string, unknown>[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
   const [tasks, setTasks] = useState<Record<string, unknown>[]>([]);
   const [outputs, setOutputs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    setBusy(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setBusy(true);
     try {
       const [q, t] = await Promise.all([
         api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sessionId)}/queue`).catch(() => ({})),
         api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sessionId)}/background-tasks`).catch(() => ({})),
       ]);
-      setQueue(extractList(q, ["items", "queue", "messages", "results"]));
+      setQueue(extractList(q, ["items", "queue", "messages"]));
+      setQueuePaused(rec(q).paused === true);
       setTasks(extractList(t, ["tasks", "items", "background_tasks"]));
     } finally {
-      setBusy(false);
+      if (!silent) setBusy(false);
     }
   }, [api, sessionId]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => { void load(true); }, 4000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const steerItem = (itemId: string) => {
+    void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(sessionId)}/steer`, { queue_item_id: itemId })
+      .then(() => {
+        toast("info", "已插话给当前任务");
+        void load(true);
+        onQueueChanged?.();
+      })
+      .catch((e: Error) => toast("error", e.message));
+  };
+
+  const removeItem = (itemId: string) => {
+    void api.del(`/minimax-desktop/api/v1/session/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`)
+      .then(() => {
+        toast("info", "已移除该条排队消息");
+        void load(true);
+        onQueueChanged?.();
+      })
+      .catch((e: Error) => toast("error", "移除失败：" + e.message));
+  };
 
   return (
     <div>
@@ -164,31 +214,29 @@ function TasksQueuePanel({ api, sessionId }: { api: MinimaxApi; sessionId: strin
           <RefreshIcon size={14} /> 刷新
         </button>
       </div>
+      {queuePaused && (
+        <div className="mm-queue-paused-note">
+          队列已暂停：手动停止或回合失败后上游会暂停自动出队。下次发送消息时可选择「保留队列并发送」或「清空队列并发送」恢复。
+        </div>
+      )}
       <div className="mm-sub-caption">消息队列（{queue.length}）</div>
-      {queue.length === 0 && <div className="mm-empty-small">队列为空。任务运行中发送消息选择「排队」会出现在这里。</div>}
+      {queue.length === 0 && <div className="mm-empty-small">队列为空。任务运行中发送消息或点击「排队」会出现在这里。</div>}
       {queue.map((item, i) => {
         const itemId = str(item.item_id ?? item.itemId ?? item.id);
         const content = str(item.content ?? item.text ?? item.prompt);
+        const st = str(item.status, "queued");
+        const failed = str(item.failed_reason ?? item.failedReason, "");
+        const statusLabel = st === "queued" ? "排队中" : st === "paused" ? "已暂停" : st === "claimed" ? "执行中" : st;
         return (
           <div className="mm-list-card" key={itemId || i}>
-            <div className="mm-list-card-body">{content || prettyJson(JSON.stringify(item), 300)}</div>
-            <div className="mm-list-card-foot">
-              <span className="mm-muted-text">{str(item.status, "")}</span>
-              {itemId && (
-                <button
-                  type="button"
-                  className="mm-link-btn"
-                  onClick={() => {
-                    void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(sessionId)}/steer`, { queue_item_id: itemId })
-                      .then(() => {
-                        toast("info", "已插话给当前任务");
-                        void load();
-                      })
-                      .catch((e: Error) => toast("error", e.message));
-                  }}
-                >
-                  立即插话
-                </button>
+            <div className="mm-list-card-body">{content || "（附件或空消息）"}</div>
+            <div className="mm-list-card-foot queue-foot">
+              <span className="mm-muted-text">{statusLabel}{failed ? ` · ${failed}` : ""}</span>
+              {itemId && st !== "claimed" && (
+                <>
+                  <button type="button" className="mm-link-btn" onClick={() => steerItem(itemId)}>立即插话</button>
+                  <button type="button" className="mm-link-btn danger" onClick={() => removeItem(itemId)}>删除</button>
+                </>
               )}
             </div>
           </div>
@@ -225,7 +273,7 @@ function TasksQueuePanel({ api, sessionId }: { api: MinimaxApi; sessionId: strin
                   className="mm-link-btn danger"
                   onClick={() => {
                     void api.post(`/minimax-desktop/api/v1/session/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(taskId)}/stop`, {})
-                      .then(() => { toast("info", "已发送停止指令"); void load(); })
+                      .then(() => { toast("info", "已发送停止指令"); void load(true); })
                       .catch((e: Error) => toast("error", e.message));
                   }}
                 >
@@ -332,6 +380,34 @@ function GoalPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string }) {
 
 export type SettingsTab = "appearance" | "providers" | "runtime";
 
+const SETTINGS_NAV_GROUPS: {
+  key: string;
+  label: string;
+  tabs: { key: SettingsTab; label: string; icon: "sun" | "sliders" | "terminal"; keywords: string }[];
+}[] = [
+  {
+    key: "preferences",
+    label: "偏好",
+    tabs: [
+      { key: "appearance", label: "外观质感", icon: "sun", keywords: "主题 颜色 强调色 壁纸 毛玻璃 浅色 深色" },
+      { key: "providers", label: "模型供应商", icon: "sliders", keywords: "模型 供应商 BYOK API Key 面板账号 接入 MiniMax 账号" },
+    ],
+  },
+  {
+    key: "management",
+    label: "管理",
+    tabs: [
+      { key: "runtime", label: "运行时与日志", icon: "terminal", keywords: "运行时 日志 区服 重启 停止 PID 版本 工作区" },
+    ],
+  },
+];
+
+function navIcon(icon: "sun" | "sliders" | "terminal"): ReactNode {
+  if (icon === "sun") return <IconSun size={16} />;
+  if (icon === "sliders") return <IconSliders size={16} />;
+  return <IconTerminal size={16} />;
+}
+
 export function MinimaxSettingsModal({
   open,
   initialTab,
@@ -339,8 +415,10 @@ export function MinimaxSettingsModal({
   api,
   status,
   isDark,
+  account,
   running,
   panelLinks,
+  onOpenLogin,
   onRegionChange,
   onRestartServer,
   onStopServer,
@@ -352,50 +430,126 @@ export function MinimaxSettingsModal({
   api: MinimaxApi;
   status: { version?: string; pid?: number; region?: string; workspace?: string; startedAt?: number } | null;
   isDark: boolean;
+  account?: AccountState | null;
   /** 有会话正在执行任务：重启 / 停止 / 切换区服要等回合结束。 */
   running?: boolean;
   /** accountKey -> provider_id：接入面板账号时记住的映射，用来把供应商归到「面板账号」。 */
   panelLinks?: Record<string, string>;
+  onOpenLogin?: () => void;
   onRegionChange: (region: string) => Promise<void>;
   onRestartServer: () => Promise<void>;
   onStopServer: () => Promise<void>;
   onModelsChanged: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  useEffect(() => { if (open) setTab(initialTab); }, [open, initialTab]);
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+      setQuery("");
+    }
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const q = query.trim().toLowerCase();
+  const groups = SETTINGS_NAV_GROUPS.map((g) => ({
+    ...g,
+    tabs: g.tabs.filter((t) => !q || `${t.label} ${t.keywords}`.toLowerCase().includes(q)),
+  })).filter((g) => g.tabs.length > 0);
+  const activeLabel = SETTINGS_NAV_GROUPS.flatMap((g) => g.tabs).find((t) => t.key === tab)?.label || "设置";
 
   return (
-    <MmModal open={open} title="工作台设置" wide onClose={onClose}>
-      <div className="mm-settings-tabs">
-        <button type="button" className={tab === "appearance" ? "active" : ""} onClick={() => setTab("appearance")}>外观质感</button>
-        <button type="button" className={tab === "providers" ? "active" : ""} onClick={() => setTab("providers")}>模型供应商</button>
-        <button type="button" className={tab === "runtime" ? "active" : ""} onClick={() => setTab("runtime")}>运行时与日志</button>
-      </div>
-      <div className="mm-settings-body">
-        {tab === "appearance" && <MinimaxAppearancePanel isDark={isDark} />}
-        {tab === "providers" && <ProvidersPanel api={api} panelLinks={panelLinks} onModelsChanged={onModelsChanged} />}
-        {tab === "runtime" && (
-          <RuntimePanel
-            api={api}
-            status={status}
-            running={running}
-            onRegionChange={onRegionChange}
-            onRestartServer={onRestartServer}
-            onStopServer={onStopServer}
-          />
-        )}
-      </div>
-    </MmModal>
+    <div className="mm-settings-mask" role="dialog" aria-modal="true" aria-label="设置">
+      <aside className="mm-settings-sidebar">
+        <button type="button" className="mm-settings-back" onClick={onClose}>
+          <IconArrowLeft size={16} />
+          <span>返回应用</span>
+        </button>
+        <div className="mm-settings-search">
+          <IconSearch size={14} />
+          <input value={query} placeholder="搜索设置..." aria-label="搜索设置" onChange={(e) => setQuery(e.target.value)} />
+          {query && (
+            <button type="button" className="mm-settings-search-x" onClick={() => setQuery("")} aria-label="清空设置搜索">
+              <CloseIcon size={12} />
+            </button>
+          )}
+        </div>
+        <nav aria-label="设置分类" className="mm-settings-nav">
+          {groups.length > 0 ? groups.map((g) => (
+            <div key={g.key} className="mm-settings-group">
+              <h4>{g.label}</h4>
+              {g.tabs.map((t) => (
+                <button
+                  type="button"
+                  key={t.key}
+                  className={`mm-settings-nav-item${tab === t.key ? " active" : ""}`}
+                  aria-current={tab === t.key ? "page" : undefined}
+                  onClick={() => setTab(t.key)}
+                >
+                  <span className="mm-settings-nav-icon">{navIcon(t.icon)}</span>
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
+          )) : <p className="mm-settings-no-results">没有匹配的设置</p>}
+        </nav>
+      </aside>
+
+      <main className="mm-settings-main">
+        <div className="mm-settings-content-inner">
+          <header className="mm-settings-content-header">
+            <h2>{activeLabel}</h2>
+            <button type="button" className="mm-modal-close" onClick={onClose} aria-label="关闭设置" title="关闭设置">
+              <CloseIcon size={18} />
+            </button>
+          </header>
+          {tab === "appearance" && <MinimaxAppearancePanel isDark={isDark} />}
+          {tab === "providers" && (
+            <ProvidersPanel
+              api={api}
+              account={account ?? null}
+              panelLinks={panelLinks}
+              onOpenLogin={onOpenLogin}
+              onModelsChanged={onModelsChanged}
+            />
+          )}
+          {tab === "runtime" && (
+            <RuntimePanel
+              api={api}
+              status={status}
+              running={running}
+              onRegionChange={onRegionChange}
+              onRestartServer={onRestartServer}
+              onStopServer={onStopServer}
+            />
+          )}
+        </div>
+      </main>
+    </div>
   );
 }
 
 function ProvidersPanel({
   api,
+  account,
   panelLinks,
+  onOpenLogin,
   onModelsChanged,
 }: {
   api: MinimaxApi;
+  account: AccountState | null;
   panelLinks?: Record<string, string>;
+  onOpenLogin?: () => void;
   onModelsChanged: () => Promise<void>;
 }) {
   const [allProviders, setAllProviders] = useState<ModelProviderRef[]>([]);
@@ -469,6 +623,7 @@ function ProvidersPanel({
     }
   };
 
+  const accountLoggedIn = isAccountLoggedIn(account);
   const knownProviderIds = new Set(allProviders.map((p) => p.providerId));
   const officialProviders = allProviders.filter((p) => isOfficialAccountSource({
     providerId: p.providerId,
@@ -478,13 +633,13 @@ function ProvidersPanel({
   // 面板账号同步出来的供应商：优先用记住的 provider_id，其次按名称 + 接口地址匹配。
   const linkedPanelProviders = new Map<string, ModelProviderRef>();
   for (const p of allProviders) {
-    const account = matchPanelAccount(
+    const acc = matchPanelAccount(
       { providerId: p.providerId, name: p.name, baseUrl: p.baseUrl, source: p.source },
       panelAccounts,
       panelLinks ?? {},
       knownProviderIds,
     );
-    if (account) linkedPanelProviders.set(account.key, p);
+    if (acc) linkedPanelProviders.set(acc.key, p);
   }
   const linkedProviderIds = new Set([...linkedPanelProviders.values()].map((p) => p.providerId));
   const tuiProviders = providers.filter((p) => {
@@ -493,56 +648,98 @@ function ProvidersPanel({
   });
 
   return (
-    <div className="mm-providers-panel">
-      <div className="mm-panel-toolbar">
-        <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" disabled={loading} onClick={() => void load()}>
-          <RefreshIcon size={14} /> 刷新
-        </button>
-        <button type="button" className="mm-btn mm-btn-primary mm-small-btn" onClick={() => setShowCreate((v) => !v)}>
-          {showCreate ? "收起表单" : "+ 添加 BYOK 供应商"}
-        </button>
-      </div>
-      <p className="mm-panel-hint">
-        模型来源分三类：MiniMax 账号（登录授权或官方 API Key）、面板账号（复用面板账户管理里的密钥）、MiniMax Code 供应商（在 TUI 或这里自己配的 BYOK）。模型选择器按这三类分区。
-      </p>
-
-      <div className="mm-list-card">
-        <div className="mm-list-card-head">MiniMax 账号（{officialProviders.length}）</div>
+    <div className="mm-providers-panel mm-settings-sections">
+      <MmSettingsSection
+        title="MiniMax 账号"
+        hint={`官方登录授权或官方 API Key · 当前${accountLoggedIn ? "已登录" : "未登录"}`}
+        actions={
+          <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" disabled={loading} onClick={() => void load()}>
+            <RefreshIcon size={14} /> 刷新
+          </button>
+        }
+      >
         {officialProviders.length === 0 ? (
-          <div className="mm-muted-text" style={{ marginTop: 6 }}>
-            这个实例还没有官方账号模型。点顶栏「登录」授权 MiniMax 账号后，官方模型会出现在模型选择器的「MiniMax 账号」分区。
-          </div>
+          <MmSettingsRow
+            title="尚未发现官方账号模型"
+            description={accountLoggedIn ? "模型列表尚未同步，可点右上角刷新。" : "登录 MiniMax 官方账号后，官方模型会出现在模型选择器的对应分区。"}
+          >
+            {!accountLoggedIn && onOpenLogin && (
+              <button type="button" className="mm-btn mm-btn-primary mm-small-btn" onClick={onOpenLogin}>登录账号</button>
+            )}
+          </MmSettingsRow>
         ) : officialProviders.map((p) => (
-          <div key={p.providerId} className="mm-panel-acct-row">
-            <div className="mm-panel-acct-info">
-              <span>
-                {p.name} <em className="mm-mini-tag">{officialAccountBadge(p.kind, p.source)}</em>
-                {p.kind === "minimax-managed" && <em className="mm-mini-tag">未登录时不可用</em>}
+          <MmSettingsRow
+            key={p.providerId}
+            title={
+              <span className="mm-inline-tags">
+                <span>{p.name}</span>
+                <em className="mm-mini-tag">{officialAccountBadge(p.kind, p.source)}</em>
               </span>
-              <small>{p.baseUrl || p.providerId}</small>
-            </div>
-          </div>
+            }
+            description={p.baseUrl || p.providerId}
+          >
+            {p.kind === "minimax-managed" ? (
+              accountLoggedIn ? (
+                <em className="mm-mini-tag ok">已登录 · 可用</em>
+              ) : onOpenLogin ? (
+                <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" onClick={onOpenLogin}>未登录 · 去登录</button>
+              ) : (
+                <em className="mm-mini-tag">未登录</em>
+              )
+            ) : (
+              <em className="mm-mini-tag ok">API Key</em>
+            )}
+          </MmSettingsRow>
         ))}
-      </div>
+      </MmSettingsSection>
 
-      <div className="mm-list-card">
-        <div className="mm-list-card-head">面板账号（{panelAccounts.length}）</div>
+      <MmSettingsSection
+        title={`面板账号（${panelAccounts.length}）`}
+        hint="复用面板账户管理里的 API 密钥，接入后作为共享供应商出现在模型选择器"
+        actions={
+          panelAccounts.length > 0 ? (
+            <button
+              type="button"
+              className="mm-btn mm-btn-primary mm-small-btn"
+              disabled={linkBusy}
+              onClick={() => {
+                setLinkBusy(true);
+                void api.linkPanelAccount()
+                  .then(async (r) => {
+                    if (r.failed > 0) toast("info", `同步完成：成功 ${r.synced}、失败 ${r.failed}`);
+                    else toast("success", `已同步 ${r.synced} 个面板账号`);
+                    await load();
+                    await onModelsChanged();
+                  })
+                  .catch((e: Error) => toast("error", e.message))
+                  .finally(() => setLinkBusy(false));
+              }}
+            >
+              {linkBusy ? "处理中…" : "同步全部"}
+            </button>
+          ) : undefined
+        }
+      >
         {panelAccounts.length === 0 && (
-          <div className="mm-muted-text" style={{ marginTop: 6 }}>
-            面板账户管理里还没有可用 API 账号。可先到 <a href="/accounts" target="_blank" rel="noopener noreferrer">面板账户页</a> 添加，或在下方手工新增 BYOK 供应商。
-          </div>
+          <MmSettingsRow
+            title="面板账户管理里还没有可用 API 账号"
+            description="可先到面板「账户管理」页添加（新标签页打开），或在下方手工新增 BYOK 供应商。"
+          />
         )}
         {panelAccounts.map((a) => {
           const linked = linkedPanelProviders.get(a.key);
           return (
-            <div key={a.key} className="mm-panel-acct-row">
-              <div className="mm-panel-acct-info">
-                <span>
-                  {a.label} <em className="mm-mini-tag">{a.models.length} 个模型</em>
-                  <em className="mm-mini-tag">{linked ? "已接入" : "未接入"}</em>
+            <MmSettingsRow
+              key={a.key}
+              title={
+                <span className="mm-inline-tags">
+                  <span>{a.label}</span>
+                  <em className="mm-mini-tag">{a.models.length} 个模型</em>
+                  <em className={`mm-mini-tag${linked ? " ok" : ""}`}>{linked ? "已接入" : "未接入"}</em>
                 </span>
-                <small>{a.maskedKey} · {a.baseUrl}</small>
-              </div>
+              }
+              description={`${a.maskedKey} · ${a.baseUrl}`}
+            >
               <button
                 type="button"
                 className="mm-btn mm-btn-secondary mm-small-btn"
@@ -562,78 +759,60 @@ function ProvidersPanel({
               >
                 {linked ? "重新同步" : "接入"}
               </button>
-            </div>
+            </MmSettingsRow>
           );
         })}
-        {panelAccounts.length > 0 && (
-          <div className="mm-list-card-foot">
-            <button
-              type="button"
-              className="mm-btn mm-btn-primary mm-small-btn"
-              disabled={linkBusy}
-              onClick={() => {
-                setLinkBusy(true);
-                void api.linkPanelAccount()
-                  .then(async (r) => {
-                    if (r.failed > 0) toast("info", `同步完成：成功 ${r.synced}、失败 ${r.failed}`);
-                    else toast("success", `已同步 ${r.synced} 个面板账号`);
-                    await load();
-                    await onModelsChanged();
-                  })
-                  .catch((e: Error) => toast("error", e.message))
-                  .finally(() => setLinkBusy(false));
-              }}
-            >
-              {linkBusy ? "处理中…" : "同步全部面板账号"}
+      </MmSettingsSection>
+
+      <MmSettingsSection
+        title={`MiniMax Code 供应商（${tuiProviders.length}）`}
+        hint="TUI /provider 配置或下方新增的 BYOK，保存在实例 config.yaml"
+        actions={
+          <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" onClick={() => setShowCreate((v) => !v)}>
+            {showCreate ? "收起表单" : "+ 添加 BYOK"}
+          </button>
+        }
+      >
+        {showCreate && (
+          <div className="mm-provider-form">
+            <div className="mm-form-grid">
+              <label><span>名称</span><input className="mm-input" value={name} placeholder="例如 deepseek" onChange={(e) => setName(e.target.value)} /></label>
+              <label><span>协议格式</span>
+                <select className="mm-input mm-native-select" value={apiFormat} onChange={(e) => setApiFormat(e.target.value)}>
+                  <option value="openai-completions">openai-completions</option>
+                  <option value="openai-responses">openai-responses</option>
+                  <option value="anthropic-messages">anthropic-messages</option>
+                  <option value="google-generative-ai">google-generative-ai</option>
+                </select>
+              </label>
+              <label className="full"><span>接口 Base URL</span><input className="mm-input" value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} /></label>
+              <label className="full"><span>API Key（留空可稍后补）</span><input className="mm-input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
+              <label className="full"><span>模型 ID（多个用逗号或换行分隔）</span><textarea className="mm-input" rows={2} value={modelsText} placeholder="deepseek-chat, deepseek-reasoner" onChange={(e) => setModelsText(e.target.value)} /></label>
+            </div>
+            <button type="button" className="mm-btn mm-btn-primary mm-small-btn" disabled={saving} onClick={() => void createProvider()}>
+              {saving ? "保存中…" : "保存供应商"}
             </button>
           </div>
         )}
-      </div>
-
-      <div className="mm-sub-caption">MiniMax Code 供应商（{tuiProviders.length}）</div>
-      <p className="mm-panel-hint">
-        在 TUI 里用 /provider 配置的供应商、以及这里手工新增的 BYOK 供应商都落在这个实例的 config.yaml 里。密钥只在后端流转，不会回到浏览器。
-      </p>
-
-      {showCreate && (
-        <div className="mm-provider-form">
-          <div className="mm-form-grid">
-            <label><span>名称</span><input className="mm-input" value={name} placeholder="例如 deepseek" onChange={(e) => setName(e.target.value)} /></label>
-            <label><span>协议格式</span>
-              <select className="mm-input mm-native-select" value={apiFormat} onChange={(e) => setApiFormat(e.target.value)}>
-                <option value="openai-completions">openai-completions</option>
-                <option value="openai-responses">openai-responses</option>
-                <option value="anthropic-messages">anthropic-messages</option>
-                <option value="google-generative-ai">google-generative-ai</option>
-              </select>
-            </label>
-            <label className="full"><span>接口 Base URL</span><input className="mm-input" value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} /></label>
-            <label className="full"><span>API Key（留空可稍后补）</span><input className="mm-input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
-            <label className="full"><span>模型 ID（多个用逗号或换行分隔）</span><textarea className="mm-input" rows={2} value={modelsText} placeholder="deepseek-chat, deepseek-reasoner" onChange={(e) => setModelsText(e.target.value)} /></label>
-          </div>
-          <button type="button" className="mm-btn mm-btn-primary" disabled={saving} onClick={() => void createProvider()}>
-            {saving ? "保存中…" : "保存供应商"}
-          </button>
-        </div>
-      )}
-
-      {tuiProviders.length === 0 && !loading && (
-        <div className="mm-empty-hint">还没有自建供应商；官方模型请登录 MiniMax 账号，面板账号在上方接入。</div>
-      )}
-      {tuiProviders.map((p, i) => {
-        const id = str(p.provider_id ?? p.providerId ?? p.id ?? p.name);
-        const pname = str(p.name ?? p.display_name ?? p.provider_name, id);
-        const purl = str(p.base_url ?? p.baseUrl, "");
-        return (
-          <div className="mm-list-card" key={id || i}>
-            <div className="mm-list-card-head">{pname}</div>
-            {purl && <div className="mm-muted-text">{purl}</div>}
-            <div className="mm-list-card-foot">
+        {tuiProviders.length === 0 && !loading && (
+          <MmSettingsRow title="还没有自建供应商" description="官方模型请登录 MiniMax 账号，面板账号在上方一键接入。" />
+        )}
+        {tuiProviders.map((p, i) => {
+          const id = str(p.provider_id ?? p.providerId ?? p.id ?? p.name);
+          const pname = str(p.name ?? p.display_name ?? p.provider_name, id);
+          const purl = str(p.base_url ?? p.baseUrl, "");
+          return (
+            <MmSettingsRow
+              key={id || i}
+              title={pname}
+              description={purl}
+              body={discoverMap[id] ? <pre className="mm-discover-pre">可用模型：{discoverMap[id]}</pre> : undefined}
+            >
               {id && (
-                <>
+                <div className="mm-row-btn-group">
                   <button
                     type="button"
-                    className="mm-link-btn"
+                    className="mm-btn mm-btn-ghost mm-small-btn"
                     onClick={() => {
                       void api.post(`/minimax-desktop/api/v1/model-providers/user/${encodeURIComponent(id)}/test`, {})
                         .then(() => toast("success", "连接测试通过"))
@@ -644,7 +823,7 @@ function ProvidersPanel({
                   </button>
                   <button
                     type="button"
-                    className="mm-link-btn"
+                    className="mm-btn mm-btn-ghost mm-small-btn"
                     onClick={() => {
                       void api.get(`/minimax-desktop/api/v1/model-providers/user/${encodeURIComponent(id)}/models/discover`)
                         .then((r) => {
@@ -658,7 +837,7 @@ function ProvidersPanel({
                   </button>
                   <button
                     type="button"
-                    className="mm-link-btn danger"
+                    className="mm-btn mm-btn-ghost mm-small-btn mm-deny-btn"
                     onClick={() => {
                       void api.post(`/minimax-desktop/api/v1/model-providers/user/${encodeURIComponent(id)}/delete`, {})
                         .then(async () => { toast("info", "已删除供应商"); await load(); await onModelsChanged(); })
@@ -667,13 +846,12 @@ function ProvidersPanel({
                   >
                     删除
                   </button>
-                </>
+                </div>
               )}
-            </div>
-            {discoverMap[id] && <pre className="mm-raw-pre">可用模型：{discoverMap[id]}</pre>}
-          </div>
-        );
-      })}
+            </MmSettingsRow>
+          );
+        })}
+      </MmSettingsSection>
     </div>
   );
 }
@@ -708,39 +886,65 @@ function RuntimePanel({
   useEffect(() => { void refreshLogs(); }, []);
 
   return (
-    <div className="mm-runtime-panel">
-      <div className="mm-list-card">
-        <div className="mm-sub-caption">运行参数</div>
-        <div className="mm-kv"><span>CLI 版本</span><b>{status?.version || "-"}</b></div>
-        <div className="mm-kv"><span>进程 PID</span><b>{status?.pid || "-"}</b></div>
-        <div className="mm-kv"><span>账号区服</span><b>{status?.region === "global" ? "国际版 (global)" : "国内版 (cn)"}</b></div>
-        <div className="mm-kv"><span>默认工作区</span><b>{status?.workspace || "-"}</b></div>
-      </div>
-
-      <div className="mm-list-card">
-        <div className="mm-sub-caption">区服切换（切换会重启后端运行时，请先退出当前账号）</div>
-        {running && (
-          <div className="mm-runtime-lock">
-            有会话正在执行任务：切换区服、重启与停止已暂时禁用，避免打断正在输出的回合。等回合结束或先点停止后再操作。
-          </div>
-        )}
-        <div className="mm-btn-row">
-          <button type="button" className={`mm-btn ${status?.region !== "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy || running} onClick={() => { setBusy(true); void onRegionChange("cn").finally(() => setBusy(false)); }}>国内版 cn</button>
-          <button type="button" className={`mm-btn ${status?.region === "global" ? "mm-btn-primary" : "mm-btn-secondary"}`} disabled={busy || running} onClick={() => { setBusy(true); void onRegionChange("global").finally(() => setBusy(false)); }}>国际版 global</button>
+    <div className="mm-runtime-panel mm-settings-sections">
+      {running && (
+        <div className="mm-runtime-lock-note">
+          有会话正在执行任务：切换区服、重启与停止已暂时禁用，避免打断正在输出的回合。等回合结束或先点停止后再操作。
         </div>
-      </div>
+      )}
+      <MmSettingsSection title="运行参数">
+        <MmSettingsRow title="CLI 版本"><b className="mm-runtime-val">{status?.version || "-"}</b></MmSettingsRow>
+        <MmSettingsRow title="进程 PID"><b className="mm-runtime-val">{status?.pid || "-"}</b></MmSettingsRow>
+        <MmSettingsRow title="账号区服"><b className="mm-runtime-val">{status?.region === "global" ? "国际版 (global)" : "国内版 (cn)"}</b></MmSettingsRow>
+        <MmSettingsRow title="默认工作区" description={status?.workspace || "-"} />
+      </MmSettingsSection>
 
-      <div className="mm-btn-row">
-        <button type="button" className="mm-btn mm-btn-secondary" disabled={busy || running} onClick={() => { setBusy(true); void onRestartServer().finally(() => setBusy(false)); }}>重启后端运行时</button>
-        <button type="button" className="mm-btn mm-btn-secondary mm-deny-btn" disabled={busy || running} onClick={() => { setBusy(true); void onStopServer().finally(() => setBusy(false)); }}>停止后端运行时</button>
-      </div>
-      <div className="mm-panel-toolbar">
-        <span className="mm-sub-caption">后端运行日志</span>
-        <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" onClick={() => void refreshLogs()}>
-          <RefreshIcon size={14} /> 刷新日志
-        </button>
-      </div>
-      <pre className="mm-logs-pre">{logsText || "正在加载…"}</pre>
+      <MmSettingsSection
+        title="区服切换"
+        hint="切换会重启后端运行时，请先退出当前账号"
+      >
+        <MmSettingsRow title="账号区服" description="国内版与国际版的账号和接口域名不通用">
+          <div className="mm-segmented">
+            <button
+              type="button"
+              className={`mm-seg-btn${status?.region !== "global" ? " active" : ""}`}
+              disabled={busy || running}
+              onClick={() => { setBusy(true); void onRegionChange("cn").finally(() => setBusy(false)); }}
+            >
+              国内版 cn
+            </button>
+            <button
+              type="button"
+              className={`mm-seg-btn${status?.region === "global" ? " active" : ""}`}
+              disabled={busy || running}
+              onClick={() => { setBusy(true); void onRegionChange("global").finally(() => setBusy(false)); }}
+            >
+              国际版 global
+            </button>
+          </div>
+        </MmSettingsRow>
+        <MmSettingsRow title="后端运行时进程" description="重启会拉起新的 app-server；停止后下次发消息会自动拉起">
+          <div className="mm-row-btn-group">
+            <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" disabled={busy || running} onClick={() => { setBusy(true); void onRestartServer().finally(() => setBusy(false)); }}>
+              重启后端运行时
+            </button>
+            <button type="button" className="mm-btn mm-btn-secondary mm-small-btn mm-deny-btn" disabled={busy || running} onClick={() => { setBusy(true); void onStopServer().finally(() => setBusy(false)); }}>
+              停止后端运行时
+            </button>
+          </div>
+        </MmSettingsRow>
+      </MmSettingsSection>
+
+      <MmSettingsSection
+        title="后端运行日志"
+        actions={
+          <button type="button" className="mm-btn mm-btn-secondary mm-small-btn" onClick={() => void refreshLogs()}>
+            <RefreshIcon size={14} /> 刷新日志
+          </button>
+        }
+      >
+        <div className="mm-logs-wrap"><pre className="mm-logs-pre">{logsText || "正在加载…"}</pre></div>
+      </MmSettingsSection>
     </div>
   );
 }

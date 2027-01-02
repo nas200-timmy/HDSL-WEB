@@ -285,7 +285,8 @@ export type StreamFrameAction =
   | { kind: "done" }
   | { kind: "chunk"; chunk: Record<string, unknown> }
   | { kind: "complete"; message: Record<string, unknown> }
-  | { kind: "status"; running: boolean };
+  | { kind: "status"; running: boolean; errorMessage?: string; errorSource?: string; errorDetail?: string; errorCode?: number }
+  | { kind: "queue-fallback"; itemId: string; reason: string };
 
 export function interpretSseData(rawData: string): StreamFrameAction {
   const text = rawData.trim();
@@ -319,10 +320,29 @@ function classifyInnerEvent(raw: unknown): StreamFrameAction {
     return { kind: "complete", message: rec(ev.agent_message) };
   }
   if (t === 10) return { kind: "noop" };
+  if (t === "queue_fallback") {
+    const qf = rec(ev.queue_fallback);
+    return {
+      kind: "queue-fallback",
+      itemId: str(qf.item_id ?? qf.itemId),
+      reason: str(qf.reason),
+    };
+  }
   if (t === "session_status") {
     const ss = rec(ev.session_status);
     const s = str(ss.type ?? ss.status).toLowerCase();
     if (["finished", "aborted", "error", "interrupted", "failed", "stopped"].includes(s)) {
+      if (s === "error") {
+        const code = num(ss.error_code ?? ss.errorCode);
+        return {
+          kind: "status",
+          running: false,
+          errorMessage: str(ss.message),
+          errorSource: str(ss.error_source ?? ss.errorSource) || undefined,
+          errorDetail: str(ss.detail) || undefined,
+          ...(code ? { errorCode: code } : {}),
+        };
+      }
       return { kind: "status", running: false };
     }
     if (["running", "started", "working"].includes(s)) {

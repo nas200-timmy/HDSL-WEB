@@ -106,6 +106,10 @@ export interface MessageItem {
   toolCalls: ToolCallItem[];
   kind?: string;
   finishReason?: string;
+  /** preparation_error.message 或 compaction_failed 的 error：上游把失败原因写在这里而不是 msg_content。 */
+  errorText?: string;
+  /** 服务端标记为未送达（kind === "undelivered"）的用户消息原因。 */
+  undeliveredReason?: string;
   turnId?: string;
   usage?: MessageUsage;
   contextUsed?: number;

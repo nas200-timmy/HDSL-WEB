@@ -56,6 +56,7 @@ interface Props {
   onLoadOlder?: () => void;
   onForkMessage: (m: MessageItem) => void;
   onRewindMessage: (m: MessageItem) => void;
+  onFillComposer?: (text: string) => void;
 }
 
 function ToolTypeIcon({ name }: { name: string }) {
@@ -419,7 +420,16 @@ export function MinimaxTimeline(props: Props) {
               </div>
             )}
             {segments.map((seg, segIdx) => {
-              if (seg.kind === "user") return <UserBubble key={seg.key} msg={seg.msg} onRewind={() => props.onRewindMessage(seg.msg)} />;
+              if (seg.kind === "user") {
+                return (
+                  <UserBubble
+                    key={seg.key}
+                    msg={seg.msg}
+                    onRewind={() => props.onRewindMessage(seg.msg)}
+                    onFill={props.onFillComposer ? () => props.onFillComposer?.(seg.msg.text) : undefined}
+                  />
+                );
+              }
               return (
                 <AssistantTurnView
                   key={seg.key}
@@ -476,7 +486,15 @@ function AssistantTurnView({
 
       <div className="mm-turn-body">
         {seg.chunks.map((ch) => {
-          if (ch.kind === "notice") return <div key={ch.key} className="mm-divider-note"><span>{ch.label}</span></div>;
+          if (ch.kind === "notice") {
+            const isErr = ch.tone === "error";
+            return (
+              <div key={ch.key} className="mm-notice-block">
+                <div className={`mm-divider-note${isErr ? " is-error" : ""}`}><span>{ch.label}</span></div>
+                {ch.detail && <div className={`mm-notice-detail${isErr ? " is-error" : ""}`}>{ch.detail}</div>}
+              </div>
+            );
+          }
           if (ch.kind === "activity") {
             if (ch.entries.length === 1 && ch.entries[0].kind === "think") {
               return <ThinkEntryRow key={ch.key} text={ch.entries[0].text} thinkingMs={ch.entries[0].thinkingMs} />;
@@ -501,7 +519,7 @@ function AssistantTurnView({
   );
 }
 
-function UserBubble({ msg, onRewind }: { msg: MessageItem; onRewind: () => void }) {
+function UserBubble({ msg, onRewind, onFill }: { msg: MessageItem; onRewind: () => void; onFill?: () => void }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="mm-msg mm-msg-user">
@@ -523,6 +541,12 @@ function UserBubble({ msg, onRewind }: { msg: MessageItem; onRewind: () => void 
         </div>
       )}
       {msg.text && <div className="mm-user-bubble">{msg.text}</div>}
+      {msg.undeliveredReason && (
+        <div className="mm-undelivered-bar">
+          <span>未送达模型（{msg.undeliveredReason}），这段提示词不会触发回复</span>
+          {onFill && <button type="button" className="mm-link-btn" onClick={onFill}>放回输入框重发</button>}
+        </div>
+      )}
       <div className="mm-msg-foot user-foot">
         {msg.timestamp > 0 && <span className="mm-msg-time">{formatClockHHmm(msg.timestamp)}</span>}
         {msg.canRewind && (

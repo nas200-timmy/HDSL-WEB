@@ -18,7 +18,7 @@ export type ActivityEntry =
 export type TurnChunk =
   | { kind: "activity"; key: string; entries: ActivityEntry[]; label: string }
   | { kind: "text"; key: string; msg: MessageItem; streaming: boolean }
-  | { kind: "notice"; key: string; label: string };
+  | { kind: "notice"; key: string; label: string; detail?: string; tone?: "info" | "error" };
 
 export type TurnSegment =
   | { kind: "user"; key: string; msg: MessageItem }
@@ -317,7 +317,13 @@ export function buildTurnSegments(messages: MessageItem[], running: boolean): Tu
       if (msg.timestamp > lastTs) lastTs = msg.timestamp;
       if (msg.kind && (msg.kind.startsWith("compaction") || msg.kind.startsWith("review"))) {
         flushActivity(buf, chunks);
-        chunks.push({ kind: "notice", key: `nt-${msg.id || startIdx}-${localIdx}`, label: noticeLabel(msg.kind) });
+        const failed = msg.kind === "compaction_failed";
+        chunks.push({
+          kind: "notice",
+          key: `nt-${msg.id || startIdx}-${localIdx}`,
+          label: noticeLabel(msg.kind),
+          ...(failed ? { tone: "error" as const, ...(msg.errorText ? { detail: msg.errorText } : {}) } : {}),
+        });
         return;
       }
       if (msg.thinking) {
@@ -336,6 +342,16 @@ export function buildTurnSegments(messages: MessageItem[], running: boolean): Tu
           key: `tx-${msg.id || startIdx}-${localIdx}`,
           msg,
           streaming: isLastStreamingMsg,
+        });
+      }
+      if (msg.errorText || (msg.finishReason === "error" && !(msg.text && msg.text.trim()))) {
+        flushActivity(buf, chunks);
+        chunks.push({
+          kind: "notice",
+          key: `err-${msg.id || startIdx}-${localIdx}`,
+          label: "本轮任务执行失败",
+          tone: "error",
+          detail: msg.errorText || "模型未返回具体错误信息",
         });
       }
     });

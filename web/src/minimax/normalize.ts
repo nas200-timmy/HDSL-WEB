@@ -246,6 +246,11 @@ export function normalizeMessage(raw: unknown): MessageItem {
   if (deliverables.length > 0 || rawText.includes("<deliver-assets>")) {
     text = rawText.replace(/<deliver-assets>[\s\S]*?<\/deliver-assets>/g, "").trim();
   }
+  const pe = o.preparation_error;
+  const peRec = rec(pe);
+  const errorText = str(o.error) || str(peRec.message) || (typeof pe === "string" ? pe.trim() : "");
+  const und = rec(o.undelivered);
+  const isUndelivered = o.kind === "undelivered" || Object.keys(und).length > 0;
   return {
     id: str(first(o, "msg_id", "msgId")),
     role: str(o.role, "assistant"),
@@ -256,6 +261,8 @@ export function normalizeMessage(raw: unknown): MessageItem {
     toolCalls,
     kind: str(o.kind) || undefined,
     finishReason: str(first(o, "finish_reason", "finishReason")) || undefined,
+    errorText: errorText || undefined,
+    undeliveredReason: isUndelivered ? (str(und.reason) || str(und.failure) || "turn_ended") : undefined,
     turnId: str(first(o, "turn_id", "turnId")) || undefined,
     usage,
     contextUsed,

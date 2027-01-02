@@ -165,6 +165,60 @@ export function MmModal({ open, title, children, onClose, closeOnBackdrop = true
   );
 }
 
+/** 官方设置页骨架：区块标题 + 分组圆角卡（对齐 mcode-webui settings-layout.tsx）。 */
+export function MmSettingsSection({
+  title,
+  hint,
+  actions,
+  bare,
+  children,
+}: {
+  title: ReactNode;
+  hint?: ReactNode;
+  actions?: ReactNode;
+  bare?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section className="mm-settings-section">
+      <div className="mm-settings-section-head">
+        <div className="mm-settings-section-title">
+          <h3>{title}</h3>
+          {hint && <span className="mm-settings-section-hint">{hint}</span>}
+        </div>
+        {actions && <div className="mm-settings-section-actions">{actions}</div>}
+      </div>
+      <div className={`mm-settings-card${bare ? " is-bare" : ""}`}>{children}</div>
+    </section>
+  );
+}
+
+/** 官方设置行：左侧标题 + 说明，右侧控件；body 用于整行宽的展开内容。 */
+export function MmSettingsRow({
+  title,
+  description,
+  children,
+  body,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  children?: ReactNode;
+  body?: ReactNode;
+}) {
+  return (
+    <div className="mm-settings-row">
+      <div className="mm-settings-row-main">
+        <div className="mm-settings-row-copy">
+          <strong>{title}</strong>
+          {description && <span>{description}</span>}
+        </div>
+        {children && <div className="mm-settings-row-control">{children}</div>}
+      </div>
+      {body && <div className="mm-settings-row-body">{body}</div>}
+    </div>
+  );
+}
+
 export function MmConfirm({
   open,
   title,
