@@ -3,13 +3,10 @@ import type { WebuiModelPickerDraft, WebuiModelPickerEntry } from "./webui/contr
 import { isOfficialAccountSource } from "./modelSources.ts";
 
 /**
- * 工作台运行时模型 → 上游模型选择器的目录条目。
+ * 工作台运行时模型 → 上游思考程度控件的条目契约。
  *
- * 运行时给的是 provider_source / provider_kind；上游选择器按 `modelSource` 把目录分成
- * 「跟随当前账号」（官方账号）与「本地配置」（自有 API Key、自建供应商）两族，所以这里
- * 把官方的 managed-login 行标成 follow-active，其余一律 provider-owned。
- * 面板账号同步出来的也是自建供应商，在选择器里就是一个普通的本地供应商文件夹——
- * 面板账户体系有自己独立的入口，不混进这个目录。
+ * 模型目录已经换成面板那套树（pages/chat/ModelPicker），上游选择器只剩思考程度按钮还在用；
+ * 这里把运行时的 provider_source / provider_kind 翻译成它要的条目，并带上本地记住的思考强度。
  */
 
 /** 本仓库只有一个 MiniMax 账号，官方行的账号引用固定用它。 */
@@ -66,32 +63,6 @@ export function toPickerEntry(m: ModelInfo, opts: PickerEntryOptions): WebuiMode
     enabled: m.enabled,
     selected: m.selected,
   };
-}
-
-export function toPickerEntries(models: readonly ModelInfo[], opts: PickerEntryOptions): WebuiModelPickerEntry[] {
-  return models.filter((m) => m.enabled && m.modelId).map((m) => toPickerEntry(m, opts));
-}
-
-/** 选择器右上角的账号上下文：本仓库只有一个账号，未登录时标成需要重新授权。 */
-export function pickerSourceContext(accountLoggedIn: boolean | null): {
-  activeAccountRef: string;
-  activeAccountLabel: string;
-  accounts: { accountRef: string; displayName: string; status: string }[];
-} {
-  return {
-    activeAccountRef: MINIMAX_ACCOUNT_REF,
-    activeAccountLabel: MINIMAX_ACCOUNT_LABEL,
-    accounts: [{
-      accountRef: MINIMAX_ACCOUNT_REF,
-      displayName: MINIMAX_ACCOUNT_LABEL,
-      status: accountLoggedIn === false ? "reauth" : "ready",
-    }],
-  };
-}
-
-/** 目录条目 → 运行时模型：按 provider / model / variant 找回来。 */
-export function findModelForEntry(models: readonly ModelInfo[], entry: WebuiModelPickerEntry): ModelInfo | null {
-  return models.find((m) => m.providerId === entry.providerId && m.modelId === entry.modelId && m.variant === (entry.variant ?? "")) ?? null;
 }
 
 /**

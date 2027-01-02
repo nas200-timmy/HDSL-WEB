@@ -2,10 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   draftToSelectExtra,
-  findModelForEntry,
   isManagedAccountModel,
-  pickerSourceContext,
-  toPickerEntries,
   toPickerEntry,
 } from "../src/minimax/modelPickerAdapter.ts";
 import type { ModelInfo } from "../src/minimax/types.ts";
@@ -40,8 +37,6 @@ test("官方登录账号行映射成 follow-active，未登录时标成不可用
   assert.equal(loggedOut.available, false);
   const unknown = toPickerEntry(m, { accountLoggedIn: null });
   assert.equal(unknown.available, undefined);
-  assert.equal(pickerSourceContext(false).accounts[0].status, "reauth");
-  assert.equal(pickerSourceContext(true).accounts[0].status, "ready");
 });
 
 test("自有 API Key、自建供应商与面板账号同步出来的供应商都是 provider-owned", () => {
@@ -60,29 +55,17 @@ test("自有 API Key、自建供应商与面板账号同步出来的供应商都
   assert.deepEqual(sw.thinkingConfig, { mode: "switchable", default_value: "true" });
 });
 
-test("目录只收启用的模型，本地记住的思考强度挂在条目上", () => {
-  const models = [
-    model("minimax", "MiniMax-M4", { providerKind: "minimax-managed" }),
-    model("minimax", "MiniMax-M3", { providerKind: "minimax-managed", enabled: false }),
-  ];
-  const entries = toPickerEntries(models, { accountLoggedIn: true, effortFor: (p, id) => (id === "MiniMax-M4" ? "high" : undefined) });
-  assert.equal(entries.length, 1);
-  assert.deepEqual(entries[0].thinking, { effort: "high" });
+test("本地记住的思考强度挂在条目上", () => {
+  const m = model("minimax", "MiniMax-M4", { providerKind: "minimax-managed" });
+  assert.equal(toPickerEntry(m, { accountLoggedIn: true }).thinking, undefined);
+  assert.deepEqual(toPickerEntry(m, { accountLoggedIn: true, effortFor: () => "high" }).thinking, { effort: "high" });
 });
 
-test("草稿 → 选模型请求的附加字段，条目能按 provider / model / variant 找回来", () => {
+test("草稿 → 选模型请求的附加字段", () => {
   assert.deepEqual(draftToSelectExtra({}), {});
   assert.deepEqual(draftToSelectExtra({ variant: "" }), { variant: "" });
   assert.deepEqual(draftToSelectExtra({ thinkingEffort: "high" }), { thinking: { effort: "high" } });
   // null 是「不覆盖，交给引擎」，对运行时来说就是默认档。
   assert.deepEqual(draftToSelectExtra({ thinkingEffort: null }), { thinking: { effort: "default" } });
   assert.deepEqual(draftToSelectExtra({ variant: "thinking", thinkingEffort: "low" }), { variant: "thinking", thinking: { effort: "low" } });
-
-  const models = [
-    model("minimax", "MiniMax-M4", { variant: "" }),
-    model("minimax", "MiniMax-M4", { variant: "thinking" }),
-  ];
-  const entries = toPickerEntries(models, { accountLoggedIn: true });
-  assert.equal(findModelForEntry(models, entries[1])?.variant, "thinking");
-  assert.equal(findModelForEntry(models, { ...entries[0], variant: "nope" }), null);
 });

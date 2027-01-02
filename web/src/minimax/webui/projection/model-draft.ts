@@ -80,31 +80,3 @@ export function resolveModelDraftSelection(params: {
       };
   }
 }
-
-/**
- * The parameter draft a source switch carries to the same model on another
- * MiniMax source. The composer already owns the input and the model's thinking
- * and context settings; changing who pays for the model must not reset them.
- */
-export function preserveWebuiModelDraftForSourceSwitch(
-  selected: WebuiModelPickerEntry | undefined,
-  draft: WebuiModelPickerDraft,
-): WebuiModelPickerDraft {
-  const variant =
-    draft.variant !== undefined ? draft.variant : selected?.variant;
-  const thinkingEffort =
-    draft.thinkingEffort !== undefined
-      ? draft.thinkingEffort
-      : selected?.thinking?.effort;
-  const contextLimit =
-    draft.contextLimit !== undefined
-      ? draft.contextLimit
-      : typeof selected?.contextLimit === "number"
-        ? selected.contextLimit
-        : undefined;
-  return {
-    ...(variant !== undefined ? { variant } : {}),
-    ...(thinkingEffort !== undefined ? { thinkingEffort } : {}),
-    ...(contextLimit !== undefined ? { contextLimit } : {}),
-  };
-}

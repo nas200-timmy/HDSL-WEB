@@ -4,8 +4,8 @@ import type { PanelAccountOption } from "./types.ts";
  * 模型来源判定：把运行时的供应商分成「官方账号」与「本地配置」两族，
  * 并认出哪些本地供应商是面板账号同步出来的。
  *
- * 选择器本身由上游 mcode-webui 的目录负责（见 webui/UPSTREAM.md）；这里只留判定，
- * 供适配层、面板账号入口与设置里的供应商面板共用。
+ * 模型目录由面板那套树负责（pages/chat/ModelPicker）；这里只留判定，
+ * 供订阅账号选择器、适配层、面板账号入口与设置里的供应商面板共用。
  */
 
 interface ProviderProbe {
