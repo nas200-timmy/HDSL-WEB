@@ -57,6 +57,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /// The panel's built-in last-resort agent, as a single in-process service.
@@ -6134,6 +6135,13 @@ public final class RescueService {
         }
         sshHostManager.closeAll();
         executor.shutdownNow();
+        // 等后台回合与子代理 worker 退出后再返回：否则调用方（如测试清理临时目录）在
+        // 返回后立即删盘时，worker 的迟到回调仍会往会话目录写文件。5 秒有界等待，不阻塞卡死线程。
+        try {
+            executor.awaitTermination(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         LOG.info("Rescue service shut down (" + sessions.size() + " sessions marked interrupted)");
     }
 }
