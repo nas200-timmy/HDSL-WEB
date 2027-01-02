@@ -1,0 +1,33 @@
+/* Ported from mcode-webui/minimax-code (MIT) — see ../UPSTREAM.md. Selectors are upstream's,
+   scoped under .mm-root and taken out of @layer so the workbench's own rules cannot outrank them.
+   Upstream comments are stripped; read them in the upstream file. */
+.mm-root {
+    
+    --webui-motion-duration-feedback: 120ms;
+    --webui-motion-duration-surface: 180ms;
+    --webui-motion-duration-disclosure: 160ms;
+    --webui-motion-duration-loading: 1.2s;
+    
+    --webui-motion-duration-popup-exit: 120ms;
+    
+    --webui-motion-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+    --webui-motion-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+    --webui-motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+    
+    --webui-motion-distance-surface: 8px;
+  }
+.mm-root .webui-motion-feedback {
+    transition-property: accent-color, color, background-color, border-color, box-shadow, opacity, outline-color, transform;
+    transition-duration: var(--webui-motion-duration-feedback);
+    transition-timing-function: var(--webui-motion-ease-standard);
+  }
+.mm-root .webui-motion-feedback-clip { transition: clip-path var(--webui-motion-duration-feedback) var(--webui-motion-ease-standard); }
+.mm-root .webui-motion-feedback-padding { transition: padding-right var(--webui-motion-duration-feedback) var(--webui-motion-ease-standard); }
+.mm-root .webui-motion-feedback-opacity { transition: opacity var(--webui-motion-duration-feedback) var(--webui-motion-ease-standard); }
+@media (prefers-reduced-motion: reduce) {.mm-root {
+      --webui-motion-duration-feedback: 0.01ms;
+      --webui-motion-duration-surface: 0.01ms;
+      --webui-motion-duration-disclosure: 0.01ms;
+      --webui-motion-duration-loading: 0.01ms;
+      --webui-motion-duration-popup-exit: 0.01ms;
+    }}

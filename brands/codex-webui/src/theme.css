@@ -1,0 +1,52 @@
+/* Bundled subset, no request to an external font service. */
+@font-face {
+  font-family: Inter;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light;
+  --link: #057166;
+  --bg: #fff;
+  --sidebar: #f9f9f9;
+  --surface: #fff;
+  --soft: #f5f5f5;
+  --soft-hover: #ebebeb;
+  --line: #e7e7e7;
+  --line-strong: #d1d1d1;
+  --ink: #191919;
+  --muted: #5e5e5e;
+  --faint: #717171;
+  --accent: #1c1c1c;
+  --accent-hover: #383838;
+  --tint: #eaeaea;
+  --on-accent: #fff;
+  --green: #13805b;
+  --orange: #a65a0a;
+  --red: #c63e4b;
+  --shadow: 0 12px 36px rgba(0, 0, 0, 0.08), 0 2px 5px rgba(0, 0, 0, 0.04);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --link: #68d8c5;
+  --bg: #212121;
+  --sidebar: #171717;
+  --surface: #292929;
+  --soft: #303030;
+  --soft-hover: #383838;
+  --line: #393939;
+  --line-strong: #525252;
+  --ink: #f4f4f4;
+  --muted: #bcbcbc;
+  --faint: #a4a4a4;
+  --accent: #f3f3f3;
+  --accent-hover: #dedede;
+  --tint: #404040;
+  --on-accent: #171717;
+  --green: #60d5a8;
+  --orange: #f8bd71;
+  --red: #fb8995;
+  --shadow: 0 14px 42px rgba(0, 0, 0, 0.2), 0 2px 5px rgba(0, 0, 0, 0.14);
+}

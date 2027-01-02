@@ -74,6 +74,19 @@ class BrandCatalogTest {
     }
 
     @Test
+    void timestampBuildNumbersSortWithoutOverflowingInt() {
+        String body = """
+                {"dist-tags":{"latest":"0.180.0"},
+                 "versions":{"0.1.2504161551":{},"0.1.2505291658":{},"0.180.0":{},"0.9.9999999999":{}}}""";
+
+        BrandCatalog.Snapshot snapshot = BrandCatalog.parse(body);
+
+        assertEquals(List.of("0.180.0", "0.9.9999999999", "0.1.2505291658", "0.1.2504161551"),
+                snapshot.versions());
+        assertEquals("0.180.0", snapshot.latest());
+    }
+
+    @Test
     void garbageYieldsAnEmptySnapshot() {
         assertTrue(BrandCatalog.parse("not json").versions().isEmpty());
         assertTrue(BrandCatalog.parse("{}").versions().isEmpty());

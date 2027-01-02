@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
-import { isTuiBrand, setTuiBrands } from "./brandKind";
-import { isMediaBrandKey } from "./brandGroups";
+import { setTuiBrands } from "./brandKind";
+import { brandViewOf } from "./brandGroups";
+import { isBrandKey } from "./components/BrandsView";
 import { ErrorIcon, InfoIcon } from "./components/icons";
 import { Decorator } from "./components/Decorator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -57,6 +58,7 @@ function preloadedRoute<K extends string>(load: () => Promise<Record<string, any
 
 const chatRoute = preloadedRoute(() => import("./pages/ChatPage"), "ChatPage");
 const rescueRoute = preloadedRoute(() => import("./rescue/RescueWorkbench"), "RescueWorkbench");
+const minimaxRoute = preloadedRoute(() => import("./minimax/MinimaxWorkbench"), "MinimaxWorkbench");
 const studioRoute = preloadedRoute(() => import("./studio/StudioPage"), "StudioPage");
 const studioCreateRoute = preloadedRoute(() => import("./studio/pages/CreatePage"), "default");
 const studioAssetsRoute = preloadedRoute(() => import("./studio/pages/AssetsPage"), "default");
@@ -67,6 +69,7 @@ const studioLogsRoute = preloadedRoute(() => import("./studio/pages/LogsPage"), 
 
 const ChatPageRoute = chatRoute.Component;
 const RescueWorkbenchRoute = rescueRoute.Component;
+const MinimaxWorkbenchRoute = minimaxRoute.Component;
 const StudioPageRoute = studioRoute.Component;
 const StudioCreateRoute = studioCreateRoute.Component;
 const StudioAssetsRoute = studioAssetsRoute.Component;
@@ -154,7 +157,7 @@ function RequireAuth() {
 function BrandDeepLink() {
   const { brand } = useParams();
   const encoded = encodeURIComponent(brand ?? "");
-  const view = isMediaBrandKey(brand) ? "media" : isTuiBrand(brand ?? "") ? "tui" : "brands";
+  const view = brand && isBrandKey(brand) ? brandViewOf(brand) : "brands";
   return <Navigate to={`/instances?view=${view}&brand=${encoded}`} replace />;
 }
 
@@ -409,6 +412,7 @@ export default function App() {
           </Route>
           {/* 应急 Agent 独立整页工作台：不套面板 Decorator/壁纸，自己一套极简布局。 */}
           <Route path="/rescue" element={<RescueWorkbenchRoute />} />
+          <Route path="/minimax/:instanceId" element={<MinimaxWorkbenchRoute />} />
           <Route path="/rescue/chat" element={<Navigate to="/rescue" replace />} />
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />

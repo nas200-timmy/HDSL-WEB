@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/// 第三方把工具调用写成 `<tool_call>` XML 时，不能把标记当答案展示。
+/// 默认输出预算上限规则。
 class ChatTurnManagerToolMarkupTest {
 
     @Test
@@ -33,24 +33,5 @@ class ChatTurnManagerToolMarkupTest {
         assertEquals(131_072, ChatTurnManager.defaultMaxTokens(1_000_000));
         // 能力表异常值退回保守默认，避免必然被拒的 max_tokens。
         assertEquals(8_192, ChatTurnManager.defaultMaxTokens(0));
-    }
-
-    @Test
-    void aCompleteToolCallBlockIsStrippedButTheAnswerStays() {
-        String text = "前言<tool_call><function=search_web><parameter=query>x</parameter>"
-                + "</function></tool_call>后记";
-        assertEquals("前言后记", ChatTurnManager.stripGenericToolCalls(text));
-    }
-
-    @Test
-    void anUnclosedBlockIsCutAtTheFirstMarker() {
-        assertEquals("半截", ChatTurnManager.stripGenericToolCalls("半截<tool_call><function=search_web>"));
-        assertEquals("保留", ChatTurnManager.stripGenericToolCalls("保留<function=search_web"));
-    }
-
-    @Test
-    void plainTextIsLeftAlone() {
-        assertEquals("没有任何标记", ChatTurnManager.stripGenericToolCalls("没有任何标记"));
-        assertEquals("说说 <tool_call> 这个标签长什么样", ChatTurnManager.stripGenericToolCalls("说说 <tool_call> 这个标签长什么样"));
     }
 }

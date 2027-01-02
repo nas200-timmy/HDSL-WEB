@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PopupMenu } from "../../components/PopupMenu";
 import {
   AddIcon, CheckIcon, FolderIcon, KeyboardArrowDownIcon, SearchIcon, SettingsIcon, StorageIcon,
 } from "../../components/icons";
 import type { ChatModelInfo } from "../../types";
 import { ModelCaps } from "./ModelCaps";
+import { FAMILY_ORDER, modelFamily } from "./modelFamily";
 
 export interface ModelGroup {
   name: string;
@@ -19,13 +20,6 @@ const EXPANDED_SOURCES_KEY = "chat.modelPicker.expandedSources";
 const EXPANDED_FAMILIES_KEY = "chat.modelPicker.expandedFamilies";
 const HIDDEN_KEY = "chat.modelPicker.hidden";
 
-const FAMILY_ORDER = [
-  "Qwen", "DeepSeek", "Kimi", "GLM", "MiniMax", "混元", "豆包", "MiMo",
-  "StepFun", "LongCat", "Claude", "Gemini", "OpenAI", "Grok", "Llama",
-  "Mistral", "Cohere", "文心", "Yi", "Baichuan", "InternLM", "Pangu",
-  "SenseNova", "Spark", "其他",
-];
-
 function readSet(key: string): Set<string> {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
@@ -35,45 +29,21 @@ function readSet(key: string): Set<string> {
   }
 }
 
+/** 这个键从来没有被写过：还没有人动过展开状态。 */
+function isPristine(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === null;
+  } catch {
+    return false;
+  }
+}
+
 function writeSet(key: string, value: Set<string>) {
   try {
     localStorage.setItem(key, JSON.stringify([...value]));
   } catch {
     // A blocked storage must not make the picker unusable.
   }
-}
-
-/// Model families are inferred from the id, not from another directory: the account page may be
-/// offline, and the ids are stable enough — `qwen3.8-max`, `glm-5.3`, `kimi-k3`, `MiniMax-M3`.
-export function modelFamily(id: string): string {
-  const leaf = id.split("/").pop()?.toLowerCase() ?? id.toLowerCase();
-  if (leaf.includes("qwen") || leaf.includes("qwq")) return "Qwen";
-  if (leaf.includes("deepseek")) return "DeepSeek";
-  if (leaf.includes("kimi") || leaf.includes("moonshot")) return "Kimi";
-  if (leaf.includes("glm") || leaf.includes("zhipu")) return "GLM";
-  if (leaf.includes("minimax")) return "MiniMax";
-  if (leaf.includes("hunyuan") || /^hy[0-9]/.test(leaf)) return "混元";
-  if (leaf.includes("doubao")) return "豆包";
-  if (leaf.includes("mimo")) return "MiMo";
-  if (leaf.includes("step")) return "StepFun";
-  if (leaf.includes("longcat")) return "LongCat";
-  if (leaf.includes("claude")) return "Claude";
-  if (leaf.includes("gemini") || leaf.includes("gemma")) return "Gemini";
-  if (/^(gpt|o[1-9]|chatgpt)/.test(leaf)) return "OpenAI";
-  if (leaf.includes("grok")) return "Grok";
-  if (leaf.includes("llama")) return "Llama";
-  if (leaf.includes("mistral") || leaf.includes("mixtral")
-      || leaf.includes("codestral") || leaf.includes("devstral")
-      || leaf.includes("magistral") || leaf.includes("pixtral")) return "Mistral";
-  if (leaf.includes("command") || leaf.includes("cohere")) return "Cohere";
-  if (leaf.includes("ernie") || leaf.includes("wenxin")) return "文心";
-  if (/^yi[-.]/.test(leaf)) return "Yi";
-  if (leaf.includes("baichuan")) return "Baichuan";
-  if (leaf.includes("internlm")) return "InternLM";
-  if (leaf.includes("pangu")) return "Pangu";
-  if (leaf.includes("sensenova") || leaf.includes("sensechat")) return "SenseNova";
-  if (leaf.includes("spark")) return "Spark";
-  return "其他";
 }
 
 function familiesOf(group: ModelGroup): Array<{ name: string; models: ChatModelInfo[] }> {
@@ -101,15 +71,32 @@ function familyKey(source: string, family: string): string {
 
 /** 模型选择器：资源管理器式树，来源（盘符）→ 品牌（文件夹）→ 模型（文件）。 */
 export function ModelPicker({
-  groups, account, model, disabled, onPick, onManage, onAdd,
+  groups, account, model, disabled, onPick, onManage, onAdd, popupClassName, emptyLabel = "选择模型",
+  flat = false, defaultExpanded = false, emptyText, popupFooter, triggerLabel,
 }: {
   groups: ModelGroup[];
   account: string | null;
   model: string | null;
   disabled: boolean;
   onPick: (account: string, model: string) => void;
-  onManage: () => void;
-  onAdd: () => void;
+  /** 打开「管理模型服务」；不传就不渲染底部按钮行。 */
+  onManage?: () => void;
+  /** 打开「添加模型服务」；不传就不渲染底部按钮行。 */
+  onAdd?: () => void;
+  /** 追加到弹层根节点的自定义类名（供嵌入方做换肤，不改变默认聊天样式）。 */
+  popupClassName?: string;
+  /** 未命中当前来源模型时触发器显示的文字。 */
+  emptyLabel?: string;
+  /** 不分品牌文件夹：来源下面直接列模型（来源里模型很少时，文件夹只是多一次点击）。 */
+  flat?: boolean;
+  /** 还没有人动过展开状态时，来源默认展开（单个来源的选择器不必先点一下才看到模型）。 */
+  defaultExpanded?: boolean;
+  /** 一个来源都没有时的说明，替换默认的「还没有可用的模型服务」。 */
+  emptyText?: string;
+  /** 追加在模型列表下面、底部按钮行上面的自定义内容。 */
+  popupFooter?: ReactNode;
+  /** 固定触发器文字（如「面板账号」），避免与主模型选择器并排时重复显示同一模型名；不影响弹层内选中高亮。 */
+  triggerLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -117,10 +104,15 @@ export function ModelPicker({
   const [expandedFamilies, setExpandedFamilies] = useState<Set<string>>(() => readSet(EXPANDED_FAMILIES_KEY));
   const [hidden, setHidden] = useState<Set<string>>(() => readSet(HIDDEN_KEY));
   const [showHidden, setShowHidden] = useState(false);
+  // 只在本实例第一次渲染时判断：之后别的实例写了这个键不算「有人动过」。
+  const [sourcesUntouched, setSourcesUntouched] = useState(() => isPristine(EXPANDED_SOURCES_KEY));
   const anchor = useRef<HTMLButtonElement | null>(null);
   const search = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => writeSet(EXPANDED_SOURCES_KEY, expandedSources), [expandedSources]);
+  useEffect(() => {
+    if (sourcesUntouched) return;
+    writeSet(EXPANDED_SOURCES_KEY, expandedSources);
+  }, [expandedSources, sourcesUntouched]);
   useEffect(() => writeSet(EXPANDED_FAMILIES_KEY, expandedFamilies), [expandedFamilies]);
   useEffect(() => writeSet(HIDDEN_KEY, hidden), [hidden]);
 
@@ -175,8 +167,10 @@ export function ModelPicker({
   );
 
   const toggleSource = (name: string) => {
+    setSourcesUntouched(false);
     setExpandedSources((current) => {
-      const next = new Set(current);
+      // 默认展开时集合还是空的、来源却都开着：先把「全展开」落成集合，再改这一项。
+      const next = new Set(sourcesUntouched && defaultExpanded ? groups.map((group) => group.name) : current);
       if (next.has(name)) next.delete(name);
       else next.add(name);
       return next;
@@ -194,6 +188,7 @@ export function ModelPicker({
   };
 
   const hide = (name: string) => {
+    setSourcesUntouched(false);
     setHidden((current) => new Set(current).add(name));
     setExpandedSources((current) => {
       const next = new Set(current);
@@ -223,8 +218,8 @@ export function ModelPicker({
         title={current ? `${current.id} · 上下文 ${current.capabilities.maxContext}` : "选择模型"}
       >
         <span className="chat-model-button-main">
-          <span className="chat-model-button-label">{current?.id ?? "选择模型"}</span>
-          {currentGroup && <span className="chat-model-button-provider">{currentGroup.label}</span>}
+          <span className="chat-model-button-label">{triggerLabel ?? current?.id ?? emptyLabel}</span>
+          {!triggerLabel && currentGroup && <span className="chat-model-button-provider">{currentGroup.label}</span>}
         </span>
         <KeyboardArrowDownIcon size={14} />
       </button>
@@ -233,7 +228,7 @@ export function ModelPicker({
         open={open}
         anchor={anchor.current}
         onClose={() => setOpen(false)}
-        className="chat-model-popup"
+        className={`chat-model-popup${popupClassName ? ` ${popupClassName}` : ""}`}
         repositionKey={layoutKey}
       >
         <div className="chat-model-popup-head">
@@ -249,14 +244,14 @@ export function ModelPicker({
           {visible.length === 0 ? (
             <div className="chat-model-popup-empty">
               {groups.length === 0
-                ? "还没有可用的模型服务"
+                ? (emptyText ?? "还没有可用的模型服务")
                 : hiddenGroups.length > 0 ? "匹配的来源都已隐藏" : "没有匹配的模型"}
             </div>
           ) : visible.map(({ group, groupMatches, models }) => {
             const source = group.name;
-            const families = familiesOf({ ...group, models });
-            const sourceOpen = q ? true : expandedSources.has(source);
-            const brandLevel = families.length > 1;
+            const families = flat ? [] : familiesOf({ ...group, models });
+            const sourceOpen = q ? true : expandedSources.has(source) || (defaultExpanded && sourcesUntouched);
+            const brandLevel = !flat && families.length > 1;
             return (
               <div className="chat-model-popup-tree" key={source}>
                 <div className="chat-model-tree-row chat-model-tree-source">
@@ -345,26 +340,33 @@ export function ModelPicker({
             </div>
           )}
         </div>
-        <div className="chat-model-popup-foot">
-          <button
-            onClick={() => {
-              setOpen(false);
-              onAdd();
-            }}
-          >
-            <AddIcon size={14} />
-            添加模型服务
-          </button>
-          <button
-            onClick={() => {
-              setOpen(false);
-              onManage();
-            }}
-          >
-            <SettingsIcon size={14} />
-            管理模型服务
-          </button>
-        </div>
+        {popupFooter}
+        {(onAdd || onManage) && (
+          <div className="chat-model-popup-foot">
+            {onAdd && (
+              <button
+                onClick={() => {
+                  setOpen(false);
+                  onAdd();
+                }}
+              >
+                <AddIcon size={14} />
+                添加模型服务
+              </button>
+            )}
+            {onManage && (
+              <button
+                onClick={() => {
+                  setOpen(false);
+                  onManage();
+                }}
+              >
+                <SettingsIcon size={14} />
+                管理模型服务
+              </button>
+            )}
+          </div>
+        )}
       </PopupMenu>
     </>
   );

@@ -41,6 +41,7 @@ public final class RescuePanelTools {
     private final @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals;
     private final @Nullable org.jackhuang.hmcl.web.config.ServerConfig config;
     private final @Nullable org.jackhuang.hmcl.web.task.TaskService taskService;
+    private final @Nullable org.jackhuang.hmcl.web.minecraft.McRuntime mcRuntime;
 
     public RescuePanelTools(Path dataDir) {
         this(dataDir, null);
@@ -51,7 +52,7 @@ public final class RescuePanelTools {
     ///                  null hides `WebSearch` (bare deployment / tests)
     public RescuePanelTools(Path dataDir,
                             @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore) {
-        this(dataDir, chatStore, null, null, null, null);
+        this(dataDir, chatStore, null, null, null, null, null);
     }
 
     /// The full form used by the panel: `dshRuntime`, `terminals` and `config`
@@ -63,7 +64,7 @@ public final class RescuePanelTools {
                             @Nullable org.jackhuang.hmcl.web.instance.InstanceRuntime dshRuntime,
                             @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals,
                             @Nullable org.jackhuang.hmcl.web.config.ServerConfig config) {
-        this(dataDir, chatStore, dshRuntime, terminals, config, null);
+        this(dataDir, chatStore, dshRuntime, terminals, config, null, null);
     }
 
     public RescuePanelTools(Path dataDir,
@@ -72,12 +73,23 @@ public final class RescuePanelTools {
                             @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals,
                             @Nullable org.jackhuang.hmcl.web.config.ServerConfig config,
                             @Nullable org.jackhuang.hmcl.web.task.TaskService taskService) {
+        this(dataDir, chatStore, dshRuntime, terminals, config, taskService, null);
+    }
+
+    public RescuePanelTools(Path dataDir,
+                            @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+                            @Nullable org.jackhuang.hmcl.web.instance.InstanceRuntime dshRuntime,
+                            @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals,
+                            @Nullable org.jackhuang.hmcl.web.config.ServerConfig config,
+                            @Nullable org.jackhuang.hmcl.web.task.TaskService taskService,
+                            @Nullable org.jackhuang.hmcl.web.minecraft.McRuntime mcRuntime) {
         this.dataDir = dataDir;
         this.chatStore = chatStore;
         this.dshRuntime = dshRuntime;
         this.terminals = terminals;
         this.config = config;
         this.taskService = taskService;
+        this.mcRuntime = mcRuntime;
     }
 
     /// The registry of panel tools to merge into a session's tool set.
@@ -88,6 +100,9 @@ public final class RescuePanelTools {
                 .register(new DiagnoseInstanceTool())
                 .register(new InstanceActionTool());
         for (Tool tool : RescueExtraTools.registry(dataDir).all()) {
+            registry.register(tool);
+        }
+        for (Tool tool : McPanelTools.registry(dataDir, config, terminals, mcRuntime).all()) {
             registry.register(tool);
         }
         registry.register(new RuntimeManageTool(dataDir, config, taskService));

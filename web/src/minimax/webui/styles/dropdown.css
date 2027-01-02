@@ -1,0 +1,82 @@
+/* Ported from mcode-webui/minimax-code (MIT) — see ../UPSTREAM.md. Selectors are upstream's,
+   scoped under .mm-root and taken out of @layer so the workbench's own rules cannot outrank them.
+   Upstream comments are stripped; read them in the upstream file. */
+.mm-root .webui-dropdown {
+    position: relative;
+  }
+.mm-root .webui-dropdown--detached {
+    display: contents;
+  }
+.mm-root .webui-dropdown-popup {
+    position: fixed;
+    z-index: 120;
+    border: 1px solid var(--border_light);
+    border-radius: 12px;
+    background: var(--bg_default_primary);
+    color: var(--text_default_primary);
+    font-size: 14px;
+    line-height: 20px;
+    box-shadow: var(--elevation_md);
+    animation: webui-dropdown-in var(--webui-motion-duration-surface) var(--webui-motion-ease-enter);
+  }
+.mm-root .webui-flyout-surface {
+    border: 1px solid var(--border_light);
+    border-radius: 12px;
+    background: var(--bg_default_primary);
+    color: var(--text_default_primary);
+    box-shadow: var(--elevation_md);
+  }
+.mm-root .webui-dropdown-popup.is-leaving {
+    pointer-events: none;
+    animation: webui-dropdown-out var(--webui-dropdown-exit-duration, var(--webui-motion-duration-popup-exit))
+      var(--webui-motion-ease-exit) forwards;
+  }
+@keyframes webui-dropdown-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+@keyframes webui-dropdown-in-reverse {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+@keyframes webui-dropdown-out {
+    from {
+      opacity: 1;
+      transform: none;
+    }
+    to {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+@keyframes webui-dropdown-out-reverse {
+    from {
+      opacity: 1;
+      transform: none;
+    }
+    to {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+.mm-root .webui-dropdown-popup[data-webui-dropdown-side="top"], .mm-root .webui-dropdown-popup[data-webui-dropdown-side="left"] {
+    animation-name: webui-dropdown-in-reverse;
+  }
+.mm-root .webui-dropdown-popup.is-leaving[data-webui-dropdown-side="top"], .mm-root .webui-dropdown-popup.is-leaving[data-webui-dropdown-side="left"] {
+    animation-name: webui-dropdown-out-reverse;
+  }
+@media (prefers-reduced-motion: reduce) {.mm-root .webui-dropdown-popup, .mm-root .webui-dropdown-popup.is-leaving, .mm-root .webui-flyout-surface {
+      animation: none;
+    }}

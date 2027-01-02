@@ -792,13 +792,20 @@ torchvision 0.24.1+cpu（必须配对），再用过滤过的 requirements 排�
 - **`/i/<id>/` 未启动时 404**：品牌实例 id 只在面板进程内登记过才解析；磁盘上有、从未启动过的
   实例走品牌区 API 启动。
 
-## TUI 品牌实例（Qwen Code / MiMo Code / MiniMax Code / Grok Build）
+## 品牌分组与纯 TUI 品牌（Qwen Code / MiMo Code / Grok Build）
 
-这四家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、没有端口、
-没有 `/i/<id>/` 挂载。实例列表左侧子侧栏有**独立的一栏「TUI 品牌实例」**（`?view=tui`），
-只装 Qwen / MiMo / MiniMax / Grok；「品牌实例」栏是 ZCode 与 Kimi / OpenCode / Claude Web / Octop / Hermes / Pi（PI WEB），
-Studio / ComfyUI / Infinite Canvas / MoeKoe Music 另归「媒体 / 艺术实例」栏，三者互不混排。
-实例卡只提供「进入终端 / 停终端 / 版本 / 安装日志 / 重命名 / 删除」，不再显示启动、停止、打开网页。
+左侧实例分组顺序固定为「品牌实例 → 工作台实例 → TUI 品牌实例 → 媒体 / 艺术实例」（与 `web/src/brandGroups.ts` 一致）：
+- 「品牌实例」放上游自带网页的品牌：ZCode、Kimi、OpenCode、Claude Web、Octop、Hermes；
+- 「工作台实例」放由面板或社区提供网页工作台的品牌：Codex、MiniMax、Pi；
+- 「TUI 品牌实例」放纯终端品牌：Qwen、MiMo、Grok；
+- 「媒体 / 艺术实例」放 Studio、ComfyUI、Infinite Canvas、MoeKoe Music。
+
+Qwen / MiMo / Grok 这三家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、
+没有 `/i/<id>/` 挂载（启动/停止/打开网页回 `409 tui_only`），实例卡只提供终端与版本管理动作。
+**MiniMax** 的 `kind` 也保持 `TUI`（`launch` 同样回 `409 tui_only`），但分类归在 `Category.WORKBENCH`（工作台实例栏），
+它的 TUI 终端形态参数与这三家一致、一并列在下表；网页工作台走独立的 `/minimax/<id>` 面板原生页（见下节），不经 `launch`、
+不占 `/i/<id>/` 端口，与 TUI 终端互斥。Pi（`pi-web`）与 Codex（`codex`）是 `Kind.HYBRID` 且归 `Category.WORKBENCH`，
+网页工作台与 TUI 双入口按各自能力位提供。
 
 | | Qwen Code | MiMo Code | MiniMax Code |
 |---|---|---|---|
@@ -816,6 +823,73 @@ Studio / ComfyUI / Infinite Canvas / MoeKoe Music 另归「媒体 / 艺术实例
 启动接口对 TUI 品牌回 `409 tui_only`；Go 客户端按 `/api/brands/capabilities` 的 `kind`
 隐藏启动/停止，只留终端。网页端同样按这个能力位渲染，不靠品牌 id 硬编码。
 
+### MiniMax 网页工作台（`/minimax/:id`）
+
+MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`），但从 MiniMax 0.8.9 起官方 MIT npm 包自带
+`mcode app-server` 子命令，面板因此给 MiniMax 实例卡提供「工作台」入口：
+
+- **前端**：源码在 `web/src/minimax/`，作为面板主 SPA 的独立整页路由 `/minimax/:instanceId` 构建进
+  `web/dist` → jar `/web/`。视觉参考官方桌面端设计 token（`.light`/`.dark` 语义色：浅灰 `#F5F5F5` 侧栏、白底主区、
+  中性灰用户气泡、近黑 `#171717` 主按钮、暗色反转白按钮、`#0094FC` 强调蓝），自带 `MmModal`/`MmConfirm`/`PillDropdown`
+  等自有控件，不引用面板 `--monet-*` 或 Rescue 外观组件。外观偏好独立存于 `localStorage` 键 `minimax.appearance.v1`
+  （明暗模式、强调色、可选壁纸开关、壁纸可见度、表面不透明度、磨砂模糊半径），壁纸默认关闭。思考过程与工具调用默认收起为无框裸摘要行，手动点击才在图标中心引导线下展开。浏览器兼容与面板其它页面同一底线（Chrome 109 / FF 115，进 `/plain` 规则不变）。
+- **界面与交互（对齐官方桌面端）**：侧栏为 46px 头部（品牌标记回新任务首页、搜索与收起图标）+ 30px 无框扁平行导航（新建任务/搜索/插件・模型），会话支持「项目」（按 `workspaceDir` 分组折叠、超 8 条折叠为「展开其余 N 项」、组头 `+` 在该目录建新任务）与「最近任务」平铺两种视图切换（存 `mm.sidebarViewMode`）；会话行为 30px 单行标题，平时右侧显示浅灰时间，桌面悬停（触屏常显）换成置顶/更多操作图标。桌面可收起成 52px 图标窄轨（logo 悬停变展开图标、`Ctrl/⌘+B` 切换、状态存 `mm.sidebarCollapsed`）。`Ctrl/⌘+K` 打开 Spotlight 风搜索浮层（键盘上下选择、Enter 打开、Esc 关闭）。底部为 28px 头像 + 双行账号信息，点击弹出账户菜单（登录/退出、供应商、外观、深浅色切换、返回面板实例列表）。时间线用户气泡为官方 `bg_grouped_tertiary` 色（浅 `#F5F5F5` / 暗 `#262626`）`16px` 圆角 `8px 12px` 内边距，复制/回退/时间戳为悬停显现的小图标（触屏常显），连续助手活动步紧凑成组、仅正文消息显示底部操作栏。首页为居中 24px 细字重标题（400）+ 官方标语 + 胶囊建议，工作目录收成输入框上方的轻量路径行。输入框为官方 `20px` 圆角 + 弥散软阴影卡片：左侧圆形 `+` 菜单（图片附件、压缩上下文）与权限 ghost 下拉，右侧模型/思考强度 ghost 下拉（菜单右对齐）、可点击压缩的上下文环、圆形上箭头发送钮与圆形方块停止钮，支持直接拖入图片。草稿按会话隔离持久化在 `localStorage` `mm.drafts.<instanceId>`（新建任务首页为独立键），发送成功才清空、失败或缺工作目录时保留原文。置顶状态以上游 `GET /preferences/pinned-items-order` 的 `items[]` 为准（`/agent/:name/session` 的 session 对象不返回 `pinned` 字段），置顶/取消置顶写 `/pin/session` 并同步乐观更新与回滚。结构容器本身不设 `backdrop-filter`（避免固定定位遮罩被限制在容器盒内），壁纸磨砂放在 `::before` 伪元素上且侧栏不设独立 `z-index`，保证浮层全屏遮罩与点击命中正确。
+- **实例卡打开与右抽屉契约**：MiniMax 是 `--stdio` app-server，**没有 loopback HTTP 端口，绝不能通过 `/i/<id>/` 外部反代挂载打开**（`InstanceProxyServlet` 对 MiniMax 只会回 `502 {"error":"instance not running"}`）。实例打开统一走 `brandOpenTargetUrl`（原生页优先 `nativeUrl`=`/minimax/<id>`，minimax 兜底也是 `/minimax/<id>`），`store.tsx` 组装 `s.external` 时必须带上 `url` 与 `nativeUrl`（曾因通用 TUI 循环漏传导致实例卡 `doOpen` 落到 `/i/`）。右侧抽屉 `MinimaxRightDrawer` 在 `open === false` 时直接返回 `null`（同时停止队列轮询），CSS `.mm-right-drawer` 默认 `display:none`、`.open` 才 `display:flex`。
+- **后端桥**：`MiniMaxAppServerManager`（`/api/minimax/*` → `MiniMaxWebApiServlet`）按实例用
+  `Privileges.agentProcessBuilder` 启动 `node cli.js app-server --stdio --data-dir <home>/.minimax ...`。
+  外层是换行 JSON-RPC，业务走 `desktopService/transport` 帧隧道（`streamWindow` 流控逐块回 `stream-credit`）。
+  用 `--stdio` 的好处是没有监听端口、父进程退出/关 stdin 时子进程自动以退出码 0 退出，显式停止再经
+  `ProcessTree.terminate` 清整棵树。`/api/minimax` 对机器 token 走 `AgentScopes.forbidden` 硬封闭，仅浏览器会话可用，
+  并按 Rescue/Pi 同标准接入开发者提权 `PROXY` 档位与紧急停机冻结。
+- **互斥与联动**：与 PTY TUI 共用 `<home>/.minimax`，两者不并发运行。启动工作台会关闭该实例 PTY；
+  在面板打开 PTY、删除实例、切换实例版本或点击实例停止时都会停掉网页 `app-server`；终端弹窗关闭后工作台会自动恢复拉起。
+  进程空闲 30 分钟且无活动流时由回收器自动停止。紧急停机时装配期钩子会调用 `stopAllRunning` 回收全部运行中的
+  `app-server`，停机期间工作台的写操作与 HTTP 隧道冻结，唯独 `POST /api/minimax/{id}/stop` 仍放行（只停不启，
+  `MiniMaxWebApiServlet` 与前置 `DeveloperGuardFilter` 口径一致）。
+- **OAuth 登录持久化**：登录状态按官方 `account/read` 的 `state === "authenticated"` 严格判定（`reauthentication_required`
+  等状态给出对应提示与重新授权入口，不算已登录）。上游 `auth.json` 的凭据键含「`--data-dir` 绝对路径」的 SHA-256 哈希，
+  容器重建/目录迁移后路径变化会导致旧凭据失配；`MiniMaxAuthPersistence` 在启动前固定 `--data-dir` 为规范化绝对路径
+  `<home>/.minimax`（权限 0700），若记录唯一且不含当前键则把原凭据键原子迁移到当前键（不改 token 值，保留 0600 与原 uid/gid），
+  并把 `auth/` 树属主交接给运行实例的 agent 用户，使重启/目录迁移以及同路径下的 TUI 与工作台切换都不丢登录。
+- **面板账号桥**：`GET /api/minimax/{id}/panel-accounts` 与 `POST .../link-panel-account`（body `{accountKey?, modelId?}`，
+  `accountKey` 省略即同步全部）把面板账户存储（与聊天页同源）中的 API 账号同步为 MiniMax 的自定义模型供应商
+  （`/minimax-desktop/api/v1/model-providers/user/create|update`，按协议映射 `anthropic-messages`/`openai-completions` 等）。
+  明文 API Key 只在后端 Java 侧读取并通过内网帧隧道提交给本实例运行时，两个接口对外响应只含 `maskedKey` 脱敏结果；
+  面板账号键到 MiniMax `provider_id` 的映射持久化在实例根目录 `minimax-panel-providers.json`，重复接入走 update 不会重复建供应商。  工作台输入框右侧的「面板账号」入口（`MinimaxPanelAccounts`）**直接复用面板那套模型选择器** `pages/chat/ModelPicker`（聊天/Studio/Rescue 共用的「来源 → 家族 → 模型」树，靠给 `ModelPicker` 新增的可选参数 `popupClassName`、`emptyLabel` 挂载 `.mm-panel-tree-popup` 覆盖类与默认触发文案，聊天等默认调用行为不变）：`MinimaxPanelAccounts` 只做薄封装，数据由 `panelModelGroups.ts` 把 MiniMax 可用面板账户（`panelAccounts`）与面板聊天账户接口 `/api/chat/accounts` 的 `modelList`（带后端算好的能力徽章 `capabilities`）按账户 key 合并成 `ModelGroup[]`（拿不到能力数据时退回 `PanelAccountOption.models`）。弹层 portal 到 `document.body`（不在 `.mm-root` 内），因此 `.mm-panel-tree-popup` 自带 `box-sizing` 与按钮去边框重置，并把底色固定为白色 `#fff` + MiniMax 文本/悬停/`#0094fc` 强调色（不使用 `color-mix`）；触发器在 `.mm-panel-model-picker` 下贴合 Composer 胶囊高度。点选某个来源（`account.name` 即 `DshAccount.key()`）下的模型直接调 `onUseModel`（`handleUsePanelModel`）走自动幂等 `linkPanelAccount(key, modelId)` + `models/select` 切换；底部「添加模型服务」新标签打开 `withBase("/accounts")` 面板账户管理页，「管理模型服务」打开设置里的模型供应商页。
+  左下角 `AccountMenu` 弹层必须有显式定位（普通侧栏 `.mm-side-foot` 内 `bottom: calc(100% + 6px); left: 8px; right: 8px`，窄轨 `.mm-rail` 设 `position: relative` 后向右弹出 `left: calc(100% + 6px); width: 236px`）；曾因浅色壳改造只留公共 `.mm-account-menu` 背景规则而丢失定位，导致菜单退化为静态位置并挤压底部头像栏。
+  前端模型选择器为官方下拉样式（运行时模型按供应商分组、超量按系列细分、支持搜索与思考强度入口），内嵌「面板账号」区一键接入并选用。
+- **任意文件上传（非图片暂存 + 上游资产注册）**：非图片文件在选中/拖入/粘贴时先调面板本地接口 `POST /api/minimax/{id}/stage-attachment`（body `{fileName, mimeType, dataBase64}`），
+  `MiniMaxAttachmentStaging` 校验文件名（只取 basename、消毒特殊字符与长度 ≤120）与大小（非图片单个 ≤16MB，图片 ≤8MB，空文件拒绝），写入实例私有目录
+  `<home>/.minimax/staged-attachments/attachment-*/file-<safeName>`（0700 目录、0600 文件，属主交接到 agent uid，不使用调用方给定路径，并顺手清理超 24h 的暂存目录）。
+  上传中附件卡显示 spinner 且禁止发送（图片与非图片一样先调 `stage-attachment` 落盘暂存，图片仅在本地用 `dataUrl` 预览缩略图）；发送时**图片与非图片统一走 `local.file_path` + 对应 `attachment_type`**（图片 `image`、非图片 `file`，上游 `registerMessageAttachments` 按 `type === "image"` 给磁盘文件注册 `v2/assets`），不再把 base64 `data_url` 内联进 `/message` JSON——否则两张 400KB 图片就会让请求体超过 1MiB 撞 `ApiGuardFilter` 的 413 `payload too large`。同时 `ApiGuardFilter.streamed()` 按路径正则放行 `/api/minimax/{id}/stage-attachment`（子路径挂载也匹配），其大小由 `MiniMaxWebApiServlet` 32MB 读流上限与 `MiniMaxAttachmentStaging` 16MB 解码上限各自兜底；MiniMax 桥接仍对 1MiB JSON 上限内的 `/message` 等接口受保护。`MessageItem.attachments` 归一化用户消息附件并在气泡上方渲染附件卡。
+  该接口位于 `/api/minimax/*` 下，自动继承机器票封闭、开发者提权 `PROXY` 与紧急停机冻结（`stage-attachment` 不在 stop 例外内）。
+- **会话回合聚合与模型选择器易用性**：`turnModel.ts` 把连续非 user 消息合并为逻辑回合（`共执行 X 分 Y 秒` + `0.5px` 分割线的折叠头，点击一键展开/收起全部活动明细），
+  回合内思考与工具段聚合成一行 `思考 X 次, 查看 Y 个文件, 执行 Z 条命令`（默认收起），展开工具显示灰圆角卡的「输入/输出」纯文本（提取命令字符串与 result content/stdout 文本，不再裸摆 JSON 大括号）；
+  用户气泡下显示 `HH:mm` 时间戳与回退/复制小图标，助手正文底部为图标+时间戳，交付物渲染文件图标卡片。首页 Hero 使用 `DefaultAvatars.tsx` 自绘原创默认头像（首页小机器人圆角方块、底部蜜桃猫脸圆头像，
+  不复制官方吉祥物/头像位图）+ 官方时段标语池（28px/600 字重），Composer 顶部用纯 CSS 渐变画出蓝白光晕，工作目录条与场景胶囊横排移到卡片下方，右下对齐免责声明。
+  模型下拉拆为「已接入模型」与「导入面板账号」两个页签（不再把未接入模型混在可用列表里），搜索框打开自动聚焦、定位当前选中项、支持 ↑↓/Enter/Esc 键盘导航、
+  大分组默认最多显示 8 个并提供「展开全部」、列表固定高度避免搜索时跳动；触发器合并显示 `模型名 档位 ⌄`，思考强度档位做成下拉内底部胶囊栏。上下文占用指示器只保留圆圈图标（不带 % 数字），点击只打开 `ContextMeter` 详情卡，绝不直接压缩或归档。
+- **二级设置页（官方双栏 SettingsModal 骨架）**：工作台设置不再用「顶部 tab + 单个滚动弹窗」，改为全窗口双栏（左侧 248px 侧栏含「返回应用」、设置搜索框与按「偏好 / 管理」分组的图标导航，右侧独立滚动的 720px `Section + Row` 分组圆角卡），Esc 或返回按钮关闭。外观页的强调色按钮是「圆点 + 名称」横排胶囊（`.mm-accent-swatch-btn` 不再写死 28×28），壁纸开关与滑杆统一在分组卡行内。模型供应商页的 MiniMax 账号状态按 `isAccountLoggedIn` 实时显示（`minimax-managed` 已登录标「已登录 · 可用」，未登录给「去登录」按钮跳转官方 OAuth 弹窗；API Key 类型单独标 `API Key`），不再硬编码「未登录时不可用」。右侧抽屉「变更与文件」解析 `ListSessionFilesResp.nodes`（DriveNode 名称 + `file_ext`）与 `GetSessionDiffResp.diffs`（`file`、`additions`、`deletions`、`diff`），不再把原始 `{"nodes":...}` JSON 或「变更 1…N」兜底铺到界面。
+- **提示词不丢与失败可见契约（对齐官方 TUI / WebUI 提交语义）**：
+  - 输入框文本与排队/插话都遵守「成功才清空、失败保留原文」（`onQueue`/`onSteer` 返回 `Promise<boolean>`，仅 true 时 `clearInput`）；新建会话首轮若建流失败，原文同时回填到该新会话草稿键。建流前失败会撤掉未落库的乐观气泡并在输入框上方显示**持久可关闭的错误横幅**（不只靠一闪而过的 toast）。
+  - 提交准入：已知会话有活动回合（`runningIds` 或本地在途流）直接 POST `/queue`，不再拿 `/message` 撞 409；`/message` 建流前收到 `local_session_busy`（非「another MCode process」跨进程占用）、`local_session_has_queued_messages`、`local_session_compacting` 等也自动降级入队，入队请求带 `client_request_id` 幂等去重。排队项不插乐观时间线气泡，统一由输入框上方的队列状态条和右侧「队列与任务」面板（支持 `paused` 横幅、删除单条排队消息、4s 轮询同步）展示。
+  - **队列暂停三选（`local_session_queue_paused`）**：手动停止或回合失败（`user-stop` / `turn-final-failure`）会让上游 SQLite 队列暂停，此后 `SendMessage` 返回 409。对齐官方 TUI `run-coordinator.ts`：只在**尚未收到任何流帧（未受理）**时弹三选弹窗（取消保留草稿 / 保留队列并发送 / 清空队列并发送），后两者带 `client_intent: "paused-queue-keep" | "paused-queue-clear"`（同时附 camelCase `clientIntent`）重发同一请求；绝不盲目自动重试。
+  - **SSE 终态与提前 EOF**：`session_status` `type:"error"` 的 `message`/`detail` 必须提取并触发持久错误横幅与 toast（`errorSource === "user-stop"` 视为正常停止不报错）；`queue_fallback` 帧识别为转队列而非空完成。Java 桥 `MiniMaxWebApiServlet` 在底层流异常时也只会干净结束 HTTP 200，因此前端收不到 `[DONE]` 或终态帧而 EOF 时不当作完成：保持 running 并显示「连接中断恢复中」，在 1.5s / 4s / 10s 读会话列表 `status.status_type === 1` 对账，确认服务端 idle 后才 `markRunning(false)` 并权威刷新，避免中途快照把流式草稿当脏草稿抹掉。
+  - **三类静默失败行必须可见**：上游 `preparation_error` 行 `msg_content` 为空、原因在 `preparation_error.message`，`compaction_failed` 原因在 `error` 字段，`kind === "undelivered"` 用户行表示未送达模型。`normalizeMessage` 分别提取为 `MessageItem.errorText` 与 `undeliveredReason`，时间线渲染为红色原因 notice 与「未送达模型 + 放回输入框重发」提示，不再隐形或只显示一句无原因的「上下文压缩未完成」。
+- **权限与问卷**：权限待办读 V2 原生 `/mavis/api/permission/requests`、回复走 `/mavis/api/permission/batch-reply`
+  （`decision: allowOnce/allowAlways/deny`）；注意 `default` 模式下 `ls`/`touch` 等静态策略会快速放行或改写 mavis-trash，
+  只有真正命中策略 `ask` 的命令（如 `node -e`、工作区外读取）才会弹审批卡，这是上游设计。问卷不依赖 0.8.9 未挂好的
+  `/questionnaire/pending` REST 路由，改由全局 SSE 事件流 `/minimax-desktop/api/v1/events` 的 `questionnaire.ask` 驱动，
+  提交时 `schema_version` 必须为 2。
+- **上下文占用与压缩**：上下文占用数据取自 `context_usage`（流式 `agent_message_chunk` 顶层以及消息顶层或 `raw_json` 内的
+  `context_window_tokens` / `used_tokens` / `total_count_source` / `components`，与官方 `getContextSnapshot` 从最近消息倒序取值同口径）。
+  输入框右下角圆环**只打开上下文详情浮层**（显示已用/剩余/总量、系统提示/记忆/工具/技能/消息等构成占比与来源徽标，绝不直接触发压缩）。
+  手动压缩（详情浮层内「压缩上下文 → 确认压缩」二次确认，或显式输入 `/compact`）调用的是官方 `/compact` 对应的同步接口
+  `POST /minimax-desktop/api/v1/agent/{name}/session/{id}/request-compaction`（body `{reason:"ui_request"}`）；前端按会话做防重入锁，
+  对 `NOTHING_TO_COMPACT`（无可压缩内容）、`local_session_compacting`（正在压缩）、`local_session_busy`（会话忙）与超时分别给出中文提示，
+  后端桥对该路径的响应头超时放宽到 10 分钟。**切勿用 `POST /session/:id/compress` 做压缩**：实测该端点在上游是
+  `setArchived`（传 `{}` 会把会话归档并移除置顶，返回 `{"success":true}`），与上下文压缩无关。
+
 ### 极限环境的两个边界（2026-11-27）
 
 - **MiniMax 预编译需要 GLIBCXX_3.4.29**：面板的运行时闭包是 Debian 11 / gcc10（上限 3.4.28），
@@ -825,6 +899,47 @@ Studio / ComfyUI / Infinite Canvas / MoeKoe Music 另归「媒体 / 艺术实例
 - **源码回退的 Zig 链接参数**：node-gyp 在 Linux 会传 GNU ld 的
   `-Wl,--exclude-libs,ALL`，Zig 的 lld 不认。Zig 的 `cc/c++/ld` 包装脚本会过滤掉这个只影响
   符号可见性的参数，链接继续；这是让 MiniMax 的源码回退不被卡在第一个目标文件上的补丁。
+
+## Codex（品牌，实验）
+
+Codex（OpenAI，Apache-2.0）是第二个**混合品牌**（`Brand.kind() == HYBRID`，与 PI WEB 同形态）：
+同一个 `@openai/codex` npm 安装（平台 optionalDependencies 分发 musl 静态原生二进制），
+实例可以是「网页工作台」或「仅终端」，创建时选择，之后随时在实例的「运行与版本」里切换。
+
+- **TUI**：PTY 里直接跑原生 `codex` 二进制（不经过 Node；`CodexTui` 从
+  `.pnpm/@openai+codex-<os>-<arch>@…/vendor/<triple>/bin/` 或 hoisted 布局解析，找不到平台
+  二进制才退回 `node bin/codex.js`）。`CODEX_HOME` 钉在 `<home>/.codex`——Codex 拒绝 `/tmp`
+  下的 home（无法给 helper 二进制建 PATH 别名），所以实例 home 必须在实例卷内，这对面板本就成立。
+- **Web 工作台**：上游不收编网页，面板内置的是 `hipldz/codex-webui-lite`（MIT）的本地补丁版
+  （源码在 `brands/codex-webui/`，补丁清单在它的 `UPSTREAM.md`）：构建产物是单个 esbuild 后端
+  bundle + Vite `dist/`（`build.gradle.kts` 的 `buildCodexWebHost` 打进 jar `/codex-web/host/`），
+  启动时由 `CodexWebRuntime` 物化到 `<home>/.hdsl-codex/web-host/`（防软链、原子 `.revision`，
+  与 Pi host 同一安全契约），再按实例起一个纯 `node:http` 进程，由它拉起
+  `codex app-server --stdio`（JSON-RPC）。后端只用 `node:*` 内置模块，零运行时 npm 依赖。
+- **反代：相对客户端，零改写**（`relativeClient`）：SPA 以 `base: "./"` 构建、查询串路由、
+  按 `location.pathname` 推导 API 前缀，挂 `/i/<id>/` 下不需要任何页面/脚本补丁。唯一的绝对
+  前缀是 bootstrap 里的 `meta.basePath`（文件下载/预览等少数请求用它拼）——代理会把 `/i/<id>`
+  剥掉再转发，所以启动时通过 `CODEX_WEB_PUBLIC_BASE_PATH`（面板补丁 3）把浏览器侧真实挂载
+  （面板 basePath + `/i/<id>`）告诉它，否则这几条请求会逃逸到面板根。SSE、审批、文件上传都是
+  普通流式 HTTP，走 `InstanceProxyServlet` 标准通道；它的 `Origin`/`Host` 检查与面板公网 Host
+  透传天然吻合（浏览器 Origin 与 Host 同为面板源）。
+- **容器没有 bwrap 这件事**：Codex 的 `workspace-write` 沙箱依赖 bubblewrap，而容器 seccomp
+  禁止非特权 user namespace，该档会让每条命令以 bwrap 错误失败。实例首次创建时面板写入
+  `<home>/.codex/config.toml`（`sandbox_mode = "danger-full-access"` + `approval_policy =
+  "on-request"`）与 `web-ui/settings.json`（`permission: "config"` 跟随 config.toml，而不是
+  WebUI 默认的 `ask`）——普通命令不进沙箱直接跑，需要提权的命令仍弹审批卡。**已存在的配置
+  永不覆盖**（`CodexSource.ensureHome` 只补缺）。
+- **登录（不开 TUI 也行）**：实例菜单「Codex 登录」提供设备码（ChatGPT 账号，新标签打开官方
+  授权页）与 API key 两种入口，后端是 `GET/POST/DELETE /api/brands/codex/instances/<id>/login`
+  （`CodexLoginManager` 管理 `codex login --device-auth` / `--with-api-key` 子进程，设备码流程
+  15 分钟 TTL，API key 只经 stdin 传递、不落地不回显）。凭据写在实例 `CODEX_HOME/auth.json`，
+  重启/重建容器不丢，同实例 TUI 与工作台共享；删实例会回收未完成的登录进程。TUI 里当然也有
+  Codex 自己的登录菜单，两条路等价。
+- **停止与回收**：走 `BrandRuntime` 标准通道（`Process.destroy()` → host 的 SIGTERM 处理先停
+  app-server 再退出，实测工具调用的子进程（如前/后台 `sleep`）一并回收，无孤儿）。
+- **Rust 源码自举是可选的最后手段**：默认走 npm 预编译二进制；`codex-rs` 工作区需要
+  `rustup + 1.99.1`（`rust-toolchain.toml` 钉死），面板构建工具链暂不内置 Rust——这是刻意的，
+  原生二进制覆盖 Linux/macOS/Windows 三平台已够。
 
 ## 相关代码
 

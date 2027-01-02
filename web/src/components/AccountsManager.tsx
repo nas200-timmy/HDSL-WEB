@@ -15,10 +15,11 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
-import { ConfirmDialog, Dialog } from "../components/Dialog";
+import { ConfirmDialog } from "../components/Dialog";
 import { ModelCapabilityDialog } from "../components/ModelCapabilityDialog";
+import { AddProviderAccountDialog } from "./AddProviderAccountDialog";
 import { ReasoningBatchControl } from "../components/ReasoningBatchControl";
 import {
   AddIcon,
@@ -30,17 +31,13 @@ import {
   SearchIcon,
   StarIcon,
 } from "../components/icons";
-import { loadAccounts, loadModelProviders, toast, useAppState } from "../store";
+import { loadAccounts, toast, useAppState } from "../store";
 import type {
   Account,
   ChatModelCapabilities,
-  CreateAccountBody,
-  ModelProvider,
   PatchAccountBody,
 } from "../types";
 import { errMsg } from "../utils";
-
-const CUSTOM_VENDOR = "__custom";
 
 /// 上下文的紧凑显示：1000000 → 1M，262144 → 262K。手动改错时一眼能看出来。
 function formatContext(tokens: number): string {
@@ -57,7 +54,6 @@ function formatContext(tokens: number): string {
 export function AccountsManager({ onClose }: { onClose?: () => void }) {
   const s = useAppState();
   const accounts = s.accounts ?? [];
-  const providers = s.modelProviders ?? [];
 
   const [selected, setSelected] = useState(accounts[0]?.name ?? "");
   const [query, setQuery] = useState("");
@@ -71,18 +67,12 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
   const [capLoading, setCapLoading] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
-  const [providerQuery, setProviderQuery] = useState("");
-  const [picked, setPicked] = useState<ModelProvider | typeof CUSTOM_VENDOR | null>(null);
-  const [addForm, setAddForm] = useState({ vendor: "", endpoint: "", apiKey: "", label: "", model: "" });
-  const [addBusy, setAddBusy] = useState(false);
-  const [addWarn, setAddWarn] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Account | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   useEffect(() => {
     void loadAccounts();
-    void loadModelProviders();
   }, []);
 
   const account = accounts.find((item) => item.name === selected) ?? null;
@@ -159,13 +149,6 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
   const visibleModels = models.filter(
     (id) => !modelQuery.trim() || id.toLowerCase().includes(modelQuery.trim().toLowerCase()),
   );
-  const visibleProviders = useMemo(() => {
-    const text = providerQuery.trim().toLowerCase();
-    return providers.filter((item) => !text
-      || `${item.id} ${item.name} ${item.endpoint ?? ""}`.toLowerCase().includes(text));
-  }, [providers, providerQuery]);
-  const preferredProviders = visibleProviders.filter((item) => item.preferred);
-  const otherProviders = visibleProviders.filter((item) => !item.preferred);
 
   const save = async () => {
     if (!account) return;
@@ -244,98 +227,8 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
     }
   };
 
-  const openAdd = () => {
-    setPicked(null);
-    setProviderQuery("");
-    setAddForm({ vendor: "", endpoint: "", apiKey: "", label: "", model: "" });
-    setAddWarn(null);
-    setAddOpen(true);
-  };
-
-  const pickProvider = (provider: ModelProvider | typeof CUSTOM_VENDOR) => {
-    setPicked(provider);
-    if (provider === CUSTOM_VENDOR) {
-      setAddForm((current) => ({ ...current, vendor: "", endpoint: "" }));
-    } else {
-      setAddForm((current) => ({ ...current, vendor: provider.id, endpoint: provider.endpoint ?? "" }));
-    }
-  };
-
-  const create = async () => {
-    const apiKey = addForm.apiKey.trim();
-    if (!apiKey) {
-      toast("error", "请输入 API Key");
-      return;
-    }
-    const body: CreateAccountBody = { apiKey };
-    if (picked === null || picked === CUSTOM_VENDOR) {
-      if (addForm.vendor.trim()) body.vendor = addForm.vendor.trim();
-      if (addForm.endpoint.trim()) body.endpoint = addForm.endpoint.trim();
-      if (!body.vendor && !body.endpoint) {
-        toast("error", "自定义供应商需填写名称或 Endpoint");
-        return;
-      }
-    } else if (picked.known) {
-      body.vendor = picked.id;
-    } else {
-      if (!addForm.endpoint.trim()) {
-        toast("error", "该供应商没有固定端点，请填写 Endpoint");
-        return;
-      }
-      body.vendor = picked.id;
-      body.endpoint = addForm.endpoint.trim();
-      if (picked.protocol) body.protocol = picked.protocol;
-    }
-    if (addForm.label.trim()) body.label = addForm.label.trim();
-    if (addForm.model.trim()) body.model = addForm.model.trim();
-
-    setAddBusy(true);
-    setAddWarn(null);
-    try {
-      const result = await api.createAccount(body);
-      await loadAccounts(true);
-      setSelected(result.account.name);
-      if (result.verified === false) {
-        setAddWarn(result.verifyError || "验证失败，账户已保存，可稍后重试");
-      } else {
-        toast("success", `账户「${result.account.name}」已添加`);
-        setAddOpen(false);
-      }
-    } catch (error) {
-      toast("error", `添加失败：${errMsg(error)}`);
-    } finally {
-      setAddBusy(false);
-    }
-  };
-
+  const openAdd = () => setAddOpen(true);
   const initial = (name: string) => (name.trim()[0] ?? "?").toUpperCase();
-
-  /// 一个供应商一行，搜索框只过滤不重排；再多的 models.dev 条目也只是滚动，
-  /// 不会铺成一屏按钮。
-  const providerRow = (provider: ModelProvider) => {
-    const active = picked !== CUSTOM_VENDOR && picked?.id === provider.id;
-    const unsupported = provider.protocol === null;
-    return (
-      <button
-        type="button"
-        key={provider.id}
-        className={`account-provider-option${active ? " selected" : ""}`}
-        disabled={unsupported}
-        title={unsupported ? "dsh 不支持该供应商的协议" : provider.name}
-        onClick={() => pickProvider(provider)}
-      >
-        <span className="account-provider-main">
-          <span className="account-provider-name">{provider.name}</span>
-          <span className="account-provider-id">{provider.id}</span>
-        </span>
-        <span className="account-provider-meta">
-          {provider.known ? "内置" : "models.dev"}
-          {provider.modelCount > 0 ? ` · ${provider.modelCount} 模型` : ""}
-          {unsupported ? " · 协议不支持" : ""}
-        </span>
-      </button>
-    );
-  };
 
   return (
     <div className="chat-providers account-manager">
@@ -545,113 +438,14 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
         )}
       </section>
 
-      <Dialog open={addOpen} title="添加账户" onClose={() => setAddOpen(false)} wide>
-        <div style={{ display: "grid", gap: 10, maxHeight: "60vh", overflow: "auto" }}>
-          <label className="chat-search compact">
-            <SearchIcon size={14} />
-            <input
-              type="search"
-              autoComplete="off"
-              name="provider-search"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              value={providerQuery}
-              placeholder="搜索供应商"
-              onChange={(event) => setProviderQuery(event.target.value)}
-            />
-          </label>
-          <div className="account-provider-picker">
-            <button
-              type="button"
-              className={`account-provider-option${picked === CUSTOM_VENDOR ? " selected" : ""}`}
-              onClick={() => pickProvider(CUSTOM_VENDOR)}
-            >
-              <span className="account-provider-main">
-                <span className="account-provider-name">自定义端点</span>
-                <span className="account-provider-id">手填厂商名或 Endpoint</span>
-              </span>
-              <span className="account-provider-meta">自定义</span>
-            </button>
-            {preferredProviders.length > 0 && (
-              <div className="account-provider-group">推荐</div>
-            )}
-            {preferredProviders.map(providerRow)}
-            {otherProviders.length > 0 && (
-              <div className="account-provider-group">全部供应商</div>
-            )}
-            {otherProviders.map(providerRow)}
-            {visibleProviders.length === 0 && (
-              <div className="account-provider-empty">没有匹配的供应商。</div>
-            )}
-          </div>
-          <div className="account-provider-selected">
-            {picked === CUSTOM_VENDOR
-              ? "已选：自定义端点"
-              : picked
-                ? `已选：${picked.name}（${picked.id}）${picked.endpoint ? ` · ${picked.endpoint}` : ""}`
-                : "先选择一个供应商，或使用自定义端点。"}
-          </div>
-          <div className="chat-settings-form-grid">
-            <label className="form-row">
-              <span className="form-label">API Key</span>
-              <input
-                className="input"
-                type="password"
-                autoComplete="new-password"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                value={addForm.apiKey}
-                onChange={(event) => setAddForm((current) => ({ ...current, apiKey: event.target.value }))}
-              />
-            </label>
-            <label className="form-row">
-              <span className="form-label">显示名称（可选）</span>
-              <input
-                className="input"
-                value={addForm.label}
-                onChange={(event) => setAddForm((current) => ({ ...current, label: event.target.value }))}
-              />
-            </label>
-            <label className="form-row">
-              <span className="form-label">默认模型（品牌注入必填）</span>
-              <input
-                className="input"
-                value={addForm.model}
-                onChange={(event) => setAddForm((current) => ({ ...current, model: event.target.value }))}
-              />
-            </label>
-            {(picked === null || picked === CUSTOM_VENDOR || !picked.endpoint) && (
-              <label className="form-row">
-                <span className="form-label">Endpoint</span>
-                <input
-                  className="input"
-                  placeholder="https://gateway.example.com/v1"
-                  value={addForm.endpoint}
-                  onChange={(event) => setAddForm((current) => ({ ...current, endpoint: event.target.value }))}
-                />
-              </label>
-            )}
-            {(picked === null || picked === CUSTOM_VENDOR) && (
-              <label className="form-row">
-                <span className="form-label">供应商名（可选）</span>
-                <input
-                  className="input"
-                  placeholder="例如 my-gateway"
-                  value={addForm.vendor}
-                  onChange={(event) => setAddForm((current) => ({ ...current, vendor: event.target.value }))}
-                />
-              </label>
-            )}
-          </div>
-          {addWarn && <div className="hint warn" style={{ margin: 0 }}>{addWarn}</div>}
-          <div className="dialog-actions">
-            <button className="btn btn-text dim" onClick={() => setAddOpen(false)}>取消</button>
-            <button className="btn btn-raised" disabled={addBusy} onClick={() => void create()}>
-              {addBusy ? "添加中…" : "添加并验证"}
-            </button>
-          </div>
-        </div>
-      </Dialog>
+      <AddProviderAccountDialog
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        onCreated={async (name) => {
+          await loadAccounts(true);
+          setSelected(name);
+        }}
+      />
 
       <ModelCapabilityDialog
         open={capTarget !== null}

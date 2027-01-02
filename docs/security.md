@@ -104,7 +104,7 @@ key 的价值）全是部署者的责任。
   的 `/rescue` 页面与整个 `/api/rescue/*` 同理（含 Rescue `present` 产物交付的 `artifact-file` 下载与 `artifact-preview` 接口：文件必须解析在会话工作区内且过敏感文件阻断，HTML/SVG 强制 `attachment` 下载并带 `Content-Security-Policy: sandbox; default-src 'none'`，不在面板源直接执行 HTML；网页预览在 `<iframe sandbox>` 无同源权限内用 `srcDoc` + DOMPurify + 断网 CSP 渲染）。默认的 `agegr` 前端走 `/api/pi-native/<id>/agegr/*`
   流式反代（自然落在上述 Cookie、外部票据禁用与开发者守卫之下，`proxyAgegr` 每次请求还会实时检查
   E-Stop 与 `agegr` 模式）。WebSocket 握手在 Jetty 升级处理器里检查守卫与 E-Stop（升级不经过
-  servlet Filter），E-Stop 期间额外拒绝 Pi Host 的 attach 与指令帧。
+  servlet Filter），E-Stop 期间额外拒绝 Pi Host 的 attach 与指令帧。MiniMax 网页工作台同理（`/minimax/<id>` 页面与整个 `/api/minimax/*` 在守卫为 `proxy` 及以上时要求开发者提权；紧急停机冻结时仅 `POST /api/minimax/{id}/stop` 停机端点放行）。
 
 ### 2.4.1 内置应急 Agent（Rescue）的高权限边界
 
@@ -126,9 +126,19 @@ key 的价值）全是部署者的责任。
   SSH 卡片模型只能 `connect`（用户在聊天里主动给凭据时）不能自行断开（`disconnect` 强制人工审批），SFTP 上传源与下载目标在引擎层
   做敏感文件与符号链接真实路径复查（`outboundSecretCheck`），拒绝外发私钥/`.env`/`/data/auth` 等凭据或用下载覆盖它们。
 - 容器内 root 但缺 util-linux `setpriv` 时权限门 **fail-closed**：修改类与 root 工具一律拒绝（只读工具仍可用）。
-  外部 agent Bearer 票据访问 `/api/rescue/*` 与 `/api/pi-native/*` 一律 `403`（与 scope 多少无关）。
-- 详细权限模型、检查点回滚授权与符号链接边界见 [`rescue.md`](rescue.md) 与
-  [`pi-native.md`](pi-native.md)。
+  外部 agent Bearer 票据访问 `/api/rescue/*`、`/api/pi-native/*` 与 `/api/minimax/*` 一律 `403`（与 scope 多少无关）。
+- **外部回环调用通道 `/api/rescue-ext/*`**（给本机无头 CLI / 子代理调用，见 [`rescue-ext.md`](rescue-ext.md)）：
+  使用独立的 `rescue-ext-<id>.<secret>` Bearer 票，与人类 Cookie 和面板 13 类 scope 票据完全隔离；
+  明文只在签发时返回一次，内存只存 SHA-256 哈希，**不落盘**、随人类开发者提权窗口失效（最长 3 小时不滑动，
+  重启/登出/关闭提权/改密码即失效并终止名下任务）。外部端点仅接受 `127.0.0.1`/`::1` 直连且拒绝携带
+  `X-Forwarded-For`/`Forwarded` 头的请求；外部票只能调 `submit` / `GET tasks/{id}` / `tasks/{id}/cancel`
+  三个外部端点，不能调 `/admin/*` 管理路由（管理路由强制人类会话 + 开发者提权），不能切 yolo/auto_edit、提权、
+  派生子代理或走 `SshSession` 出站 SSH。外部任务直接建可见 Rescue 会话逐次审批，带结构化
+  `origin=external_headless` 不可信来源信封标记，受独立频率/并发/工具数/墙钟预算与写目录互斥约束。
+  人类网页可在 Rescue 里签发，持 `rescue-diagnose`/`rescue-execute` cap 的 agent 票也可在有人提权时经
+  `/api/developer/agent-auth` 自签对应档位的外部票（见 [`panel-agent.md`](panel-agent.md)）。
+- 详细权限模型、检查点回滚授权与符号链接边界见 [`rescue.md`](rescue.md)、
+  [`rescue-ext.md`](rescue-ext.md) 与 [`pi-native.md`](pi-native.md)。
 
 - **首次部署的提示不是安全控制。** 首页「部署检查」卡片和手机汉堡上的红点会标出「HTTP
   明文 + 非回环监听」「没设开发者密码」这类状态，但它只是提示：真正拦住未配置实例的是
@@ -211,7 +221,7 @@ SMB/NFS export、某些 Windows 共享卷同样如此）会把**共享属主**�
   `instances`、`config`、`plugins`、`transcode`、`transcode-raw`、`chat-read`、`chat-write`、
   `chat-search`、`chat-probe`（思考档位实测，不回显 key）。默认只给 `read`；未分类路由一律拒绝；
   `/i/*`（反代）与 `/ws/*`（事件流）任何 scope 都不放行；凭据类路由（`admin-password`、`/open`、
-  `/exports`、`/developer/*`、`/auth/*`）以及高权限 Agent 面（`/api/rescue/*`、`/api/pi-native/*`）在网关拒绝。`chat-write` 的输入上限由聊天设置的 `agentChatMaxInputTokens`
+  `/exports`、`/developer/*`、`/auth/*`）以及高权限 Agent 面（`/api/rescue/*`、`/api/pi-native/*`、`/api/minimax/*`）在网关拒绝。`chat-write` 的输入上限由聊天设置的 `agentChatMaxInputTokens`
   控制；`chat-search` 单独控制搜索成本。
 - **自杀闸靠内核身份，不靠自报**：面板按平台原生接口推导**调用者住在哪个实例**——Linux
   走 `/proc`（socket inode → 持有进程 → ppid 链；容器里面板是 root、实例是 uid 1000，而

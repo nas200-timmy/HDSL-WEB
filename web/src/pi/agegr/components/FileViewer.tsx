@@ -5,8 +5,8 @@ import { memo, useEffect, useLayoutEffect, useState, useRef, useCallback, useMem
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
-import { vs } from "react-syntax-highlighter/dist/cjs/styles/prism";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/cjs/styles/prism";
+import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
+import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { useTheme } from "../hooks/useTheme";
 import { usePrismLanguage } from "../hooks/usePrismLanguages";
@@ -34,16 +34,19 @@ import {
 } from "../lib/html-preview-pick-client";
 import { HIDDEN_PAGE_GRACE_MS, usePageHiddenFor } from "../hooks/usePageHidden";
 import { trackEventSource } from "../lib/page-debug";
+import { openEventStream, type EventStream } from "../lib/shared-event-source";
 import { getFileApiUrl, useFileWatch, useWatchRecovery } from "../hooks/useFileWatch";
 import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLineRange, type FileLinkTarget } from "../lib/file-links";
 import { splitMarkdownMetadata } from "../lib/frontmatter";
-import { isExternalMarkdownHref, jumpToMarkdownFragment, markdownAppUrlTransform, markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, markdownUrlTransform, normalizeDisplayMath } from "../lib/markdown";
+import { jumpToMarkdownFragment, markdownAppUrlTransform, markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, markdownUrlTransform, normalizeDisplayMath } from "../lib/markdown";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
 import { PlantUmlBlock } from "./PlantUmlBlock";
 import { isPlantUmlLang } from "../lib/plantuml";
 import { DelimitedTable } from "./DelimitedTable";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { FileTextEditor } from "./FileTextEditor";
+import { HighlightedText } from "./HighlightedText";
+import { MarkdownContentsButton } from "./MarkdownContentsButton";
 import { copyText } from "../lib/clipboard";
 import {
   endFileDraft,
@@ -61,10 +64,11 @@ import type { TextEditBlockReason, TextEditInfo } from "../lib/text-edit";
 import type { MessageKey } from "../lib/i18n/types";
 import { editableText } from "../lib/text-editor";
 import { MentionIcon } from "./SidebarIcons";
+import { QuoteSelectionPopover, type QuoteSelectionPopoverProps } from "./QuoteSelectionPopover";
 import { diffGapLabel, isOneSidedPatch, parseUnifiedPatch, unifiedDiffLines, type SplitDiffCell, type SplitDiffCellType, type SplitDiffGap, type SplitDiffRow, type UnifiedDiffLine } from "../lib/patch";
 import type { GitFileDiffResponse } from "../lib/git-types";
 import { useI18n } from "../hooks/useI18n";
-import { useMathPlugins } from "../hooks/useMathPlugins";
+import { useLazyMarkdownPlugins } from "../hooks/useLazyMarkdownPlugins";
 import {
   resolveInitialFileDisplayMode,
   resolveInitialWrapLines,
@@ -76,6 +80,7 @@ import {
   FILE_CODE_STYLE,
   FILE_LINE_NUMBER_STYLE,
   FILE_PINNED_LINE_NUMBER_STYLE,
+  SOURCE_HIGHLIGHT_MAX_CHARS,
   SOURCE_HIGHLIGHT_MAX_LINES,
   SPLIT_DIFF_MIN_WIDTH,
   fileSourceView,
@@ -92,6 +97,8 @@ interface Props {
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
   /** Insert this file's relative path into the chat input (a mention). */
   onAtMention?: (relativePath: string, isDir: boolean) => void;
+  /** Quote text selected in the Markdown preview; absent while the setting is off or the tab is not shown. */
+  quoteActions?: Omit<QuoteSelectionPopoverProps, "rootRef" | "filePath">;
   gitRefreshKey?: number;
   initialDisplayMode?: DisplayMode;
   /** PDF page to open on first render (`#page=N` from a markdown link). */
@@ -242,7 +249,11 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines, targ
       <span
         className={sourceLineClassName(lineIndex + 1, targetLines)}
         data-line-number={lineIndex + 1}
-        key={`source-line-${lineIndex}`}
+        // A row whose tokens change in number (the language arriving after plain text, a changed
+        // file read again) mounts anew: React builds its tokens off the page and inserts the row
+        // once. Updated in place, each new token looked past every other new one for its place,
+        // which on one 256 KB line held the page for 16-24 s.
+        key={`source-line-${lineIndex}-${contentNodes.length}`}
         style={{ display: "flex", minWidth: "100%" }}
       >
         {lineNumberNode && renderSyntaxNode({
@@ -272,7 +283,7 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines, targ
   });
 }
 
-/** The highlighted source view of a file of at most SOURCE_HIGHLIGHT_MAX_LINES lines. */
+/** The highlighted source view of a file of at most SOURCE_HIGHLIGHT_MAX_LINES lines and SOURCE_HIGHLIGHT_MAX_CHARS characters. */
 export function highlightedSourceView({ content, language, prismReady, isDark, wrapLines, targetLines }: {
   content: string;
   language: string;
@@ -318,29 +329,21 @@ export function highlightedSourceView({ content, language, prismReady, isDark, w
   );
 }
 
-/** The plain source rows of a file longer than SOURCE_HIGHLIGHT_MAX_LINES: numbered, never highlighted. */
-export function lightweightSourceRows(sourceLines: string[], targetLines: FileLineRange | undefined, wrapLines: boolean) {
+/**
+ * The plain source rows of a file past SOURCE_HIGHLIGHT_MAX_LINES lines or SOURCE_HIGHLIGHT_MAX_CHARS
+ * characters: numbered, never highlighted. Styled by class (globals.css): inline styles, set
+ * property by property on each of thousands of rows, were nearly half the time such a file took
+ * to open. A short file of long lines keeps its pinned gutter (`is-pinned` on the view).
+ */
+export function lightweightSourceRows(sourceLines: string[], targetLines: FileLineRange | undefined) {
   return sourceLines.map((line, lineIndex) => (
     <span
       className={sourceLineClassName(lineIndex + 1, targetLines)}
       data-line-number={lineIndex + 1}
       key={`source-line-${lineIndex}`}
-      style={{ display: "flex", minWidth: "100%" }}
     >
-      <span aria-hidden="true" style={FILE_LINE_NUMBER_STYLE}>
-        {lineIndex + 1}
-      </span>
-      <span
-        className="file-source-line-content"
-        style={{
-          flex: "1 1 auto",
-          minWidth: 0,
-          overflowWrap: wrapLines ? "anywhere" : "normal",
-          whiteSpace: wrapLines ? "pre-wrap" : "pre",
-        }}
-      >
-        {line}
-      </span>
+      <span aria-hidden="true">{lineIndex + 1}</span>
+      <span className="file-source-line-content">{line}</span>
     </span>
   ));
 }
@@ -391,64 +394,6 @@ function diffLines(patch: string): Array<DiffLine | DiffGap> {
   if (!files) return [];
   return files.flatMap(unifiedDiffLines);
 }
-
-// Renders one diff line's text through the same Prism pipeline the source view
-// uses. The red/green row background, gutter and +/- marker are drawn by the
-// row itself; this only colors the code tokens, with no <pre> wrapper so the
-// inline flow layout stays intact. The theme's <pre> rules (vs draws a border,
-// both set `white-space: pre` and their own font) would land on the wrapper
-// span: they are reset so the row keeps its 20.8px line box. The code span's
-// `white-space` is the highlighter's own (`wrapLongLines`), so the wrap toggle
-// reaches it as a prop. Memoized: a render of the view for any other reason
-// reuses each line's tokens instead of running Prism on every line again.
-const DiffLineCode = memo(function DiffLineCode({
-  text,
-  language,
-  prismReady,
-  isDark,
-  wrapLines,
-}: {
-  text: string;
-  language: string;
-  prismReady: boolean;
-  isDark: boolean;
-  wrapLines: boolean;
-}) {
-  if (!prismReady || language === "text" || !text) {
-    return <>{text || "\u00a0"}</>;
-  }
-  return (
-    <SyntaxHighlighter
-      language={language}
-      style={isDark ? fileViewerDarkTheme : vs}
-      showLineNumbers={false}
-      wrapLongLines={wrapLines}
-      PreTag="span"
-      CodeTag="span"
-      customStyle={{
-        margin: 0,
-        padding: 0,
-        border: 0,
-        backgroundColor: "transparent",
-        display: "inline",
-        overflow: "visible",
-        fontFamily: "inherit",
-        fontSize: "inherit",
-        lineHeight: "inherit",
-        whiteSpace: "inherit",
-        overflowWrap: "inherit",
-      }}
-      codeTagProps={{
-        style: {
-          fontFamily: "var(--font-mono)",
-          fontWeight: "var(--font-mono-weight)",
-        },
-      }}
-    >
-      {text}
-    </SyntaxHighlighter>
-  );
-});
 
 /** Two code columns side by side, or one column; the chat's patch cards take the same two. */
 type DiffLayout = "split" | "stacked";
@@ -532,6 +477,15 @@ function collapseDiff<T extends { type: string }>(
   return { segments, shown };
 }
 
+/** The characters of a diff's shown lines: Prism's cost follows them (SOURCE_HIGHLIGHT_MAX_CHARS). */
+function shownChars<T>(segments: DiffSegment<T>[], length: (item: T) => number): number {
+  let chars = 0;
+  for (const seg of segments) {
+    if (!seg.hidden) for (const item of seg.items) chars += length(item);
+  }
+  return chars;
+}
+
 const DIFF_ADDED_BACKGROUND = "var(--diff-added-bg)";
 const DIFF_REMOVED_BACKGROUND = "var(--diff-removed-bg)";
 
@@ -608,9 +562,11 @@ export function DiffView({
     ? FILE_PINNED_LINE_NUMBER_STYLE
     : FILE_LINE_NUMBER_STYLE;
   // Highlight code tokens on every visible line once Prism languages are loaded,
-  // but fall back to plain text for oversized diffs (same ceiling as the source
-  // view, where react-syntax-highlighter is replaced by a row renderer).
-  const highlight = language !== "text" && prismReady && shown <= SOURCE_HIGHLIGHT_MAX_LINES;
+  // but fall back to plain text for oversized diffs (same ceilings as the source
+  // view, where react-syntax-highlighter is replaced by a row renderer): a changed
+  // 210 KB minified line held the page for 2.1 s.
+  const highlight = language !== "text" && prismReady && shown <= SOURCE_HIGHLIGHT_MAX_LINES
+    && shownChars(segments, (line) => line.text.length) <= SOURCE_HIGHLIGHT_MAX_CHARS;
 
   return (
     <div
@@ -670,7 +626,7 @@ export function DiffView({
               >
                 {highlight
                   ? (
-                    <DiffLineCode
+                    <HighlightedText
                       text={line.text || ""}
                       language={language}
                       prismReady={prismReady}
@@ -720,7 +676,8 @@ export function SplitDiffView({
 
   const { segments, shown } = collapseDiff(rows, isChange);
   // Each row is two highlighted lines: the same budget of lines as one column.
-  const highlight = language !== "text" && prismReady && shown * 2 <= SOURCE_HIGHLIGHT_MAX_LINES;
+  const highlight = language !== "text" && prismReady && shown * 2 <= SOURCE_HIGHLIGHT_MAX_LINES
+    && shownChars(segments, (row) => row.left.text.length + row.right.text.length) <= SOURCE_HIGHLIGHT_MAX_CHARS;
   const cell = (cell: SplitDiffCell, side: "left" | "right", key: string) => (
     <div
       key={key}
@@ -758,7 +715,7 @@ export function SplitDiffView({
         }}
       >
         {highlight && cell.type !== "empty"
-          ? <DiffLineCode text={cell.text} language={language} prismReady={prismReady} isDark={isDark} wrapLines />
+          ? <HighlightedText text={cell.text} language={language} prismReady={prismReady} isDark={isDark} wrapLines />
           : (cell.text || " ")}
       </span>
     </div>
@@ -787,6 +744,54 @@ export function SplitDiffView({
 // sidebar toggled, a watch reconnecting), which must not tokenize up to
 // SOURCE_HIGHLIGHT_MAX_LINES lines again.
 const MemoizedDiffView = memo(DiffView);
+// Parsing a document takes a few hundred ms, and the viewer renders with every update of the shell.
+const MemoizedMarkdown = memo(ReactMarkdown);
+
+/** The bar over a media or document preview: the text viewer's, without its modes. */
+export function PreviewHeader({ filePath, cwd, sourceSessionId, watching, metadata }: {
+  filePath: string;
+  cwd?: string;
+  sourceSessionId?: string | null;
+  watching: boolean;
+  metadata: Array<string | false | null>;
+}) {
+  const { t } = useI18n();
+  return (
+    <div
+      className="file-viewer-toolbar"
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        padding: "4px 16px",
+        borderBottom: "1px solid var(--border)",
+        fontSize: 11,
+        color: "var(--text-dim)",
+        background: "var(--bg)",
+        flexShrink: 0,
+      }}
+    >
+      <span className="file-viewer-path" style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
+        {getRelativeFilePath(filePath, cwd)}
+      </span>
+      <span className="file-viewer-meta" style={{ flexShrink: 0 }}>{metadata.filter(Boolean).join(" \u00b7 ")}</span>
+      <span
+        title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
+        style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "var(--success)" : "var(--text-dim)", flexShrink: 0 }}
+      >
+        <span
+          className="file-viewer-live-indicator"
+          style={{
+            background: watching ? "var(--success)" : "var(--border)",
+            boxShadow: watching ? "0 0 4px var(--success)" : "none",
+          }}
+        />
+        {watching ? "live" : "static"}
+      </span>
+      <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
+    </div>
+  );
+}
 
 function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Props) {
   const { t } = useI18n();
@@ -801,47 +806,16 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
 
   const src = usePreviewUrl(filePath, "read", sourceSessionId, bust);
 
-  const formatSizeStr = size != null ? formatSize(size) : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "image"}</span>
-        {naturalSize && <span>{naturalSize.w} × {naturalSize.h}</span>}
-        {formatSizeStr && <span>{formatSizeStr}</span>}
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "var(--success)" : "var(--text-dim)" }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "var(--success)" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px var(--success)" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
+      <PreviewHeader
+        filePath={filePath}
+        cwd={cwd}
+        sourceSessionId={sourceSessionId}
+        watching={watching}
+        metadata={[ext || "image", naturalSize && `${naturalSize.w} \u00d7 ${naturalSize.h}`, size != null && formatSize(size)]}
+      />
       <div
         style={{
           flex: 1,
@@ -882,12 +856,14 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
   );
 }
 
-function formatDuration(seconds: number): string {
+/** A recording's length as the browser's own player writes it: 4:07, then 1:04:07. */
+export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds)) return "";
   const totalSeconds = Math.round(seconds);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${mins}:${String(secs).padStart(2, "0")}`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = String(totalSeconds % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${String(mins).padStart(2, "0")}:${secs}` : `${mins}:${secs}`;
 }
 
 function AudioViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Props) {
@@ -905,43 +881,13 @@ function AudioViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "audio"}</span>
-        {duration != null && <span>{formatDuration(duration)}</span>}
-        {size != null && <span>{formatSize(size)}</span>}
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "var(--success)" : "var(--text-dim)" }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "var(--success)" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px var(--success)" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
+      <PreviewHeader
+        filePath={filePath}
+        cwd={cwd}
+        sourceSessionId={sourceSessionId}
+        watching={watching}
+        metadata={[ext || "audio", duration != null && formatDuration(duration), size != null && formatSize(size)]}
+      />
       <div
         style={{
           flex: 1,
@@ -988,43 +934,13 @@ function VideoViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "video"}</span>
-        {duration != null && <span>{formatDuration(duration)}</span>}
-        {size != null && <span>{formatSize(size)}</span>}
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "var(--success)" : "var(--text-dim)" }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "var(--success)" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px var(--success)" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
+      <PreviewHeader
+        filePath={filePath}
+        cwd={cwd}
+        sourceSessionId={sourceSessionId}
+        watching={watching}
+        metadata={[ext || "video", duration != null && formatDuration(duration), size != null && formatSize(size)]}
+      />
       <div
         style={{
           flex: 1,
@@ -1075,42 +991,13 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, initialPage, watchEnab
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext === "docx" ? "docx preview" : "pdf"}</span>
-        {size != null && <span>{formatSize(size)}</span>}
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "var(--success)" : "var(--text-dim)", flexShrink: 0 }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "var(--success)" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px var(--success)" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-      </div>
+      <PreviewHeader
+        filePath={filePath}
+        cwd={cwd}
+        sourceSessionId={sourceSessionId}
+        watching={watching}
+        metadata={[ext === "docx" ? "docx preview" : "pdf", size != null && formatSize(size)]}
+      />
       <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
         {error ? (
           <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: "var(--danger)", fontSize: 13, textAlign: "center" }}>
@@ -1137,6 +1024,7 @@ export function FileViewer({
   onOpenFile,
   onMentionLines,
   onAtMention,
+  quoteActions,
   gitRefreshKey,
   initialDisplayMode,
   initialState,
@@ -1170,6 +1058,7 @@ export function FileViewer({
       onOpenFile={onOpenFile}
       onMentionLines={onMentionLines}
       onAtMention={onAtMention}
+      quoteActions={quoteActions}
       gitRefreshKey={gitRefreshKey}
       initialDisplayMode={initialDisplayMode}
       initialState={initialState}
@@ -1180,6 +1069,11 @@ export function FileViewer({
   );
 }
 
+/** A file's lines in the header: at least the loaded ones, until its last chunk is in. */
+export function lineCountLabel(loadedLines: number, truncated: boolean): string {
+  return `${loadedLines}${truncated ? "+" : ""} lines`;
+}
+
 function TextFileViewer({
   filePath,
   cwd,
@@ -1187,6 +1081,7 @@ function TextFileViewer({
   onOpenFile,
   onMentionLines,
   onAtMention,
+  quoteActions,
   gitRefreshKey,
   initialDisplayMode,
   initialState,
@@ -1211,13 +1106,14 @@ function TextFileViewer({
   const [wrapLines, setWrapLines] = useState(initialWrapLines);
   const [watching, setWatching] = useState(false);
   const [watchAttempt, superviseWatch] = useWatchRecovery();
-  const esRef = useRef<EventSource | null>(null);
+  const esRef = useRef<EventStream | null>(null);
   const contentRequestRef = useRef(0);
   // The version of the content on screen; a reconnect that finds it unchanged
   // keeps what is loaded (Load more chunks, scroll, highlighting).
   const shownVersionRef = useRef<string | null>(null);
   const gitDiffRequestRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const markdownPreviewRef = useRef<HTMLDivElement | null>(null);
   // The content box as state too, so its width can choose the diff's columns.
   const [contentBox, setContentBox] = useState<HTMLDivElement | null>(null);
   const attachContentBox = useCallback((element: HTMLDivElement | null) => {
@@ -1502,7 +1398,7 @@ function TextFileViewer({
       void fetchGitDiff(filePath);
     };
 
-    const es = trackEventSource("file-watch", new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId)), filePath);
+    const es = trackEventSource("file-watch", openEventStream(getFileApiUrl(filePath, "watch", sourceSessionId)), filePath);
     esRef.current = es;
     const stopSupervising = superviseWatch(es);
 
@@ -1668,7 +1564,7 @@ function TextFileViewer({
     [data],
   );
 
-  const markdownPreviewPlugins = useMathPlugins(markdownPreviewRehypePlugins);
+  const markdownPreviewPlugins = useLazyMarkdownPlugins(markdownPreviewRehypePlugins);
   const markdownPreview = useMemo(
     () => (frontmatter ? normalizeDisplayMath(frontmatter.body) : ""),
     [frontmatter],
@@ -1691,8 +1587,8 @@ function TextFileViewer({
     [isDark, language, prismReady, targetLines, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
-    () => useLightweightSource ? lightweightSourceRows(sourceLines, targetLines, wrapLines) : null,
-    [sourceLines, targetLines, useLightweightSource, wrapLines],
+    () => useLightweightSource ? lightweightSourceRows(sourceLines, targetLines) : null,
+    [sourceLines, targetLines, useLightweightSource],
   );
 
   useEffect(() => {
@@ -1890,10 +1786,10 @@ function TextFileViewer({
           ? resolveLocalFileLink(href, markdownDirectory, cwd ?? markdownDirectory)
           : null;
         if (!linkedFile || !hasOpenFile) {
-          // Like chat links: a web or app link must not replace Pi Web.
-          return isExternalMarkdownHref(href)
-            ? <a href={href} {...props} target="_blank" rel="noopener noreferrer">{children}</a>
-            : <a href={href} {...props} onClick={jumpToMarkdownFragment}>{children}</a>;
+          // Like chat links: only an in-page link stays in this tab, or it would replace Pi Web.
+          return href?.startsWith("#")
+            ? <a href={href} {...props} onClick={jumpToMarkdownFragment}>{children}</a>
+            : <a href={href} {...props} target="_blank" rel="noopener noreferrer">{children}</a>;
         }
 
         const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -1952,7 +1848,7 @@ function TextFileViewer({
       ? language
       : isBinary
         ? `${t("files.binary")} · ${formatSize(data.size)}`
-        : `${language} · ${lines.length} lines · ${formatSize(data.size)}`;
+        : `${language} · ${lineCountLabel(lines.length, data.truncated)} · ${formatSize(data.size)}`;
   const draftDirty = isFileDraftDirty(draft);
 
   return (
@@ -2127,6 +2023,9 @@ function TextFileViewer({
                 </button>
               </>
             )}
+            {isMarkdown && !editing && effectiveDisplayMode === "preview" && (
+              <MarkdownContentsButton rootRef={markdownPreviewRef} source={markdownPreview} plugins={markdownPreviewPlugins} />
+            )}
           </div>
 
           {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
@@ -2236,20 +2135,26 @@ function TextFileViewer({
              title={t("i18n.htmlPreview")}
           />
         ) : isMarkdown && effectiveDisplayMode === "preview" ? (
+          <>
           <div
+            ref={markdownPreviewRef}
             className="markdown-body markdown-file-preview"
             style={{ padding: "24px 32px" }}
           >
             {frontmatter?.data && <FrontmatterCard data={frontmatter.data} />}
-            <ReactMarkdown
+            <MemoizedMarkdown
               remarkPlugins={markdownPreviewRemarkPlugins}
               rehypePlugins={markdownPreviewPlugins}
               urlTransform={onOpenFile ? markdownUrlTransform : markdownAppUrlTransform}
               components={markdownComponents}
             >
               {markdownPreview}
-            </ReactMarkdown>
+            </MemoizedMarkdown>
           </div>
+          {quoteActions && (
+            <QuoteSelectionPopover {...quoteActions} rootRef={markdownPreviewRef} filePath={getRelativeFilePath(filePath, cwd)} />
+          )}
+          </>
         ) : isDelimitedTable && effectiveDisplayMode === "preview" ? (
           <DelimitedTable
             content={content}
@@ -2272,7 +2177,7 @@ function TextFileViewer({
           </div>
         ) : useLightweightSource ? (
           <div
-            className="file-source-view is-lightweight"
+            className={["file-source-view is-lightweight", wrapLines && "is-wrapped", sourceLines.length <= SOURCE_HIGHLIGHT_MAX_LINES && "is-pinned"].filter(Boolean).join(" ")}
             style={{
               width: wrapLines ? "100%" : "max-content",
               minWidth: "100%",

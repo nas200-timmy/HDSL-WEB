@@ -1,3 +1,5 @@
+import { parseFenceOpener, readFenceLine, type CodeFence } from "./code-fence";
+
 export interface TextareaEdit {
   start: number;
   end: number;
@@ -35,8 +37,6 @@ const ORDERED_ITEM = /^([ \t]*)(\d{1,9})([.)])([ \t]+)(\[[ xX]\](?:[ \t]+|$))?/;
 // Short numbers keep enumerations such as "2020、2021年" out of the list.
 const CJK_ORDERED_ITEM = /^([ \t]*)(\d{1,3})(、)([ \t]*)/;
 const THEMATIC_BREAK = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-// A later backtick makes it a code span, not a fence: "```npm test``` runs it".
-const CODE_FENCE = /^[ \t]{0,3}(`{3,}(?!.*`)|~{3,})/;
 
 function parseListItemPrefix(line: string): ListItemPrefix | null {
   if (THEMATIC_BREAK.test(line)) return null;
@@ -65,27 +65,50 @@ function parseListItemPrefix(line: string): ListItemPrefix | null {
   };
 }
 
-function advanceFence(openFence: string | null, line: string): string | null {
-  const fence = CODE_FENCE.exec(line)?.[1];
-  if (!fence) return openFence;
-  if (openFence === null) return fence;
-  if (fence[0] === openFence[0] && fence.length >= openFence.length && line.trim() === fence) return null;
-  return openFence;
+function leadingColumns(line: string): number {
+  let columns = 0;
+  for (const char of line) {
+    if (char === " ") columns++;
+    else if (char === "\t") columns += 4 - (columns % 4);
+    else break;
+  }
+  return columns;
 }
 
-function isInsideFencedCode(textBeforeLine: string): boolean {
-  return textBeforeLine.split("\n").reduce<string | null>(advanceFence, null) !== null;
-}
-
-// Whether each line of a document is inside a fenced code block.
+// Whether each line of a document lies inside an open fenced code block. A
+// fence may open in a list item or a quote (`lib/code-fence.ts`, as the chat
+// renders it) and ends where that item or quote does; an opening line such as
+// `1. ```sh` is still its list item for the siblings below the fence.
 function fencedCodeLines(lines: string[]): boolean[] {
   const inside: boolean[] = [];
-  let openFence: string | null = null;
+  // Content columns of the list items a line can still belong to.
+  const items: number[] = [];
+  let fence: CodeFence | null = null;
   for (const line of lines) {
-    inside.push(openFence !== null);
-    openFence = advanceFence(openFence, line);
+    if (fence) {
+      const role = readFenceLine(line, fence);
+      if (role === "close") fence = null;
+      if (role !== "outside") {
+        inside.push(true);
+        continue;
+      }
+      fence = null;
+    }
+    const blank = line.trim() === "";
+    const column = leadingColumns(line);
+    while (!blank && items.length > 0 && items[items.length - 1] > column) items.pop();
+    const itemColumn = items.at(-1) ?? 0;
+    const opened = blank ? null : parseFenceOpener(" ".repeat(column - itemColumn) + line.trimStart());
+    if (opened) fence = itemColumn ? { ...opened, containers: [itemColumn, ...opened.containers] } : opened;
+    inside.push(false);
+    const item = parseListItemPrefix(line);
+    if (item && item.delimiter !== "、") items.push(column + markerWidth(item));
   }
   return inside;
+}
+
+function opensListFence(line: string, item: ListItemPrefix): boolean {
+  return parseFenceOpener(line.slice(item.indent.length)) !== null;
 }
 
 function nextListItemPrefix(item: ListItemPrefix): string {
@@ -142,7 +165,7 @@ export function getMarkdownListContinuation(
   const line = value.slice(lineStart, lineEnd);
   const item = parseListItemPrefix(line);
   if (!item || selectionStart - lineStart < item.length) return null;
-  if (isInsideFencedCode(value.slice(0, lineStart))) return null;
+  if (opensListFence(line, item) || fencedCodeLines(value.slice(0, lineEnd).split("\n")).at(-1)) return null;
   if (line.slice(item.length).trim() === "") {
     return shiftSiblings(value, lineEnd, item, { start: lineStart, end: lineEnd, text: "", caret: lineStart }, -1);
   }
@@ -262,7 +285,7 @@ export function getMarkdownListIndentEdit(
   const lines = value.split("\n");
   const inCode = fencedCodeLines(lines);
   const blockFirst = value.slice(0, blockStart).split("\n").length - 1;
-  if (blockLines.some((_, index) => inCode[blockFirst + index])) return null;
+  if (blockLines.some((line, index) => inCode[blockFirst + index] || (items[index] !== null && opensListFence(line, items[index])))) return null;
   for (let i = 1; i < blockLines.length; i++) {
     if (blockLines[i].trim() !== "" && !items[i]) return null;
   }
@@ -275,6 +298,8 @@ export function getMarkdownListIndentEdit(
     : " ".repeat(width);
   const indents: (string | null)[] = [];
   const numbers: (number | null)[] = [];
+  let level = first.indent;
+  let movedFrom: string | null = null;
   let counter = 0;
   let previousNumber = 0;
   let edited = false;
@@ -286,11 +311,24 @@ export function getMarkdownListIndentEdit(
       counter = 0;
       continue;
     }
+    // Move descendants by the same amount as their selected parent. Their
+    // markers belong to another list and never advance or reset this counter.
+    if (movedFrom !== null && item.indent.length > movedFrom.length) {
+      indents.push(direction === "indent" ? item.indent + unit : level + item.indent.slice(movedFrom.length));
+      numbers.push(null);
+      continue;
+    }
     const indent = direction === "indent"
       ? item.indent + unit
       : outdentIndent(lines, blockFirst + i, item, inCode);
     indents.push(indent);
     if (indent !== null) edited = true;
+    movedFrom = indent === null ? null : item.indent;
+
+    // Count siblings at the level they leave on Tab or join on Shift+Tab.
+    const itemLevel = direction === "indent" ? item.indent : (indent ?? item.indent);
+    if (itemLevel.length < level.length) counter = 0;
+    level = itemLevel;
     if (item.number === null) {
       // A bullet breaks the run: an ordered list after it starts at 1 again.
       numbers.push(null);
@@ -298,8 +336,9 @@ export function getMarkdownListIndentEdit(
       continue;
     }
     if (direction === "indent") {
-      // Renumber the run from 1 while preserving the gaps between its numbers.
-      if (counter === 0) {
+      // Renumber the run from 1 while preserving the gaps between its numbers. A
+      // number below the one before it starts another list.
+      if (counter === 0 || Number(item.number) < previousNumber) {
         counter = 1;
       } else {
         counter += Number(item.number) - previousNumber;
@@ -365,11 +404,6 @@ export function getMarkdownListIndentEdit(
   // run the items left when they nest, or the one they joined when they move back
   // out, counts on from its new last number.
   let edit: TextareaEdit = { start: blockStart, end: blockEnd, text, caret: blockStart };
-  let lastItem = items.length - 1;
-  while (!items[lastItem]) lastItem--;
-  const level = direction === "indent"
-    ? first.indent
-    : (indents[lastItem] ?? items[lastItem]!.indent);
   const blockLast = blockFirst + blockLines.length - 1;
   const before = runEndAt(lines, blockLast, level.length, inCode);
   if (before?.number) {

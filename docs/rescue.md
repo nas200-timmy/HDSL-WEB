@@ -127,11 +127,13 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   原子地注册监听并发送一条 `snapshot` 事件（同 `GET /api/rescue/sessions/{id}` 的会话快照：
   完整 history、待处理审批/提问/计划、`running`，以及当前这一步正在流式输出、尚未写入
   history 的 `liveThinking` / `liveText`），随后才是实时事件；事件先入连接队列由流线程取出
-  写 socket，慢客户端不会阻塞回合广播。服务端每 15 秒发 `: keepalive` 注释；前端（
+  写 socket，慢客户端不会阻塞回合广播。服务端每 15 秒发一个 `heartbeat` 事件（带会话
+  `running`，兼作保活；客户端据此在漏掉最终 `turn_end` 时仍能收敛运行态）；前端（
   `subscribeRescueStream`）以 45 秒收不到任何字节判定连接半开并主动断开，连接异常关闭时
   按 1s/2s/4s/8s 退避自动重连（4xx 不重试），回到前台（`visibilitychange`）或 `online` 时
   若心跳不新鲜也会重连——新连接的 `snapshot` 会把断线期间完成的步骤和正在流式的文本补齐，
-  不再出现「后端已开始输出、页面一直停在正在处理…、刷新后才看到」的情况。`ready` 在首个
+  心跳本身也会携带 `running`，避免「后端已结束、页面一直停在正在处理…、刷新后才看到」的
+  滞后状态。`ready` 在首个
   snapshot 事件应用之后才 resolve，保证发送消息前监听已挂上且状态已对齐。流式创建后会话
   若不在内存中（面板重启、会话被换出）会先从磁盘加载再订阅；不存在的会话返回 404 而不是
   挂起空流。
@@ -280,6 +282,16 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   `busybox`/`$(…)`/反引号解包后仍会被识别；分析不了的命令（`$CMD`、未闭合引号）在本模式放行；任何文件工具访问
   `.git` 控制路径仍会询问）/ `yolo`（完全自动，对应 kimi 的 Never Ask：所有工具审批自动处理且不再向 `AskUserQuestion`
   提问，生命线硬阻断仍生效）。
+- **Windows / 裸部署跨平台护栏**：命令解析同时走 POSIX bash 与 Windows/PowerShell 两套词法通道（保留 Windows 反斜杠路径、
+  识别 `Get-Content`/`Remove-Item`/`Stop-Process`/`taskkill` 等 cmdlet 与常用别名，并递归拆解 `powershell/pwsh -Command`
+  与 `-EncodedCommand`、`cmd /c` 载荷），凭据文件名匹配支持通配符展开比对。硬阻断除凭据与运行中 jar 外，还覆盖杀面板进程
+  （`kill`/`taskkill`/`Stop-Process`）、关机重启（含 `Stop-Computer`/`Restart-Computer`）、磁盘格式化（`Clear-Disk`/`Format-Volume`），
+  以及与具体目录层级无关的**受保护目录树祖先检查**（跟踪命令行内 `cd` 并归一化 `.`/`..` 相对路径，凡递归删除目标等于或是
+  工作区 data 根目录——内含 Checkpoint 回滚备份与审计日志——或运行 jar 所在目录/安装根目录的本身或祖先，均在所有模式硬阻断，
+  兼容 Linux 裸部署 jar 与 data 同根、位于 `/home`、`/volume1` 等任意深度目录的场景）。
+- **Windows 子进程编码与后台一致性**：PowerShell 前台与后台命令统一走 `-EncodedCommand` 包装（预置 UTF-8 输出编码与静默进度条，
+  避免 CLIXML 进度噪音与中文乱码），后台 `BackgroundTasks` 复用与前台完全相同的 shell 探测与子进程环境构造（含 Windows
+  `SystemRoot`/`TEMP`/`COMSPEC` 等）。
 - **审批四态**：`1 同意一次` / `2 本会话同类同意`（跨回合保持） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）。
   「本会话同意」对 `Bash` 按命令里**所有**被调用的程序记（`cd x && grep f | head` 记为
   `grep+head`，`cd` 不参与），所以批准一次 `cd ... && grep` 不会顺带批准别的 `cd ... && ...`。
@@ -438,3 +450,5 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 | 面板 Web 层挂了 | `java -jar hdsl-web.jar rescue` standalone 直连核心；文件/命令/git/`FetchURL` 纯 Java 照常可用，`WebSearch` 依赖面板聊天搜索设置（面板起来后才能配置使用） |
 | 其他实例全部卡死 | `panel_status` / `panel_logs` / `panel_diagnose_instance` 定位（端口占用 / instance.json 损坏 / Node 版本不匹配 / 每个日志的错误行），`panel_instance_action` 修复 |
 | 磁盘写满 | `panel_disk_cleanup` 先 dry-run 列出轮转日志与可重建缓存，确认后按白名单删除；实例数据与配置永不在候选里 |
+
+> 外部本机 CLI / 子代理的无头调用通道（`/api/rescue-ext/*`、独立内存 token 与权限边界）见 [rescue-ext.md](rescue-ext.md)。

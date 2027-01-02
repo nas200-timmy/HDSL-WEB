@@ -142,7 +142,7 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
           <div className="comp-value">
             <input
               type="range"
-              min={40}
+              min={0}
               max={100}
               step={1}
               value={appearance.chatBgOpacity ?? 100}
@@ -151,7 +151,7 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
               style={{ flex: "0 1 220px" }}
             />
             <span className="rw-slider-value-badge">{appearance.chatBgOpacity ?? 100}%</span>
-            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>数值越大气泡越实，默认满格</span>
+            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>数值越大越实，0% 完全透明露壁纸，默认满格</span>
           </div>
         </div>
         <div className="comp-row">

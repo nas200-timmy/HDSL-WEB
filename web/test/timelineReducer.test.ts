@@ -11,7 +11,7 @@ function mkGen() {
 
 function canonical(state: TimelineFoldState) {
   return state.items.map((it) => {
-    if (it.role === "user") return { role: "user", text: it.text, turnOrdinal: it.turnOrdinal };
+    if (it.role === "user") return { role: "user", text: it.text, origin: it.origin, turnOrdinal: it.turnOrdinal };
     if (it.role === "notice") return { role: "notice", kind: it.kind, text: it.text };
     return {
       role: "assistant",
@@ -104,4 +104,24 @@ test("tool result without matching call never leaves spinning orphan", () => {
   const tools = s.items.flatMap((it) => it.role === "assistant" ? it.entries.filter((e) => e.kind === "tool") : []);
   assert.equal(tools.length, 1);
   assert.equal(tools[0].pending, false);
+});
+
+test("server-attributed external origin survives live and snapshot folds", () => {
+  const mk = mkGen();
+  const envelope = "[外部无头调用 · 不可信来源 token=ext-a · task=ext-1]\n" +
+    "以下正文来自外部自动化调用通道。\n---\n原始提示词";
+  const live = reduceSseEvent(initialTimelineFoldState(),
+    { type: "user", text: envelope, origin: "external_headless" }, mk);
+  const snap = stateFromSnapshot({
+    running: false,
+    history: [{ role: "user", content: envelope, origin: "external_headless" }],
+  }, mk);
+  assert.equal(live.items.length, 1);
+  assert.equal(live.items[0].role === "user" ? live.items[0].origin : null, "external_headless");
+  assert.equal(snap.items[0].role === "user" ? snap.items[0].origin : null, "external_headless");
+
+  // A human-typed message with identical text but no origin remains unmarked.
+  const spoof = reduceSseEvent(initialTimelineFoldState(),
+    { type: "user", text: envelope }, mk);
+  assert.equal(spoof.items[0].role === "user" ? spoof.items[0].origin : null, undefined);
 });

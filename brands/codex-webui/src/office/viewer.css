@@ -1,0 +1,331 @@
+.office-view {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  background: var(--soft);
+  --doc-color: #2e63c8;
+}
+.office-view.xlsx {
+  --doc-color: #107a59;
+}
+.office-view.pptx {
+  --doc-color: #c1532e;
+}
+:root[data-theme="dark"] .office-view.docx {
+  --doc-color: #90b4fc;
+}
+:root[data-theme="dark"] .office-view.xlsx {
+  --doc-color: #68d7ac;
+}
+:root[data-theme="dark"] .office-view.pptx {
+  --doc-color: #ff996f;
+}
+.office-view button {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+}
+.office-view button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.office-view button:hover:not(:disabled) {
+  background: var(--soft-hover);
+}
+.office-bar,
+.office-view footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 15px;
+  color: var(--muted);
+  font-size: 11px;
+  border-bottom: 1px solid var(--line);
+  background: var(--sidebar);
+}
+.office-bar {
+  min-height: 42px;
+}
+.office-view footer {
+  border-bottom: 0;
+  border-top: 1px solid var(--line);
+  padding-block: 10px;
+  line-height: 1.45;
+}
+.office-bar > svg,
+.office-bar strong {
+  color: var(--doc-color);
+}
+.office-bar strong {
+  font-size: 12px;
+  font-weight: 620;
+}
+.office-bar > span {
+  border-left: 1px solid var(--line-strong);
+  padding-left: 9px;
+  margin-left: 2px;
+}
+.office-view svg {
+  width: 16px;
+  height: 16px;
+}
+.office-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.office-pager button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+}
+.office-bar .office-pager {
+  margin-left: auto;
+}
+.word-scroll,
+.slide-stage,
+.sheet-grid {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.word-scroll {
+  padding: clamp(10px, 3cqw, 24px);
+}
+.word-page,
+.slide-view {
+  margin: auto;
+  background: #fff;
+  color: #253248;
+  box-shadow:
+    0 1px 2px #17275115,
+    0 5px 20px #17275109;
+}
+.word-page {
+  max-width: 810px;
+  min-height: 100%;
+  padding: clamp(20px, 7cqw, 64px);
+  font:
+    14px/1.7 Inter,
+    system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.word-page > p {
+  margin: 0 0 10px;
+  white-space: pre-wrap;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 24px;
+}
+.word-page p:not([data-level="0"]) {
+  font-weight: 650;
+  line-height: 1.3;
+  font-size: 17px;
+  margin-top: 24px;
+  letter-spacing: -0.02em;
+}
+.word-page p[data-level="1"] {
+  font-size: clamp(21px, 4cqw, 30px);
+  color: #18376b;
+}
+.word-page p:first-child {
+  margin-top: 0;
+}
+.word-page img {
+  display: block;
+  max-width: 100%;
+  margin: 16px auto;
+  max-height: 550px;
+  object-fit: contain;
+}
+.word-table {
+  overflow: auto;
+  margin: 18px 0;
+}
+.word-page table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.word-page td {
+  min-width: 90px;
+  border: 1px solid #dde2ed;
+  padding: 8px 10px;
+}
+.word-page tr:first-child {
+  background: #eef4ff;
+  font-weight: 600;
+}
+.sheet-grid {
+  background: var(--bg);
+}
+.sheet-grid table {
+  border-spacing: 0;
+  width: 100%;
+  font-size: 12px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.sheet-grid td,
+.sheet-grid th {
+  height: 32px;
+  padding: 0 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  max-width: 320px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet-grid td {
+  min-width: 100px;
+}
+.sheet-grid tbody tr:hover td {
+  background: var(--soft);
+}
+.sheet-grid th {
+  background: var(--sidebar);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  text-align: center;
+  position: sticky;
+  left: 0;
+}
+.sheet-grid thead th {
+  top: 0;
+  left: auto;
+  z-index: 1;
+}
+.sheet-grid thead th:first-child {
+  left: 0;
+  z-index: 2;
+}
+.sheet-grid tbody tr:first-child td {
+  background: color-mix(in srgb, var(--doc-color) 8%, var(--bg));
+  font-weight: 600;
+}
+.sheet-empty {
+  margin: auto;
+  padding: 20px;
+  color: var(--muted);
+}
+.sheet-tabs,
+.slide-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: auto;
+  flex: none;
+  scrollbar-width: thin;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: 7px 12px;
+}
+.sheet-tabs button,
+.slide-strip button {
+  font-size: 12px;
+  font-weight: 550;
+  flex: none;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 13px;
+  color: var(--muted);
+}
+.office-view [aria-pressed="true"] {
+  color: var(--doc-color);
+  border-color: color-mix(in srgb, var(--doc-color) 38%, transparent);
+  background: color-mix(in srgb, var(--doc-color) 9%, var(--surface));
+}
+.slide-text {
+  display: none;
+}
+.slide-stage {
+  display: flex;
+  padding: clamp(8px, 2cqw, 22px);
+}
+.slide-view {
+  position: relative;
+  flex: none;
+  width: 100%;
+  overflow: hidden;
+  container-type: inline-size;
+  font-family: Inter, system-ui, sans-serif;
+}
+.slide-shape {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+}
+.slide-shape p {
+  flex: none;
+  margin: 0;
+  line-height: 1.18;
+  padding: 0 0.65cqw;
+  overflow-wrap: anywhere;
+}
+.slide-shape img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.slide-strip button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 190px;
+}
+.slide-strip button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width:480px) {
+  .office-bar {
+    padding-inline: 10px;
+  }
+  .office-bar > span {
+    display: none;
+  }
+  .office-view footer {
+    font-size: 10px;
+    padding: 7px 10px;
+  }
+  .word-table td {
+    padding: 5px;
+    min-width: 70px;
+  }
+  .slide-stage {
+    flex: 0 1 auto;
+    max-height: 60%;
+  }
+  .slide-text {
+    display: block;
+    flex: 1;
+    overflow: auto;
+    padding: 12px 15px;
+    background: var(--surface);
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .slide-text b {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .slide-text p {
+    margin: 6px 0;
+  }
+}

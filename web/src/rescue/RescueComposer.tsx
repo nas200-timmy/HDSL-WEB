@@ -6,12 +6,13 @@
  * 父组件需要读取/回填文本（发送、撤回回填）时通过 ref 的 imperative handle 同步访问。
  */
 import {
-  forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
+  forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
 } from "react";
 import { ArrowForwardIcon } from "../components/icons";
 import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS } from "../pages/chat/attachmentLimits";
 import { rescueApi } from "./rescueApi";
 import { clearDraft, loadDraft, saveDraft } from "./draftStore";
+import { findSecrets, hasSecret } from "./secretPatterns";
 
 import { COMPOSER_SLASH_COMMANDS } from "./slashCommands";
 export { COMPOSER_SLASH_COMMANDS };
@@ -38,6 +39,8 @@ export interface ComposerProps {
   /** 底部工具栏右侧非发送部分（模型选择等）。 */
   modelTools?: React.ReactNode;
   onSubmit: (text: string, delivery: "queue" | "steer") => void;
+  /** 预备队列中是否有排队下轮的消息（有则允许空输入框点「注入」一键全注入）。 */
+  hasQueuedStaged?: boolean;
   /** 执行斜杠命令；返回 "keep" 表示命令已把文本回填到输入框，父组件不要再清空。 */
   onRunCommand: (command: string) => string | void | Promise<string | void>;
   /** 空闲且输入框为空时双击 Esc / Ctrl+- 请求打开撤回（Kimi Code 习惯）。 */
@@ -56,7 +59,7 @@ function isImeComposing(e: { nativeEvent: KeyboardEvent }): boolean {
 export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(function RescueComposer(props, ref) {
   const {
     disabled, running, sending, stopping, sessionId, hasAttachments,
-    topSlot, leftTools, modelTools,
+    topSlot, leftTools, modelTools, hasQueuedStaged,
     onSubmit, onRunCommand, onRequestUndo, onFilesSelected, onUploadLongText, onStop, placeholder,
   } = props;
 
@@ -68,6 +71,58 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
   const [mentionItems, setMentionItems] = useState<string[]>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const [secretRevealed, setSecretRevealed] = useState(false);
+  const draftHasSecret = useMemo(() => hasSecret(draft), [draft]);
+  const isMasking = draftHasSecret && !secretRevealed;
+  const secretOverlay = useMemo(() => {
+    if (!isMasking) return null;
+    const matches = findSecrets(draft);
+    if (matches.length === 0) return null;
+    const nodes: React.ReactNode[] = [];
+    let cursor = 0;
+    matches.forEach((m, i) => {
+      if (m.start > cursor) nodes.push(draft.slice(cursor, m.start));
+      // 保留原字符参与排版（宽度 100% 一致），文字设为透明并由不透明色块盖死：既不露字形也不漏像素
+      nodes.push(
+        <span key={i} className="rw-input-secret-blur">
+          {m.value}
+        </span>,
+      );
+      cursor = m.end;
+    });
+    if (cursor < draft.length) nodes.push(draft.slice(cursor));
+    return nodes;
+  }, [draft, isMasking]);
+
+  // 把 overlay 的字体、内边距、尺寸与滚动位置强制同步为真实 textarea 的计算样式，
+  // 彻底避免 CSS 优先级覆盖导致的 padding/font-size 不一致与重影。
+  useLayoutEffect(() => {
+    if (!isMasking) return;
+    const sync = () => {
+      const ta = textareaRef.current;
+      const ov = overlayRef.current;
+      if (!ta || !ov) return;
+      const cs = window.getComputedStyle(ta);
+      ov.style.fontFamily = cs.fontFamily;
+      ov.style.fontSize = cs.fontSize;
+      ov.style.fontWeight = cs.fontWeight;
+      ov.style.fontStyle = cs.fontStyle;
+      ov.style.lineHeight = cs.lineHeight;
+      ov.style.letterSpacing = cs.letterSpacing;
+      ov.style.wordSpacing = cs.wordSpacing;
+      ov.style.padding = cs.padding;
+      ov.style.textIndent = cs.textIndent;
+      ov.style.tabSize = cs.tabSize;
+      ov.style.width = ta.clientWidth + "px";
+      ov.style.height = ta.clientHeight + "px";
+      ov.scrollTop = ta.scrollTop;
+      ov.scrollLeft = ta.scrollLeft;
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [draft, isMasking]);
   const composingRef = useRef(false);
   const lastEscAtRef = useRef(0);
 
@@ -173,9 +228,13 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
 
   const submit = useCallback((delivery: "queue" | "steer" = "queue") => {
     const text = (textareaRef.current ? textareaRef.current.value : draft).trim();
+    if (delivery === "steer" && !text && !hasAttachments && hasQueuedStaged && running && !disabled) {
+      onSubmit("", "steer");
+      return;
+    }
     if ((!text && !hasAttachments) || sending || disabled) return;
     onSubmit(text, delivery);
-  }, [disabled, draft, hasAttachments, onSubmit, sending]);
+  }, [disabled, draft, hasAttachments, hasQueuedStaged, onSubmit, running, sending]);
 
   const canSend = !disabled && !sending && (draft.trim().length > 0 || hasAttachments);
 
@@ -222,13 +281,32 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
       )}
       {topSlot}
       <div className="rescue-composer-box">
+        <div className={`rescue-composer-input-wrap${secretOverlay ? " has-secret-mask" : ""}`}>
+        {secretOverlay && (
+          <div
+            ref={overlayRef}
+            className="rescue-input-secret-overlay"
+            aria-hidden="true"
+            onMouseUp={() => {
+              // 保留用户在 textarea 中的选择操作（overlay 本身不拦截鼠标）
+            }}
+          >
+            {secretOverlay}
+          </div>
+        )}
         <textarea
           ref={textareaRef}
-          className="chat-input rescue-composer-input"
+          className={`chat-input rescue-composer-input${secretOverlay ? " is-secret-masked" : ""}`}
           rows={2}
           placeholder={placeholder}
           disabled={disabled}
           value={draft}
+          onScroll={() => {
+            if (overlayRef.current && textareaRef.current) {
+              overlayRef.current.scrollTop = textareaRef.current.scrollTop;
+              overlayRef.current.scrollLeft = textareaRef.current.scrollLeft;
+            }
+          }}
           onChange={(e) => {
             updateDraft(e.target.value);
             setSlashClosed(false);
@@ -303,6 +381,21 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
             }
           }}
         />
+      {draftHasSecret && (
+        <div className="rw-input-secret-bar">
+          <span className="rw-input-secret-hint">
+            {secretRevealed ? "🔓 密钥/私钥正在明文显示，注意防窥" : "🔒 已检测到密钥/私钥并自动模糊保护（发送后气泡同样隐藏原文）"}
+          </span>
+          <button
+            type="button"
+            className="btn btn-text rw-input-secret-toggle"
+            onClick={() => setSecretRevealed((v) => !v)}
+          >
+            {secretRevealed ? "🙈 隐藏" : "👁 显示"}
+          </button>
+        </div>
+      )}
+        </div>
         <div className="chat-composer-bar">
           <div className="rescue-bar-primary">
             <input
@@ -326,8 +419,8 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
               <button
                 type="button"
                 className="btn btn-text rescue-inject-btn"
-                disabled={stopping || (!draft.trim() && !hasAttachments)}
-                title="注入当前运行中的回合 (Ctrl+S)"
+                disabled={stopping || (!draft.trim() && !hasAttachments && !hasQueuedStaged)}
+                title={hasQueuedStaged && !draft.trim() && !hasAttachments ? "把预备队列中的排队消息全部立即注入当前回合 (Ctrl+S)" : "注入当前运行中的回合 (Ctrl+S)"}
                 onClick={() => submit("steer")}
               >
                 注入

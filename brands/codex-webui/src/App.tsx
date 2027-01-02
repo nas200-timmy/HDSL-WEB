@@ -1,0 +1,2820 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  Bell,
+  Bot,
+  FolderOpen,
+  GitCompareArrows,
+  Menu,
+  PanelLeftOpen,
+  Search,
+  Settings2,
+  X,
+} from "lucide-react";
+import { Composer, type ComposerAttachment, type PermissionPreset } from "./components/Composer";
+import { ApprovalDialog } from "./components/ApprovalDialog";
+import { Conversation } from "./components/Conversation";
+import { DiffDrawer } from "./components/DiffDrawer";
+import { AgentsDrawer } from "./components/AgentsDrawer";
+import { FileDrawer, type FileGuard } from "./components/FileDrawer";
+import { CommandPalette } from "./components/CommandPalette";
+import { Sidebar } from "./components/Sidebar";
+import {
+  SettingsDrawer,
+  type CompactionStatus,
+  type ResourceUsage,
+  type ThreadUsage,
+} from "./components/SettingsDrawer";
+import { WorkspacePicker } from "./components/WorkspacePicker";
+import {
+  demoItems,
+  demoChatItems,
+  demoWorkingItems,
+  demoThreads,
+  demoQuestionItems,
+  demoPlanItems,
+} from "./demo";
+import { BackgroundTasks } from "./components/BackgroundTasks";
+import { startTask, type TaskHandle } from "./background";
+import { PauseChatImages } from "./components/ChatImage";
+import { useApiTransport } from "./hooks/useApiTransport";
+import { useMobileViewport } from "./hooks/useMobileViewport";
+import { useSidebarResize } from "./hooks/useSidebarResize";
+import { useTaskNotifications } from "./hooks/useTaskNotifications";
+import { useTheme } from "./hooks/useTheme";
+import { mergeThreadList, mergeThreadSummary, sidebarThreads } from "./thread-list";
+import { getBranchableResponseIds, threadIsRunning } from "./thread-status";
+import { readOutgoing, writeOutgoing, type OutgoingSubmission } from "./outgoing-store";
+import { defaultUploadLimits } from "../server/upload-limits";
+import { OFFICE_BYTES, officeFormat } from "../server/preview-limits";
+import type {
+  CollaborationMode,
+  ApprovalDecision,
+  FileEntry,
+  FileScope,
+  ModelOption,
+  PendingInteraction,
+  QuestionAnswers,
+  Thread,
+  UiItem,
+} from "./types";
+
+const demo = new URLSearchParams(location.search).has("demo");
+const demoScenario = new URLSearchParams(location.search).get("demo");
+const initialDemoItems =
+  demoScenario === "working"
+    ? demoWorkingItems
+    : demoScenario === "questions"
+      ? demoQuestionItems
+      : demoScenario === "plan"
+        ? demoPlanItems
+        : demoScenario === "chat"
+          ? demoChatItems
+          : demoItems;
+const initialFile = new URLSearchParams(location.search).get("file") || "";
+const initialFileScope: FileScope =
+  new URLSearchParams(location.search).get("scope") === "thread" ? "thread" : "workspace";
+const initialSession = new URLSearchParams(location.search).get("session") || "";
+const initialInteraction = new URLSearchParams(location.search).get("interaction") || "";
+const browserBasePath = location.pathname.replace(/\/$/, "") || "/";
+const updateSessionUrl = (id?: string) => {
+  const url = new URL(location.href);
+  if (url.searchParams.get("session") !== (id || null)) url.searchParams.delete("interaction");
+  if (id) url.searchParams.set("session", id);
+  else url.searchParams.delete("session");
+  history.replaceState(null, "", url);
+};
+const demoModels: ModelOption[] = [
+  {
+    id: "gpt-5.6-sol",
+    model: "gpt-5.6-sol",
+    displayName: "GPT-5.6-Sol",
+    description: "前沿编码模型，适合复杂长周期任务",
+    isDefault: true,
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"].map((reasoningEffort) => ({
+      reasoningEffort,
+      description: `${reasoningEffort} reasoning`,
+    })),
+  },
+  {
+    id: "gpt-5.6-terra",
+    model: "gpt-5.6-terra",
+    displayName: "GPT-5.6-Terra",
+    description: "快速均衡，适合日常编程任务",
+    isDefault: false,
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({
+      reasoningEffort,
+      description: `${reasoningEffort} reasoning`,
+    })),
+  },
+];
+const mergeItems = (current: UiItem[], incoming: UiItem[]) => {
+  const next = [...current];
+  const positions = new Map(next.map((item, index) => [item.id, index]));
+  for (const item of incoming) {
+    const index = positions.get(item.id) ?? -1;
+    if (index < 0) {
+      positions.set(item.id, next.length);
+      next.push(item);
+    } else if (
+      item.type === "assistant_message" &&
+      next[index].type === "assistant_message" &&
+      item.streaming
+    )
+      next[index] = {
+        ...next[index],
+        ...item,
+        text: item.delta ? (next[index].text + item.text).slice(-262144) : item.text,
+      };
+    else if (item.type === "plan" && next[index].type === "plan" && item.streaming)
+      next[index] = {
+        ...next[index],
+        ...item,
+        text: item.delta ? (next[index].text + item.text).slice(-262144) : item.text,
+      };
+    else if (
+      item.type === "thinking" &&
+      next[index].type === "thinking" &&
+      item.status === "running"
+    )
+      next[index] = {
+        ...item,
+        text: item.delta ? (next[index].text + item.text).slice(-262144) : item.text,
+      };
+    else if (
+      item.type === "command" &&
+      next[index].type === "command" &&
+      item.status === "running" &&
+      !item.command
+    )
+      next[index] = { ...next[index], output: (next[index].output + item.output).slice(-65536) };
+    else next[index] = { ...next[index], ...item } as UiItem;
+  }
+  return next;
+};
+const diffFromItems = (value: UiItem[]) =>
+  value
+    .filter(
+      (item): item is Extract<UiItem, { type: "file_change" }> =>
+        item.type === "file_change" && Boolean(item.diff),
+    )
+    .map((item) =>
+      /^(diff --git|--- )/m.test(item.diff || "")
+        ? item.diff
+        : `diff --git a/${item.path} b/${item.path}\n--- a/${item.path}\n+++ b/${item.path}\n${item.diff}`,
+    )
+    .join("\n");
+const displayAttachment = (item: ComposerAttachment) => ({
+  id: item.id,
+  name: item.name,
+  mime: item.mime,
+  kind: item.kind,
+  size: item.size,
+  data: item.kind === "image" ? item.data : undefined,
+});
+const outgoingItem = (prompt: OutgoingSubmission): UiItem => ({
+  type: "user_message",
+  id: prompt.id,
+  text: prompt.text,
+  attachments: prompt.attachments.map(displayAttachment),
+  timestamp: prompt.timestamp,
+  delivery: prompt.state,
+  ...(prompt.state === "unknown"
+    ? {
+        failure:
+          "发送状态未确认，草稿已保留，正在自动向服务器核实。",
+      }
+    : {}),
+});
+const lastTurnIndex = (value: UiItem[], turnId: string) => {
+  for (let index = value.length - 1; index >= 0; index--)
+    if (value[index].turnId === turnId) return index;
+  return -1;
+};
+const editDiff = (path: string, before: string, after: string) => {
+  if (before.length + after.length > 512 * 1024)
+    return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n大改动已保存，打开文件可查看完整内容。`;
+  const oldLines = before.split("\n");
+  const newLines = after.split("\n");
+  let prefix = 0;
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  )
+    prefix++;
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  )
+    suffix++;
+  const contextStart = Math.max(0, prefix - 2);
+  const oldEnd = oldLines.length - suffix;
+  const newEnd = newLines.length - suffix;
+  const contextEnd = Math.min(oldLines.length, oldEnd + 2);
+  const lines = [
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    `@@ -${contextStart + 1},${contextEnd - contextStart} +${contextStart + 1},${newEnd + (contextEnd - oldEnd) - contextStart} @@`,
+  ];
+  lines.push(
+    ...oldLines.slice(contextStart, prefix).map((line) => ` ${line}`),
+    ...oldLines.slice(prefix, oldEnd).map((line) => `-${line}`),
+    ...newLines.slice(prefix, newEnd).map((line) => `+${line}`),
+    ...oldLines.slice(oldEnd, contextEnd).map((line) => ` ${line}`),
+  );
+  return lines.join("\n");
+};
+
+export function App() {
+  useMobileViewport();
+  const [threads, setThreads] = useState<Thread[]>(demo ? demoThreads : []);
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const notifications = useTaskNotifications(demo);
+  const { theme, changeTheme } = useTheme();
+  const { notifyTaskComplete, notifyInteraction } = notifications;
+  const [notificationPromptDismissed, setNotificationPromptDismissed] = useState(false);
+  const [boot, setBoot] = useState({
+    active: !demo,
+    stage: "正在连接本地服务",
+    error: "",
+  });
+  const [archivedThreads, setArchivedThreads] = useState<Thread[]>([]);
+  const [threadCursors, setThreadCursors] = useState<{
+    recent: string | null;
+    archived: string | null;
+  }>({ recent: null, archived: null });
+  const threadListPaginated = useRef({ recent: false, archived: false });
+  const threadListLoading = useRef(new Set<"recent" | "archived">());
+  const [active, setActive] = useState<Thread | null>(demo ? demoThreads[0] : null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const [items, setItems] = useState<UiItem[]>(demo ? initialDemoItems : []);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const [pendingInteractions, setPendingInteractions] = useState<PendingInteraction[]>([]);
+  const pendingInteractionsRef = useRef<PendingInteraction[]>([]);
+  const commitInteractions = useCallback((value: PendingInteraction[]) => {
+    pendingInteractionsRef.current = value;
+    setPendingInteractions(value);
+  }, []);
+  const previousNotificationStatus = useRef(notifications.status);
+  const [reviewingApproval, setReviewingApproval] = useState<{
+    threadId: string;
+    id: string;
+  } | null>(null);
+  const seenApprovals = useRef(new Set<string>());
+  const interactionToOpen = useRef(
+    initialSession && initialInteraction
+      ? { threadId: initialSession, id: initialInteraction }
+      : null,
+  );
+  const preserveInitialFile = useRef(Boolean(initialSession && initialFile));
+  const [notificationTarget, setNotificationTarget] = useState<{
+    threadId: string;
+    interactionId: string;
+  } | null>(null);
+  const [notificationRetry, setNotificationRetry] = useState(0);
+  const closeApproval = useCallback(() => setReviewingApproval(null), []);
+  const [messageHistory, setMessageHistory] = useState<{
+    cursor: string | null;
+    hasEarlier: boolean;
+    loading: boolean;
+  }>({ cursor: null, hasEarlier: false, loading: false });
+  const [diff, setDiff] = useState(demo ? diffFromItems(initialDemoItems) : "");
+  const [models, setModels] = useState<ModelOption[]>(demo ? demoModels : []);
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const [model, setModel] = useState(demo ? demoModels[0].model : "");
+  const [effort, setEffort] = useState(demo ? demoModels[0].defaultReasoningEffort : "");
+  const [defaultModel, setDefaultModel] = useState(demo ? demoModels[0].model : "");
+  const [defaultEffort, setDefaultEffort] = useState(
+    demo ? demoModels[0].defaultReasoningEffort : "",
+  );
+  const [mode, setMode] = useState<CollaborationMode>(demoScenario === "plan" ? "plan" : "default");
+  const [permission, setPermission] = useState<PermissionPreset>("ask");
+  const permissionRevision = useRef(-1);
+  const permissionSavingRef = useRef(false);
+  const [permissionSaving, setPermissionSaving] = useState(false);
+  const [permissionError, setPermissionError] = useState("");
+  const [running, setRunning] = useState(demoScenario === "working");
+  const [sending, setSending] = useState(false);
+  const [turnId, setTurnId] = useState<string>();
+  const [queued, setQueued] = useState(false);
+  const submitting = useRef(false);
+  const outgoing = useRef(new Map<string, OutgoingSubmission>());
+  const [submissionReceipts, setSubmissionReceipts] = useState(new Map<string, boolean>());
+  const touchedOutgoing = useRef(new Set<string>());
+  const [recoveryVersion, setRecoveryVersion] = useState(0);
+  const [recoveryError, setRecoveryError] = useState("");
+  const [turnStatusError, setTurnStatusError] = useState("");
+  const lastTurnActivity = useRef(new Map<string, number>());
+  const liveTurn = useRef<{ threadId: string; turnId?: string; running: boolean }>({
+    threadId: "",
+    running: false,
+  });
+  const latestSubmissions = useRef(new Map<string, string>());
+  const reconciledTurns = useRef(new Set<string>());
+  const saveOutgoing = useCallback((prompt: OutgoingSubmission) => {
+    touchedOutgoing.current.add(prompt.id);
+    outgoing.current.set(prompt.id, prompt);
+    if (!demo)
+      void writeOutgoing(prompt).catch(() =>
+        setRecoveryError(
+          "恢复副本暂时无法保存，在确认发送成功前请保持此标签页打开。",
+        ),
+      );
+  }, []);
+  const forgetOutgoing = useCallback((id: string) => {
+    touchedOutgoing.current.add(id);
+    outgoing.current.delete(id);
+    if (!demo)
+      void writeOutgoing(id).catch(() =>
+        setRecoveryError("无法更新已保存的恢复副本。"),
+      );
+  }, []);
+  const recordReceipt = useCallback((id: string, accepted: boolean) => {
+    if (!id) return;
+    touchedOutgoing.current.add(id);
+    setSubmissionReceipts((old) => {
+      if (old.get(id) === accepted) return old;
+      const next = new Map(old).set(id, accepted);
+      while (next.size > 128) next.delete(next.keys().next().value!);
+      return next;
+    });
+  }, []);
+  const lastAttempt = useRef<{ signature: string; id: string } | null>(null);
+  const [restoreDraft, setRestoreDraft] = useState<{
+    id: string;
+    threadId: string;
+    text: string;
+    attachments: ComposerAttachment[];
+    submissionId?: string;
+    preserveCurrent?: boolean;
+  } | null>(null);
+  const [scrollRequest, setScrollRequest] = useState(0);
+  const [sidebar, setSidebar] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const sidebarResize = useSidebarResize();
+  const [files, setFiles] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const fileGuard = useRef<FileGuard>(null);
+  const [detachedOwner, setDetachedOwner] = useState("");
+  const fileOwner = active?.id || (files && detachedOwner) || undefined;
+  useEffect(() => {
+    if (detachedOwner && (!files || active?.id)) setDetachedOwner("");
+  }, [files, active?.id, detachedOwner]);
+  const [fileTarget, setFileTarget] = useState(initialFile);
+  const [settings, setSettings] = useState(false);
+  const [changes, setChanges] = useState(false);
+  const [agentsThread, setAgentsThread] = useState("");
+  useEffect(() => setAgentsThread(""), [active?.id]);
+  const [workspacePicker, setWorkspacePicker] = useState(false);
+  const [workspaceSelecting, setWorkspaceSelecting] = useState(false);
+  const workspaceSelectingRef = useRef(false);
+  const onWorkspaceSelectingChange = useCallback((selecting: boolean) => {
+    workspaceSelectingRef.current = selecting;
+    setWorkspaceSelecting(selecting);
+  }, []);
+  const [workspaceNotice, setWorkspaceNotice] = useState("");
+  const [fileScope, setFileScope] = useState<FileScope>(
+    initialFile ? initialFileScope : "workspace",
+  );
+  const [meta, setMeta] = useState({
+    workspace: demo ? "/home/demo/project" : "",
+    workspaceBase: demo ? "/" : "",
+    workspaceStart: demo ? "/home/demo" : "",
+    workspaceToken: "",
+    workspaceSelected: demo,
+    sessionFileThreads: [] as string[],
+    sessionFilesRoot: demo ? "/home/demo/.codex/web-ui" : "",
+    basePath: demo ? browserBasePath : "/",
+    codexStatus: demo ? "ready" : "starting",
+    codexVersion: "Codex",
+    uploadLimits: defaultUploadLimits,
+  });
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
+  const [resources, setResources] = useState<ResourceUsage | null>(
+    demo
+      ? {
+          rss: 74e6,
+          heapUsed: 19e6,
+          heapTotal: 34e6,
+          heapLimit: 268e6,
+          external: 3e6,
+          codexRss: 103e6,
+          totalRss: 177e6,
+          uptime: 8240,
+          clients: 1,
+        }
+      : null,
+  );
+  const [account, setAccount] = useState<any>(
+    demo
+      ? {
+          usage: {
+            summary: {
+              lifetimeTokens: 1824500,
+              peakDailyTokens: 64200,
+              longestRunningTurnSec: 481,
+              currentStreakDays: 9,
+            },
+          },
+          rateLimits: {
+            rateLimits: {
+              limitId: "codex",
+              primary: {
+                usedPercent: 34,
+                windowDurationMins: 300,
+                resetsAt: Date.now() / 1000 + 7200,
+              },
+              secondary: {
+                usedPercent: 61,
+                windowDurationMins: 10080,
+                resetsAt: Date.now() / 1000 + 172800,
+              },
+            },
+          },
+        }
+      : null,
+  );
+  const [threadUsage, setThreadUsage] = useState<ThreadUsage | null>(
+    demo
+      ? {
+          total: {
+            totalTokens: 48210,
+            inputTokens: 42000,
+            cachedInputTokens: 31000,
+            outputTokens: 6210,
+            reasoningOutputTokens: 2400,
+          },
+          last: {
+            totalTokens: 13800,
+            inputTokens: 11200,
+            cachedInputTokens: 8300,
+            outputTokens: 2600,
+            reasoningOutputTokens: 980,
+          },
+          modelContextWindow: 114688,
+        }
+      : null,
+  );
+  const [compaction, setCompaction] = useState<CompactionStatus>(
+    demo ? { status: "completed", at: Date.now() - 3600000 } : null,
+  );
+  const pending = useRef(new Map<string, (value: any) => void>());
+  const sessionToResume = useRef(initialSession);
+  const sessionTask = useRef<TaskHandle | null>(null);
+  const sessionLoadingRef = useRef("");
+  const [sessionLoading, setSessionLoading] = useState<{
+    id: string;
+    label: string;
+    silent: boolean;
+  } | null>(null);
+  const beginSessionLoading = useCallback((id: string, label: string, silent = false) => {
+    if (sessionLoadingRef.current) return false;
+    sessionLoadingRef.current = id;
+    const entry = threadsRef.current.find((t) => t.id === id);
+    sessionTask.current = startTask({
+      kind: "session",
+      name: entry?.name || entry?.preview || label,
+      stage: "等待服务器连接",
+    });
+    setSessionLoading({ id, label, silent });
+    return true;
+  }, []);
+  const finishSessionLoading = useCallback((id?: string, failed = false) => {
+    const expected = sessionLoadingRef.current;
+    if (!expected || (id && expected !== id)) return;
+    sessionLoadingRef.current = "";
+    const task = sessionTask.current;
+    sessionTask.current = null;
+    setSessionLoading(null);
+    if (!task) return;
+    if (failed) {
+      task.finish("failed");
+      return;
+    }
+    task.update({ stage: "正在渲染对话" });
+    if (document.hidden) task.finish("done", "会话已加载");
+    else requestAnimationFrame(() => task.finish("done", "会话已加载"));
+  }, []);
+
+  useEffect(() => {
+    if (demo) return;
+    const download = (event: MouseEvent) => {
+      const anchor =
+        event.target instanceof Element
+          ? event.target.closest<HTMLAnchorElement>("a[download]")
+          : null;
+      if (!anchor || event.defaultPrevented) return;
+      const name =
+        anchor.download ||
+        new URL(anchor.href).searchParams.get("path")?.split("/").pop() ||
+        "下载";
+      startTask({ kind: "download", name, stage: "已交给浏览器" }).finish();
+    };
+    document.addEventListener("click", download);
+    return () => document.removeEventListener("click", download);
+  }, []);
+  const [visibleLoading, setVisibleLoading] = useState<typeof sessionLoading>(null);
+  useEffect(() => {
+    if (!sessionLoading || sessionLoading.silent) return;
+    const timer = window.setTimeout(() => setVisibleLoading(sessionLoading), 240);
+    return () => window.clearTimeout(timer);
+  }, [sessionLoading]);
+
+  const notifyPendingInteraction = useCallback(
+    (item: PendingInteraction) => {
+      queueMicrotask(() => {
+        if (
+          !pendingInteractionsRef.current.some(
+            (entry) =>
+              entry.threadId === item.threadId && entry.id === item.id && entry.type === item.type,
+          )
+        )
+          return;
+        const thread = threadsRef.current.find((entry) => entry.id === item.threadId);
+        notifyInteraction(item.threadId, item.id, item.type, thread?.name || thread?.preview || "");
+      });
+    },
+    [notifyInteraction],
+  );
+
+  const syncInteractions = useCallback(
+    (snapshot: PendingInteraction[]) => {
+      const newlyPending = snapshot.filter(
+        (item) =>
+          !pendingInteractionsRef.current.some(
+            (old) => old.threadId === item.threadId && old.id === item.id && old.type === item.type,
+          ),
+      );
+      commitInteractions(snapshot);
+      for (const item of newlyPending) notifyPendingInteraction(item);
+    },
+    [commitInteractions, notifyPendingInteraction],
+  );
+
+  const updateInteractions = useCallback(
+    (threadId: string, incoming: UiItem[]) => {
+      const interactions = incoming.filter(
+        (item): item is Extract<UiItem, { type: "question" | "approval" }> =>
+          item.type === "question" || item.type === "approval",
+      );
+      if (!interactions.length) return;
+      let next = pendingInteractionsRef.current;
+      for (const item of interactions) {
+        next = next.filter((entry) => entry.threadId !== threadId || entry.id !== item.id);
+        if (item.status === "pending") next = [...next, { threadId, id: item.id, type: item.type }];
+      }
+      commitInteractions(next);
+      for (const item of interactions)
+        if (item.status === "pending")
+          notifyPendingInteraction({ threadId, id: item.id, type: item.type });
+    },
+    [commitInteractions, notifyPendingInteraction],
+  );
+
+  const onMessage = useCallback(
+    (message: any) => {
+      if (
+        message.threadId &&
+        ["event", "items", "turn.accepted", "turn.queued", "turn.failed"].includes(message.type)
+      ) {
+        lastTurnActivity.current.set(message.threadId, Date.now());
+        while (lastTurnActivity.current.size > 256)
+          lastTurnActivity.current.delete(lastTurnActivity.current.keys().next().value!);
+        if (message.threadId === activeRef.current?.id) setTurnStatusError("");
+      }
+      const supersededSubmission =
+        message.messageId &&
+        latestSubmissions.current.has(message.threadId) &&
+        latestSubmissions.current.get(message.threadId) !== message.messageId;
+      if (["event", "items"].includes(message.type) && Array.isArray(message.items)) {
+        message = {
+          ...message,
+          items: message.items.map((item: UiItem) => {
+            if (item.type !== "user_message" || item.delivery || !outgoing.current.has(item.id))
+              return item;
+            recordReceipt(item.id, true);
+            forgetOutgoing(item.id);
+            return { ...item, delivery: "sent", failure: undefined };
+          }),
+        };
+      }
+      if (message.settings) {
+        const { permission: nextPermission, revision } = message.settings;
+        if (
+          ["ask", "full", "read-only", "config"].includes(nextPermission) &&
+          Number.isSafeInteger(revision) &&
+          revision >= permissionRevision.current
+        ) {
+          permissionRevision.current = revision;
+          setPermission(nextPermission);
+        }
+      }
+      if (message.requestId && pending.current.has(message.requestId)) {
+        pending.current.get(message.requestId)?.(message);
+        pending.current.delete(message.requestId);
+        return;
+      }
+      if (
+        message.threadId &&
+        Array.isArray(message.items) &&
+        ["items", "event"].includes(message.type)
+      )
+        updateInteractions(message.threadId, message.items);
+      if (message.type === "events.reset") {
+        if (
+          activeRef.current &&
+          beginSessionLoading(activeRef.current.id, "正在重新连接会话", true)
+        ) {
+          void sendRef.current({ type: "thread.resume", threadId: activeRef.current.id });
+        }
+        return;
+      }
+      if (message.type === "interactions.snapshot") {
+        syncInteractions(message.interactions || []);
+      } else if (message.type === "status") {
+        const previous = metaRef.current.codexStatus;
+        setMeta((old) => ({
+          ...old,
+          ...(message.bootstrap && !old.workspaceSelected && !activeRef.current ? message : {}),
+          ...(message.bootstrap &&
+          !activeRef.current &&
+          old.workspaceSelected &&
+          old.workspace === message.workspace &&
+          message.workspaceToken
+            ? {
+                workspaceToken: message.workspaceToken,
+                workspaceBase: message.workspaceBase,
+                workspaceStart: message.workspaceStart,
+              }
+            : {}),
+          codexStatus: message.codexStatus,
+          codexVersion: message.codexVersion || old.codexVersion,
+          uploadLimits: message.uploadLimits ?? old.uploadLimits,
+          runtime: message.runtime,
+        }));
+        if (["stopped", "error"].includes(message.codexStatus)) {
+          setBoot((old) =>
+            message.codexStatus === "stopped" && old.active && old.stage === "Starting Codex"
+              ? old
+              : {
+                  active: false,
+                  stage: "Codex 不可用",
+                  error:
+                    message.runtime?.lastError ||
+                    (message.codexStatus === "stopped"
+                      ? "Codex 已停止，请启动后继续。"
+                      : "Codex 意外退出，请重启后继续。"),
+                },
+          );
+          commitInteractions([]);
+          const stopped = (old: Thread[]) =>
+            old.map((thread) => ({ ...thread, queued: false, status: { type: "idle" } }));
+          setThreads(stopped);
+          setArchivedThreads(stopped);
+          setRunning(false);
+          setQueued(false);
+          setTurnId(undefined);
+          submitting.current = false;
+          setItems((old) =>
+            old.map((item) =>
+              item.type === "assistant_message"
+                ? { ...item, streaming: false }
+                : item.type === "question" && item.status === "pending"
+                  ? { ...item, status: "expired" }
+                  : item.type === "approval" && item.status === "pending"
+                    ? { ...item, status: "expired" }
+                    : item.type === "plan"
+                      ? { ...item, streaming: false, ready: false }
+                      : item.type === "thinking"
+                        ? { ...item, status: "done" }
+                        : item.type === "command" && item.status === "running"
+                          ? { ...item, status: "error" }
+                          : item,
+            ),
+          );
+        }
+        if (message.codexStatus === "ready") setBoot({ active: false, stage: "就绪", error: "" });
+        if (
+          message.codexStatus === "ready" &&
+          ["stopped", "error"].includes(previous) &&
+          activeRef.current &&
+          beginSessionLoading(activeRef.current.id, "正在重新连接会话", true)
+        )
+          void sendRef.current({ type: "thread.resume", threadId: activeRef.current.id });
+      } else if (message.type === "bootstrap.stage")
+        setBoot((old) => ({
+          ...old,
+          stage: message.stage === "starting" ? "Starting Codex" : message.stage,
+          error: message.error || "",
+        }));
+      else if (message.type === "bootstrap.ready")
+        setBoot({ active: false, stage: "就绪", error: "" });
+      else if (message.type === "bootstrap.error")
+        setBoot({
+          active: false,
+          stage: "Codex 启动失败",
+          error: message.message || "未知启动错误",
+        });
+      else if (message.type === "threads") {
+        const merge = (old: Thread[]) =>
+          mergeThreadList(
+            old,
+            message.threads,
+            message.refresh ? "refresh" : message.append ? "append" : "replace",
+          );
+        const current = message.threads.find(
+          (thread: Thread) => thread.id === activeRef.current?.id,
+        );
+        if (current)
+          setActive((old) => (old?.id === current.id ? mergeThreadSummary(old, current) : old));
+        if (current?.status && !submitting.current) {
+          const isRunning = threadIsRunning(current);
+          setRunning(isRunning);
+          setQueued(Boolean(current.queued));
+          if (!isRunning) setTurnId(undefined);
+        }
+        const view = message.archived ? "archived" : "recent";
+        if (message.archived) setArchivedThreads(merge);
+        else setThreads(merge);
+        // A head refresh must not rewind the cursor past pages already loaded.
+        if (!message.refresh || !threadListPaginated.current[view])
+          setThreadCursors((old) => ({ ...old, [view]: message.nextCursor || null }));
+        if (!message.refresh) threadListPaginated.current[view] = Boolean(message.append);
+      } else if (message.type === "models") {
+        setModels(message.models);
+        const configured = message.models.find(
+          (item: ModelOption) =>
+            item.model === message.defaultModel || item.id === message.defaultModel,
+        );
+        const preferred = configured || message.models.find((item: ModelOption) => item.isDefault);
+        const nextModel = message.defaultModel || preferred?.model || "";
+        const nextEffort =
+          message.defaultEffort ||
+          configured?.defaultReasoningEffort ||
+          preferred?.defaultReasoningEffort ||
+          "";
+        setDefaultModel(nextModel);
+        setDefaultEffort(nextEffort);
+        if (!activeRef.current) {
+          setModel(nextModel);
+          setEffort(nextEffort);
+        }
+      } else if (message.type === "thread.active") {
+        if (message.pendingInteractions) syncInteractions(message.pendingInteractions);
+        const thread = mergeThreadSummary(
+          activeRef.current?.id === message.thread.id ? activeRef.current : undefined,
+          message.thread,
+        );
+        let nextItems: UiItem[] = message.workspace?.error
+          ? [
+              {
+                type: "error",
+                id: `workspace-error:${thread.id}`,
+                message: `This session's workspace is unavailable: ${message.workspace.error}.请确认文件夹存在且服务账户有访问权限。`,
+              },
+              ...(message.items || []),
+            ]
+          : message.items || [];
+        for (const prompt of outgoing.current.values()) {
+          if (prompt.threadId !== thread.id) continue;
+          const saved = nextItems.find(
+            (item) => item.id === prompt.id && item.type === "user_message",
+          );
+          if (
+            saved &&
+            saved.type === "user_message" &&
+            (!saved.delivery || saved.delivery === "sent")
+          ) {
+            recordReceipt(prompt.id, true);
+            forgetOutgoing(prompt.id);
+          } else if (saved?.type === "user_message" && saved.delivery === "queued") {
+            recordReceipt(prompt.id, true);
+            saveOutgoing({ ...prompt, state: "queued" });
+          } else if (!saved) nextItems = mergeItems(nextItems, [outgoingItem(prompt)]);
+        }
+        setMode(message.collaborationMode === "plan" ? "plan" : "default");
+        const initialFileForThread = preserveInitialFile.current && thread.id === initialSession;
+        preserveInitialFile.current = false;
+        if (
+          activeRef.current?.id !== thread.id &&
+          message.action !== "thread.create" &&
+          !initialFileForThread
+        ) {
+          setFiles(false);
+          setFileTarget("");
+          const fileUrl = new URL(location.href);
+          fileUrl.searchParams.delete("file");
+          fileUrl.searchParams.delete("scope");
+          history.replaceState(null, "", fileUrl);
+        }
+        activeRef.current = thread;
+        finishSessionLoading();
+        if (message.workspace) setMeta((old) => ({ ...old, ...message.workspace }));
+        setActive(thread);
+        updateSessionUrl(thread.id);
+        setItems(nextItems);
+        setMessageHistory({
+          cursor: message.historyCursor || null,
+          hasEarlier: Boolean(message.hasEarlier),
+          loading: false,
+        });
+        setDiff(diffFromItems(nextItems));
+        setThreadUsage(null);
+        setCompaction(message.compaction || null);
+        setQueued(Boolean(message.queued));
+        setRunning(
+          Boolean(
+            message.queued ||
+            message.unconfirmed ||
+            (typeof message.running === "boolean" ? message.running : threadIsRunning(thread)),
+          ),
+        );
+        setTurnId(message.turnId);
+        liveTurn.current = {
+          threadId: thread.id,
+          turnId: message.turnId,
+          running: Boolean(message.running || message.queued || message.unconfirmed),
+        };
+        setTurnStatusError(
+          message.unconfirmed ? "任务状态未知，正在自动向 Codex 核实。" : "",
+        );
+        const status =
+          typeof message.running === "boolean"
+            ? { type: message.running ? "active" : "idle" }
+            : message.thread.status;
+        setThreads((old) =>
+          old.map((entry) =>
+            entry.id === thread.id ? { ...mergeThreadSummary(entry, thread), status } : entry,
+          ),
+        );
+        setArchivedThreads((old) =>
+          old.map((entry) =>
+            entry.id === thread.id ? { ...mergeThreadSummary(entry, thread), status } : entry,
+          ),
+        );
+        // The first turn applies the selections made before creating the thread.
+        if (message.action !== "thread.create") {
+          if (message.model) setModel(message.model);
+          setEffort(message.effort || "");
+        }
+      } else if (message.type === "history.items" && message.threadId === activeRef.current?.id) {
+        setItems((old) => [
+          ...message.items.filter((next: UiItem) => !old.some((item) => item.id === next.id)),
+          ...old,
+        ]);
+        setMessageHistory({
+          cursor: message.historyCursor || null,
+          hasEarlier: Boolean(message.hasEarlier),
+          loading: false,
+        });
+      } else if (message.type === "thread.changed") {
+        const update = (old: Thread[]) => mergeThreadList(old, [message.thread], "refresh");
+        if (message.archived) setArchivedThreads(update);
+        else setThreads(update);
+        setActive((old) =>
+          old?.id === message.thread.id ? mergeThreadSummary(old, message.thread) : old,
+        );
+      } else if (message.type === "thread.mutated") {
+        if (message.action === "delete")
+          for (const prompt of outgoing.current.values())
+            if (prompt.threadId === message.threadId) forgetOutgoing(prompt.id);
+        if (message.action === "delete")
+          commitInteractions(
+            pendingInteractionsRef.current.filter((entry) => entry.threadId !== message.threadId),
+          );
+        const thread =
+          message.thread || threadsRef.current.find((entry) => entry.id === message.threadId);
+        setThreads((old) =>
+          message.action === "unarchive" && thread
+            ? mergeThreadList(old, [thread], "refresh")
+            : old.filter((entry) => entry.id !== message.threadId),
+        );
+        setArchivedThreads((old) =>
+          message.action === "archive" && thread
+            ? mergeThreadList(old, [thread], "refresh")
+            : old.filter((entry) => entry.id !== message.threadId),
+        );
+        if (activeRef.current?.id === message.threadId && message.action !== "unarchive") {
+          // Keep dirty editors mounted and bound to their original file scope.
+          if (fileGuard.current?.protect()) setDetachedOwner(message.threadId);
+          else {
+            setFiles(false);
+            setFileScope("workspace");
+          }
+          setFileTarget("");
+          const fileUrl = new URL(location.href);
+          fileUrl.searchParams.delete("file");
+          fileUrl.searchParams.delete("scope");
+          history.replaceState(null, "", fileUrl);
+          activeRef.current = null;
+          setRunning(false);
+          setQueued(false);
+          setTurnId(undefined);
+          setActive(null);
+          updateSessionUrl();
+          setItems([]);
+          setMessageHistory({ cursor: null, hasEarlier: false, loading: false });
+          setDiff("");
+          setThreadUsage(null);
+          setCompaction(null);
+        }
+        if (!thread && message.action !== "delete")
+          void sendRef.current({
+            type: "thread.list",
+            archived: message.action === "archive",
+            refresh: true,
+          });
+      } else if (message.type === "items") {
+        if (message.threadId === activeRef.current?.id)
+          setItems((old) => mergeItems(old, message.items));
+      } else if (message.type === "event") {
+        if (
+          message.threadId === liveTurn.current.threadId &&
+          message.turnId &&
+          message.running === false &&
+          liveTurn.current.turnId &&
+          message.turnId !== liveTurn.current.turnId
+        )
+          return;
+        if (message.running === false && message.turnId && message.turnStatus) {
+          reconciledTurns.current.add(`${message.threadId}:${message.turnId}`);
+          while (reconciledTurns.current.size > 128)
+            reconciledTurns.current.delete(reconciledTurns.current.values().next().value!);
+        }
+        if (message.turnStatus === "completed" && message.threadId && message.turnId) {
+          const thread = threadsRef.current.find((entry) => entry.id === message.threadId);
+          notifyTaskComplete(
+            message.threadId,
+            message.turnId,
+            thread?.name || thread?.preview || "",
+          );
+        }
+        const nextStatus =
+          message.threadStatus ||
+          (typeof message.running === "boolean"
+            ? { type: message.running ? "active" : "idle" }
+            : null);
+        if (message.threadId && nextStatus) {
+          setThreads((old) =>
+            old.map((thread) =>
+              thread.id === message.threadId
+                ? { ...thread, queued: false, status: nextStatus }
+                : thread,
+            ),
+          );
+          setArchivedThreads((old) =>
+            old.map((thread) =>
+              thread.id === message.threadId
+                ? { ...thread, queued: false, status: nextStatus }
+                : thread,
+            ),
+          );
+        }
+        if (!message.threadId || message.threadId === activeRef.current?.id) {
+          if (message.turnId && (message.turnStartedAt || message.turnCompletedAt))
+            setItems((old) => {
+              const lastUser = old.reduce(
+                (last, item, index) => (item.type === "user_message" ? index : last),
+                -1,
+              );
+              return old.map((item, index) =>
+                item.turnId === message.turnId ||
+                (message.running === true && index === lastUser && !item.turnId)
+                  ? {
+                      ...item,
+                      turnId: message.turnId,
+                      ...(message.turnStartedAt ? { turnStartedAt: message.turnStartedAt } : {}),
+                      ...(message.turnCompletedAt
+                        ? { turnCompletedAt: message.turnCompletedAt }
+                        : {}),
+                      ...(typeof message.turnDurationMs === "number"
+                        ? { turnDurationMs: message.turnDurationMs }
+                        : {}),
+                    }
+                  : item,
+              );
+            });
+          if (message.items) setItems((old) => mergeItems(old, message.items));
+          if (message.diff !== undefined) setDiff(message.diff);
+          if (message.tokenUsage) setThreadUsage(message.tokenUsage);
+          if (message.compaction) setCompaction(message.compaction);
+          const nextRunning = message.threadId
+            ? message.threadStatus
+              ? message.threadStatus.type === "active"
+              : message.running
+            : undefined;
+          if (typeof nextRunning === "boolean") {
+            liveTurn.current = {
+              threadId: message.threadId,
+              turnId: nextRunning ? message.turnId || liveTurn.current.turnId : undefined,
+              running: nextRunning,
+            };
+            setRunning(nextRunning);
+            setQueued(false);
+            if (!nextRunning) {
+              setTurnId(undefined);
+            }
+          }
+          if (message.turnId && nextRunning !== false) setTurnId(message.turnId);
+        }
+      } else if (message.type === "turn.queued") {
+        recordReceipt(message.messageId, true);
+        const prompt = outgoing.current.get(message.messageId);
+        if (prompt) saveOutgoing({ ...prompt, state: "queued" });
+        if (!supersededSubmission)
+          setThreads((old) =>
+            old.map((thread) =>
+              thread.id === message.threadId ? { ...thread, queued: true } : thread,
+            ),
+          );
+        if (message.threadId === activeRef.current?.id) {
+          if (!supersededSubmission) {
+            setQueued(true);
+            setRunning(true);
+            liveTurn.current = { threadId: message.threadId, running: true };
+          }
+          setItems((old) => {
+            if (
+              message.preview &&
+              !supersededSubmission &&
+              !old.some((item) => item.id === message.messageId)
+            )
+              return [...old, message.preview];
+            return old.map((item) =>
+              item.id === message.messageId && item.type === "user_message"
+                ? { ...item, delivery: "queued" }
+                : item,
+            );
+          });
+        }
+      } else if (message.type === "turn.unconfirmed") {
+        const prompt = outgoing.current.get(message.messageId);
+        if (prompt) saveOutgoing({ ...prompt, state: "unknown" });
+        if (message.threadId === activeRef.current?.id) {
+          setItems((old) =>
+            old.map((item) =>
+              item.type === "user_message" && item.id === message.messageId
+                ? { ...item, delivery: "unknown", failure: message.message }
+                : item,
+            ),
+          );
+          if (!supersededSubmission) {
+            setRunning(true);
+            setQueued(false);
+            setTurnStatusError("任务状态未知，正在自动向 Codex 核实。");
+          }
+        }
+      } else if (message.type === "turn.failed") {
+        recordReceipt(message.messageId, false);
+        const prompt = outgoing.current.get(message.messageId);
+        if (prompt) saveOutgoing({ ...prompt, state: "failed" });
+        if (!supersededSubmission)
+          setThreads((old) =>
+            old.map((thread) =>
+              thread.id === message.threadId
+                ? { ...thread, queued: false, status: { type: "idle" } }
+                : thread,
+            ),
+          );
+        if (!supersededSubmission) lastAttempt.current = null;
+        if (message.threadId === activeRef.current?.id) {
+          if (!supersededSubmission) {
+            setQueued(false);
+            setRunning(false);
+            setTurnId(undefined);
+            liveTurn.current = { threadId: message.threadId, running: false };
+          }
+          setItems((old) =>
+            old.map((item) =>
+              item.id === message.messageId && item.type === "user_message"
+                ? { ...item, delivery: "failed", failure: message.message }
+                : item,
+            ),
+          );
+        }
+      } else if (message.type === "turn.accepted") {
+        recordReceipt(message.messageId, true);
+        const prompt = outgoing.current.get(message.messageId);
+        // Commit the preview only once Codex has accepted the user message.
+        if (prompt) {
+          const preview = (
+            prompt.text.trim().replace(/\s+/g, " ") ||
+            prompt.attachments.map((item) => item.name).join(", ")
+          ).slice(0, 30);
+          const updatePreview = (thread: Thread) =>
+            thread.id === prompt.threadId &&
+            !thread.name &&
+            (!thread.preview || thread.preview === "New thread") &&
+            preview
+              ? { ...thread, preview }
+              : thread;
+          setThreads((old) => old.map(updatePreview));
+          setActive((old) => (old ? updatePreview(old) : old));
+          forgetOutgoing(message.messageId);
+        }
+        const superseded =
+          supersededSubmission ||
+          (message.threadId === liveTurn.current.threadId &&
+            liveTurn.current.turnId &&
+            liveTurn.current.turnId !== message.turnId);
+        if (message.threadId && !superseded)
+          setThreads((old) =>
+            old.map((thread) =>
+              thread.id === message.threadId
+                ? {
+                    ...thread,
+                    queued: false,
+                    status: { type: message.running === false ? "idle" : "active" },
+                  }
+                : thread,
+            ),
+          );
+        if (message.threadId !== activeRef.current?.id) return;
+        if (message.collaborationMode && !superseded) setMode(message.collaborationMode);
+        if (!superseded) {
+          setQueued(false);
+          setTurnId(message.running === false ? undefined : message.turnId);
+          setRunning(message.running !== false);
+          liveTurn.current = {
+            threadId: message.threadId,
+            turnId: message.running === false ? undefined : message.turnId,
+            running: message.running !== false,
+          };
+        }
+        if (message.messageId)
+          setItems((old) =>
+            old.map((item) => {
+              if (item.type !== "user_message" || item.id !== message.messageId) return item;
+              return {
+                ...item,
+                delivery: "sent",
+                turnId: message.turnId,
+                failure: undefined,
+                attachments: Array.isArray(message.attachments)
+                  ? message.attachments.map((attachment: any) => ({
+                      ...attachment,
+                      data: undefined,
+                    }))
+                  : item.attachments,
+              };
+            }),
+          );
+      } else if (message.type === "turn.status") {
+        if (message.stale) return;
+        const latestId = latestSubmissions.current.get(message.threadId);
+        const pending = latestId ? outgoing.current.get(latestId) : undefined;
+        if (
+          pending &&
+          ["sending", "queued"].includes(pending.state) &&
+          message.messageId !== latestId
+        )
+          return;
+        if (message.threadId === liveTurn.current.threadId && liveTurn.current.running) {
+          if (message.messageId && latestId && message.messageId !== latestId) return;
+          if (
+            !message.running &&
+            !message.queued &&
+            liveTurn.current.turnId &&
+            message.completedTurnId !== liveTurn.current.turnId
+          )
+            return;
+        }
+        if (
+          submitting.current &&
+          latestSubmissions.current.has(message.threadId) &&
+          latestSubmissions.current.get(message.threadId) !== message.messageId
+        )
+          return;
+        const isRunning = Boolean(message.running || message.queued || message.unconfirmed);
+        setThreads((old) =>
+          old.map((thread) =>
+            thread.id === message.threadId
+              ? {
+                  ...thread,
+                  queued: Boolean(message.queued),
+                  status: { type: message.running ? "active" : "idle" },
+                }
+              : thread,
+          ),
+        );
+        if (message.threadId !== activeRef.current?.id) return;
+        const wasRunning =
+          liveTurn.current.threadId === message.threadId && liveTurn.current.running;
+        liveTurn.current = {
+          threadId: message.threadId,
+          running: isRunning,
+          turnId: message.turnId,
+        };
+        setRunning(isRunning);
+        setQueued(Boolean(message.queued));
+        setTurnId(message.turnId);
+        setTurnStatusError(
+          message.unconfirmed
+            ? "Codex 尚未确认本轮状态，正在自动重新核实。"
+            : "",
+        );
+        const completedKey = `${message.threadId}:${message.completedTurnId}`;
+        if (
+          !isRunning &&
+          (wasRunning || (message.completedTurnId && !reconciledTurns.current.has(completedKey))) &&
+          beginSessionLoading(message.threadId, "正在刷新任务结果", true)
+        ) {
+          reconciledTurns.current.add(completedKey);
+          while (reconciledTurns.current.size > 128)
+            reconciledTurns.current.delete(reconciledTurns.current.values().next().value!);
+          void sendRef.current({ type: "thread.resume", threadId: message.threadId });
+        }
+      } else if (message.type === "fs.entries") {
+        pending.current.get(`list:${message.path}`)?.(message);
+        pending.current.delete(`list:${message.path}`);
+      } else if (message.type === "fs.file") {
+        pending.current.get(`read:${message.path || message.file?.path}`)?.(message);
+        pending.current.delete(`read:${message.path || message.file?.path}`);
+      } else if (message.type === "fs.saved") {
+        pending.current.get(`write:${message.path || message.file?.path}`)?.(message);
+        pending.current.delete(`write:${message.path || message.file?.path}`);
+      } else if (message.type === "fs.created") {
+        pending.current.get(`create:${message.requestId}`)?.(message);
+        pending.current.delete(`create:${message.requestId}`);
+      } else if (message.type === "fs.deleted") {
+        pending.current.get(`delete:${message.requestId}`)?.(message);
+        pending.current.delete(`delete:${message.requestId}`);
+      } else if (message.type === "workspace.entries") {
+        pending.current.get(`workspace:${message.path}`)?.(message.entries);
+        pending.current.delete(`workspace:${message.path}`);
+        setMeta((old) => ({ ...old, workspaceBase: message.base }));
+      } else if (message.type === "workspace.selected") {
+        const availableModels = modelsRef.current;
+        const configured = availableModels.find(
+          (item) => item.model === message.defaultModel || item.id === message.defaultModel,
+        );
+        const preferred = configured || availableModels.find((item) => item.isDefault);
+        const nextModel = message.defaultModel || preferred?.model || "";
+        const nextEffort =
+          message.defaultEffort ||
+          configured?.defaultReasoningEffort ||
+          preferred?.defaultReasoningEffort ||
+          "";
+        setDefaultModel(nextModel);
+        setDefaultEffort(nextEffort);
+        setModel(nextModel);
+        setEffort(nextEffort);
+        const selected = message.workspaceSelected ?? true;
+        setWorkspaceNotice("");
+        setMeta((old) => ({
+          ...old,
+          ...message,
+          workspaceSelected: selected,
+          sessionFileThreads: [],
+        }));
+        setWorkspacePicker(!selected);
+        setFiles(false);
+        setFileTarget("");
+        setFileScope("workspace");
+        const fileUrl = new URL(location.href);
+        fileUrl.searchParams.delete("file");
+        fileUrl.searchParams.delete("scope");
+        history.replaceState(null, "", fileUrl);
+        finishSessionLoading("new");
+        activeRef.current = null;
+        setActive(null);
+        setRunning(false);
+        setQueued(false);
+        setTurnId(undefined);
+        updateSessionUrl();
+        setItems([]);
+        setMessageHistory({ cursor: null, hasEarlier: false, loading: false });
+        setDiff("");
+        setThreadUsage(null);
+        setCompaction(null);
+      } else if (message.type === "system.usage") setResources(message.usage);
+      else if (message.type === "account.usage") setAccount(message);
+      else if (message.type === "error") {
+        if (message.action === "turn.status") {
+          if (message.threadId === activeRef.current?.id)
+            setTurnStatusError(
+              "暂时无法核实任务状态，正在自动重试。",
+            );
+          return;
+        }
+        if (
+          ["input.respond", "approval.respond", "workspace.select", "settings.update"].includes(
+            message.action,
+          )
+        )
+          return;
+        finishSessionLoading(undefined, true);
+        if (message.action === "runtime.restart" || message.action === "runtime.start")
+          setBoot({ active: false, stage: "error", error: message.message });
+        if (["turn.send", "thread.create"].includes(message.action)) {
+          if (
+            message.action === "thread.create" &&
+            /workspace selection expired|choose a workspace first/i.test(message.message || "")
+          ) {
+            setWorkspaceNotice(
+              "服务器重启后工作区选择已失效，请重新选择文件夹以继续。",
+            );
+            setWorkspacePicker(true);
+          }
+          const prompt = outgoing.current.get(message.messageId);
+          const unknown = Boolean(message.deliveryUnknown);
+          if (prompt) saveOutgoing({ ...prompt, state: unknown ? "unknown" : "failed" });
+          if (!unknown) recordReceipt(message.messageId, false);
+          if (
+            !supersededSubmission &&
+            (!message.threadId || message.threadId === activeRef.current?.id)
+          ) {
+            setRunning(false);
+            setQueued(false);
+          }
+          if (!message.transportError) lastAttempt.current = null;
+          setItems((old) =>
+            old.map((item) =>
+              item.id === message.messageId && item.type === "user_message"
+                ? { ...item, delivery: unknown ? "unknown" : "failed", failure: message.message }
+                : item,
+            ),
+          );
+          if (message.action === "turn.send") return;
+        }
+        setMessageHistory((old) => ({ ...old, loading: false }));
+        setItems((old) => [
+          ...old,
+          { type: "error", id: `e-${crypto.randomUUID()}`, message: message.message },
+        ]);
+      }
+    },
+    [
+      recordReceipt,
+      saveOutgoing,
+      forgetOutgoing,
+      finishSessionLoading,
+      beginSessionLoading,
+      notifyTaskComplete,
+      notifyPendingInteraction,
+      syncInteractions,
+      updateInteractions,
+      commitInteractions,
+    ],
+  );
+  const {
+    connected,
+    connectionError,
+    retry: retryConnection,
+    send,
+    upload: sendFile,
+  } = useApiTransport(onMessage, demo, sessionTask);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    if (demo) return;
+    let live = true;
+    void readOutgoing()
+      .then((messages) => {
+        if (!live) return;
+        for (const prompt of messages) {
+          if (touchedOutgoing.current.has(prompt.id)) continue;
+          outgoing.current.set(prompt.id, {
+            ...prompt,
+            state: prompt.state === "failed" ? "failed" : "unknown",
+          });
+        }
+        setRecoveryVersion((value) => value + 1);
+      })
+      .catch(() => {
+        if (live) setRecoveryError("未能加载暂存的待发消息。");
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!active?.id || !recoveryVersion) return;
+    const pending = [...outgoing.current.values()].filter(
+      (prompt) => prompt.threadId === active.id,
+    );
+    const unresolved: OutgoingSubmission[] = [];
+    for (const prompt of pending) {
+      const saved = itemsRef.current.find(
+        (item) => item.id === prompt.id && item.type === "user_message",
+      );
+      if (saved?.type === "user_message" && (!saved.delivery || saved.delivery === "sent")) {
+        recordReceipt(prompt.id, true);
+        forgetOutgoing(prompt.id);
+      } else if (saved?.type === "user_message" && saved.delivery === "queued") {
+        recordReceipt(prompt.id, true);
+        saveOutgoing({ ...prompt, state: "queued" });
+      } else unresolved.push(prompt);
+    }
+    if (unresolved.length) setItems((old) => mergeItems(old, unresolved.map(outgoingItem)));
+    const latest = unresolved
+      .filter((prompt) => prompt.state === "unknown")
+      .sort((a, b) => b.timestamp - a.timestamp)[0];
+    if (latest)
+      setRestoreDraft({
+        ...latest,
+        id: `recovery:${latest.id}`,
+        submissionId: latest.id,
+        preserveCurrent: true,
+      });
+  }, [active?.id, recoveryVersion, recordReceipt, forgetOutgoing, saveOutgoing]);
+  const unconfirmedId = [...outgoing.current.values()].find(
+    (prompt) => prompt.threadId === active?.id && prompt.state === "unknown",
+  )?.id;
+  useEffect(() => {
+    if (demo || !active?.id || (!running && !queued && !unconfirmedId)) return;
+    const threadId = active.id;
+    let live = true;
+    let timer = 0;
+    const check = async () => {
+      if (!live) return;
+      if (!document.hidden && connected) {
+        const quietFor = Date.now() - (lastTurnActivity.current.get(threadId) || 0);
+        if (unconfirmedId || quietFor >= 45_000)
+          await send({ type: "turn.status", threadId, clientUserMessageId: unconfirmedId });
+      }
+      if (live) timer = window.setTimeout(check, 30_000);
+    };
+    timer = window.setTimeout(check, unconfirmedId ? 5000 : 45_000);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [active?.id, running, queued, unconfirmedId, connected, send]);
+  const changePermission = async (next: PermissionPreset) => {
+    if (permissionSavingRef.current || next === permission) return;
+    setPermissionError("");
+    if (demo) {
+      setPermission(next);
+      return;
+    }
+    permissionSavingRef.current = true;
+    setPermissionSaving(true);
+    try {
+      const messages = await send({ type: "settings.update", permission: next });
+      if (!messages.some((message) => message.type === "settings.updated"))
+        setPermissionError(
+          messages.find((message) => message.type === "error")?.message ||
+            "无法保存权限设置，请重试。",
+        );
+    } catch (error) {
+      setPermissionError(error instanceof Error ? error.message : "无法保存权限设置");
+    } finally {
+      permissionSavingRef.current = false;
+      setPermissionSaving(false);
+    }
+  };
+  useEffect(() => {
+    const previous = previousNotificationStatus.current;
+    previousNotificationStatus.current = notifications.status;
+    if (previous === "granted" || notifications.status !== "granted") return;
+    for (const item of pendingInteractions) {
+      const thread = threadsRef.current.find((entry) => entry.id === item.threadId);
+      notifyInteraction(item.threadId, item.id, item.type, thread?.name || thread?.preview || "");
+    }
+  }, [notifications.status, pendingInteractions, notifyInteraction]);
+  useEffect(() => {
+    if (demo || !connected || meta.codexStatus !== "ready" || !sessionToResume.current) return;
+    const threadId = sessionToResume.current;
+    sessionToResume.current = "";
+    beginSessionLoading(threadId, "正在打开会话");
+    send({ type: "thread.resume", threadId });
+  }, [connected, meta.codexStatus, send, beginSessionLoading]);
+  useEffect(() => {
+    if (!settings || demo || !connected) return;
+    send({ type: "system.usage" });
+    if (meta.codexStatus === "ready") send({ type: "account.usage" });
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void send({ type: "system.usage" });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [settings, connected, meta.codexStatus, send]);
+  useEffect(() => {
+    if (compaction?.status !== "completed" || !compaction.at) return;
+    const at = compaction.at;
+    const timer = window.setTimeout(
+      () => setCompaction((current) => (current?.at === at ? null : current)),
+      6000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [compaction]);
+  useEffect(() => {
+    if (preserveInitialFile.current && active?.id !== initialSession) return;
+    if (fileTarget && (fileScope === "thread" ? Boolean(active) : meta.workspaceSelected))
+      setFiles(true);
+  }, [fileTarget, meta.workspaceSelected, fileScope, active]);
+
+  const mayChangeContext = () =>
+    !files ||
+    window.dispatchEvent(new Event("codex:before-workspace-change", { cancelable: true }));
+  const create = () => {
+    if (submitting.current || sessionLoadingRef.current || workspaceSelectingRef.current) return;
+    if (!mayChangeContext()) return;
+    if (!demo && !beginSessionLoading("new", "正在准备新会话")) return;
+    setSidebar(false);
+    setFiles(false);
+    setFileTarget("");
+    setFileScope("workspace");
+    const fileUrl = new URL(location.href);
+    fileUrl.searchParams.delete("file");
+    fileUrl.searchParams.delete("scope");
+    history.replaceState(null, "", fileUrl);
+    activeRef.current = null;
+    setQueued(false);
+    setMode("default");
+    setDiff("");
+    setItems([]);
+    setMessageHistory({ cursor: null, hasEarlier: false, loading: false });
+    setActive(null);
+    updateSessionUrl();
+    setThreadUsage(null);
+    setCompaction(null);
+    setRunning(false);
+    setModel(defaultModel);
+    setEffort(defaultEffort);
+    if (demo) {
+      const thread = {
+        id: `demo-${Date.now()}`,
+        preview: "New thread",
+        updatedAt: Date.now() / 1000,
+      };
+      setThreads((old) => [thread, ...old]);
+      setActive(thread);
+      setItems([]);
+    } else {
+      setWorkspacePicker(false);
+      setMeta((old) => ({
+        ...old,
+        workspace: "",
+        workspaceSelected: false,
+        workspaceToken: "",
+        sessionFileThreads: [],
+      }));
+      void send({ type: "workspace.reset" });
+    }
+  };
+  const select = (id: string) => {
+    if (submitting.current || sessionLoadingRef.current || workspaceSelectingRef.current) return;
+    if (id === activeRef.current?.id) {
+      setSidebar(false);
+      return;
+    }
+    if (!mayChangeContext()) return;
+    if (demo) {
+      setSidebar(false);
+      setFiles(false);
+      setFileTarget("");
+      setFileScope("workspace");
+      const fileUrl = new URL(location.href);
+      fileUrl.searchParams.delete("file");
+      fileUrl.searchParams.delete("scope");
+      history.replaceState(null, "", fileUrl);
+      updateSessionUrl(id);
+      setRunning(false);
+      setQueued(false);
+      setTurnId(undefined);
+      setActive(
+        demoThreads.find((entry) => entry.id === id) ||
+          threads.find((entry) => entry.id === id) ||
+          null,
+      );
+      setItems(id === "demo" ? (demoScenario === "chat" ? demoChatItems : demoItems) : []);
+      setDiff(id === "demo" ? diffFromItems(initialDemoItems) : "");
+      return;
+    }
+    if (!beginSessionLoading(id, "正在打开会话")) return;
+    setSidebar(false);
+    setMessageHistory({ cursor: null, hasEarlier: false, loading: false });
+    send({ type: "thread.resume", threadId: id });
+  };
+  const branchFrom = (sourceTurnId: string) => {
+    if (
+      !active ||
+      !sourceTurnId ||
+      submitting.current ||
+      permissionSavingRef.current ||
+      sessionLoadingRef.current ||
+      workspaceSelectingRef.current
+    )
+      return;
+    const branchableItems = getBranchableResponseIds({ items, running, queued, turnId });
+    if (!items.some((item) => item.turnId === sourceTurnId && branchableItems.has(item.id))) return;
+    if (!mayChangeContext()) return;
+    if (demo) {
+      setFiles(false);
+      setFileTarget("");
+      setFileScope("workspace");
+      const fileUrl = new URL(location.href);
+      fileUrl.searchParams.delete("file");
+      fileUrl.searchParams.delete("scope");
+      history.replaceState(null, "", fileUrl);
+      const boundary = lastTurnIndex(items, sourceTurnId);
+      const branchItems = boundary >= 0 ? items.slice(0, boundary + 1) : items;
+      const thread: Thread = {
+        ...active,
+        id: `branch-${Date.now()}`,
+        forkedFromId: active.id,
+        status: { type: "idle" },
+        queued: false,
+        createdAt: Date.now() / 1000,
+        updatedAt: Date.now() / 1000,
+      };
+      setThreads((old) => [thread, ...old]);
+      activeRef.current = thread;
+      setActive(thread);
+      updateSessionUrl(thread.id);
+      setItems(branchItems);
+      setDiff(diffFromItems(branchItems));
+      setRunning(false);
+      setQueued(false);
+      setTurnId(undefined);
+      return;
+    }
+    if (beginSessionLoading(`fork:${active.id}`, "正在创建分支"))
+      send({ type: "thread.fork", threadId: active.id, turnId: sourceTurnId });
+  };
+  const mutateThread = (action: "archive" | "unarchive" | "delete", id: string) => {
+    if (workspaceSelectingRef.current) return;
+    if (action !== "unarchive" && activeRef.current?.id === id && !mayChangeContext()) return;
+    if (!demo) return send({ type: `thread.${action}`, threadId: id });
+    const source = [...threads, ...archivedThreads];
+    const thread = source.find((entry) => entry.id === id);
+    setThreads((old) => old.filter((entry) => entry.id !== id));
+    setArchivedThreads((old) => old.filter((entry) => entry.id !== id));
+    if (action === "archive" && thread) setArchivedThreads((old) => [thread, ...old]);
+    if (action === "unarchive" && thread) setThreads((old) => [thread, ...old]);
+    if (active?.id === id && action !== "unarchive") {
+      setFiles(false);
+      setFileTarget("");
+      setFileScope("workspace");
+      const fileUrl = new URL(location.href);
+      fileUrl.searchParams.delete("file");
+      fileUrl.searchParams.delete("scope");
+      history.replaceState(null, "", fileUrl);
+      setActive(null);
+      setRunning(false);
+      setItems([]);
+      setDiff("");
+    }
+  };
+  const sendTurn = async (
+    text: string,
+    attachments: ComposerAttachment[],
+    nextMode: CollaborationMode = mode,
+    submissionId?: string,
+  ) => {
+    if (
+      running ||
+      submitting.current ||
+      sessionLoadingRef.current ||
+      workspaceSelectingRef.current ||
+      permissionSavingRef.current
+    )
+      return false;
+    if (!activeRef.current && !metaRef.current.workspaceSelected) {
+      setWorkspacePicker(true);
+      return false;
+    }
+    submitting.current = true;
+    setSending(true);
+    setQueued(false);
+    setTurnId(undefined);
+    setTurnStatusError("");
+    let submittedThreadId = activeRef.current?.id || "";
+    let submittedMessageId = "";
+    try {
+      let thread = activeRef.current;
+      if (!thread && !demo) {
+        const created = await send({
+          type: "thread.create",
+          workspace: metaRef.current.workspace,
+          workspaceToken: metaRef.current.workspaceToken,
+          model,
+          effort,
+        });
+        thread = created.find((entry) => entry.type === "thread.active")?.thread;
+        if (!thread) {
+          setRunning(false);
+          return false;
+        }
+      }
+      submittedThreadId = thread?.id || "";
+      const signature = JSON.stringify([
+        thread?.id,
+        nextMode,
+        text,
+        attachments.map((item) => item.id),
+      ]);
+      const localId =
+        submissionId ||
+        (lastAttempt.current?.signature === signature
+          ? lastAttempt.current.id
+          : crypto.randomUUID());
+      submittedMessageId = localId;
+      latestSubmissions.current.set(thread?.id || "demo", localId);
+      while (latestSubmissions.current.size > 256)
+        latestSubmissions.current.delete(latestSubmissions.current.keys().next().value!);
+      lastAttempt.current = { signature, id: localId };
+      saveOutgoing({
+        id: localId,
+        text,
+        attachments,
+        threadId: thread?.id || "demo",
+        mode: nextMode,
+        state: "sending",
+        timestamp: Date.now(),
+      });
+      while (outgoing.current.size > 12) forgetOutgoing(outgoing.current.keys().next().value!);
+      setItems((old) =>
+        mergeItems(old, [
+          {
+            type: "user_message",
+            id: localId,
+            text,
+            attachments: attachments.map(displayAttachment),
+            timestamp: Date.now(),
+            delivery: "sending",
+          },
+        ]),
+      );
+      setScrollRequest((value) => value + 1);
+      if (demo) {
+        setRunning(true);
+        setItems((old) =>
+          old.map((item) =>
+            item.id === localId && item.type === "user_message"
+              ? { ...item, delivery: "sent" }
+              : item,
+          ),
+        );
+        if (nextMode === "plan") {
+          setMode("plan");
+          setItems((old) =>
+            mergeItems(old, [
+              { ...demoPlanItems[1], id: `plan-${crypto.randomUUID()}`, timestamp: Date.now() },
+            ]),
+          );
+          setRunning(false);
+          return true;
+        }
+        setMode(nextMode);
+        const id = `reply-${Date.now()}`;
+        const words =
+          "正在流式输出回复，推理和工具调用过程保持可见。".split(
+            " ",
+          );
+        let index = 0;
+        const timer = window.setInterval(() => {
+          if (activeRef.current?.id !== submittedThreadId) {
+            window.clearInterval(timer);
+            return;
+          }
+          setItems((old) =>
+            mergeItems(old, [
+              {
+                type: "assistant_message",
+                id,
+                text: `${words[index++]} `,
+                streaming: true,
+                delta: true,
+              },
+            ]),
+          );
+          if (index >= words.length) {
+            window.clearInterval(timer);
+            setItems((old) =>
+              mergeItems(old, [
+                { type: "assistant_message", id, text: words.join(" "), streaming: false },
+              ]),
+            );
+            setRunning(false);
+          }
+        }, 75);
+        return true;
+      }
+      const result = await send({
+        type: "turn.send",
+        threadId: thread!.id,
+        clientUserMessageId: localId,
+        text,
+        attachments,
+        model,
+        effort,
+        collaborationMode: nextMode,
+      });
+      const accepted = result.some(
+        (entry) => entry.type === "turn.queued" || entry.type === "turn.accepted",
+      );
+      if (accepted) {
+        lastAttempt.current = null;
+        setMode(nextMode);
+      } else if (
+        !result.some((entry) => entry.type === "turn.unconfirmed") &&
+        activeRef.current?.id === submittedThreadId
+      ) {
+        setRunning(false);
+        setQueued(false);
+        setTurnId(undefined);
+      }
+      return accepted;
+    } catch (error) {
+      if (activeRef.current?.id === submittedThreadId) {
+        setRunning(false);
+        setQueued(false);
+        setTurnId(undefined);
+        setItems((old) =>
+          old.map((item) =>
+            item.id === submittedMessageId && item.type === "user_message"
+              ? {
+                  ...item,
+                  delivery: "failed",
+                  failure: error instanceof Error ? error.message : "无法发送消息",
+                }
+              : item,
+          ),
+        );
+      }
+      recordReceipt(submittedMessageId, false);
+      const prompt = outgoing.current.get(submittedMessageId);
+      if (prompt) saveOutgoing({ ...prompt, state: "failed" });
+      throw error;
+    } finally {
+      setSending(false);
+      submitting.current = false;
+    }
+  };
+  const request = useCallback(
+    <T,>(_key: string, message: any) =>
+      new Promise<T>((resolve) => {
+        if (!demo) {
+          const requestId = crypto.randomUUID();
+          const timer = window.setTimeout(() => {
+            pending.current.delete(requestId);
+            resolve({ error: "请求超时" } as T);
+          }, 121_000);
+          pending.current.set(requestId, (value) => {
+            window.clearTimeout(timer);
+            resolve(value);
+          });
+          void send({
+            ...message,
+            requestId,
+            workspace: metaRef.current.workspace,
+            workspaceToken: metaRef.current.workspaceToken,
+            threadId: message.type.startsWith("fs.") ? fileOwner : activeRef.current?.id,
+          });
+          return;
+        }
+        if (message.type.startsWith("fs.")) {
+          const owner = message.scope === "thread" ? fileOwner || "" : metaRef.current.workspace;
+          void import("./demo-files")
+            .then(({ demoFiles }) => resolve(demoFiles(message, owner) as T))
+            .catch(() => resolve({ error: "无法打开演示文件" } as T));
+          return;
+        }
+        window.setTimeout(() => {
+          let value: any;
+          if (message.type === "workspace.list") {
+            const folders: Record<string, string[]> = {
+              "/": ["home", "srv", "tmp"],
+              "/home": ["demo"],
+              "/home/demo": ["project", "code", "projects", ".codex"],
+              "/home/demo/code": ["project"],
+              "/home/demo/projects": ["project"],
+              "/srv": ["project"],
+            };
+            const directory = message.path?.replace(/\/$/, "") || "/";
+            value = (folders[directory] || [])
+              .filter((name) => message.showHidden || !name.startsWith("."))
+              .map((name) => ({
+                name,
+                path: `${directory === "/" ? "" : directory}/${name}`,
+                type: "directory",
+              }));
+          }
+          resolve(value);
+        }, 50);
+      }),
+    [send, fileOwner],
+  );
+  const loadFiles = useCallback(
+    async (path: string) => {
+      const result = await request<any>(`list:${path}`, {
+        scope: fileScope,
+        type: "fs.list",
+        path,
+      });
+      if (Array.isArray(result)) return result as FileEntry[];
+      if (result.error) throw new Error(result.error);
+      return result.entries as FileEntry[];
+    },
+    [request, fileScope],
+  );
+  const searchFiles = useCallback(
+    async (query: string, scope: FileScope = fileScope) => {
+      const result = await request<any>(`search:${query}`, {
+        scope,
+        type: "fs.search",
+        query,
+      });
+      if (result.error || result.type === "error") throw new Error(result.error || result.message);
+      return result;
+    },
+    [request, fileScope],
+  );
+  const readFile = useCallback(
+    async (path: string) => {
+      const result = await request<any>(`read:${path}`, {
+        scope: fileScope,
+        type: "fs.read",
+        path,
+      });
+      if (result.error) throw new Error(result.error);
+      return result.file;
+    },
+    [request, fileScope],
+  );
+  const writeFile = useCallback(
+    async (path: string, content: string, revision?: string) => {
+      const result = await request<any>(`write:${path}`, {
+        scope: fileScope,
+        type: "fs.write",
+        path,
+        content,
+        revision,
+      });
+      if (result.error) throw new Error(result.error);
+      return result.file;
+    },
+    [request, fileScope],
+  );
+  const uploadFile = useCallback(
+    async (
+      directory: string,
+      file: File,
+      onProgress: (loaded: number) => void,
+      signal: AbortSignal,
+    ) => {
+      if (demo) {
+        const office = officeFormat(file.name);
+        if (file.size > (office ? OFFICE_BYTES : 1024 * 1024))
+          throw new Error("演示模式支持不超过 5 MiB 的 Office 文件或不超过 1 MiB 的文本文件。");
+        const content = office
+          ? file
+          : new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+        if (typeof content === "string" && content.includes("\0"))
+          throw new Error("演示模式仅支持文本和 Office 文件。");
+        const result = await request<{ error?: string }>("demo-upload", {
+          type: "fs.create",
+          scope: fileScope,
+          directory,
+          name: file.name,
+          content,
+        });
+        if (result.error) throw new Error(result.error);
+        onProgress(file.size);
+        return;
+      }
+      const threadId = fileOwner;
+      const fields = new URLSearchParams({
+        scope: fileScope,
+        directory,
+        name: file.name,
+        ...(threadId ? { threadId } : { workspaceToken: metaRef.current.workspaceToken }),
+      });
+      await sendFile(file, fields, onProgress, signal);
+    },
+    [sendFile, fileScope, fileOwner, request],
+  );
+  const createFile = useCallback(
+    async (directory: string, name: string) => {
+      const requestId = crypto.randomUUID();
+      const result = await request<any>(`create:${requestId}`, {
+        scope: fileScope,
+        type: "fs.create",
+        requestId,
+        directory,
+        name,
+      });
+      if (result.error) throw new Error(result.error);
+      return result.file;
+    },
+    [request, fileScope],
+  );
+  const deleteFile = useCallback(
+    async (path: string) => {
+      const requestId = crypto.randomUUID();
+      const result = await request<any>(`delete:${requestId}`, {
+        scope: fileScope,
+        type: "fs.delete",
+        requestId,
+        path,
+      });
+      if (result.error) throw new Error(result.error);
+      return result.file as { path: string };
+    },
+    [request, fileScope],
+  );
+  const loadWorkspaces = useCallback(
+    async (path: string, showHidden: boolean) => {
+      const result = await request<any>(`workspace:${path}`, {
+        type: "workspace.list",
+        path,
+        showHidden,
+      });
+      if (result.error) throw new Error(result.error);
+      return Array.isArray(result) ? result : result.entries;
+    },
+    [request],
+  );
+  const resolveWorkspace = useCallback(
+    async (path: string) => {
+      if (demo) {
+        const home = "/home/demo";
+        const value = path;
+        if (!value.trim()) throw new Error("输入文件夹路径");
+        const expanded =
+          value === "~" ? home : value.startsWith("~/") ? `${home}/${value.slice(2)}` : value;
+        const parts: string[] = [];
+        for (const part of (expanded.startsWith("/") ? expanded : `/${expanded}`).split("/")) {
+          if (!part || part === ".") continue;
+          if (part === "..") parts.pop();
+          else parts.push(part);
+        }
+        const absolute = `/${parts.join("/")}`;
+        return { path: absolute.slice(1), absolute, base: "/" };
+      }
+      const result = await request<any>(`workspace-resolve:${path}`, {
+        type: "workspace.resolve",
+        path,
+      });
+      if (result.error || result.type === "error") throw new Error(result.error || result.message);
+      return {
+        path: result.path as string,
+        absolute: result.absolute as string,
+        base: result.base as string,
+      };
+    },
+    [request],
+  );
+  const chooseWorkspace = async (path: string) => {
+    if (submitting.current || sessionLoadingRef.current)
+      throw new Error("请等待当前操作完成后再切换文件夹。");
+    if (
+      files &&
+      !window.dispatchEvent(new Event("codex:before-workspace-change", { cancelable: true }))
+    )
+      throw new Error("当前工作区未更改。");
+    if (demo) {
+      setMeta((old) => ({
+        ...old,
+        workspace: path,
+        workspaceSelected: true,
+      }));
+      setFiles(false);
+      setFileTarget("");
+      setFileScope("workspace");
+      const fileUrl = new URL(location.href);
+      fileUrl.searchParams.delete("file");
+      fileUrl.searchParams.delete("scope");
+      history.replaceState(null, "", fileUrl);
+      setWorkspacePicker(false);
+      setActive(null);
+      updateSessionUrl();
+      setItems([]);
+      setDiff("");
+      return;
+    }
+    const result = await send({ type: "workspace.select", path });
+    const error = result.find((entry) => entry.type === "error");
+    if (error) throw new Error(error.message);
+  };
+
+  const sidebarProps = {
+    status: demo
+      ? "Demo"
+      : !connected
+        ? "Offline"
+        : meta.codexStatus === "ready"
+          ? "Connected"
+          : "未就绪",
+    threads: sidebarThreads(threads, active?.id, pendingInteractions),
+    archivedThreads: sidebarThreads(archivedThreads, active?.id, pendingInteractions),
+    active: active?.id,
+    select,
+    create,
+    archive: (id: string) => mutateThread("archive", id),
+    unarchive: (id: string) => mutateThread("unarchive", id),
+    remove: (id: string) => mutateThread("delete", id),
+    pendingInteractions:
+      demo && active
+        ? items
+            .filter(
+              (item) =>
+                (item.type === "approval" || item.type === "question") && item.status === "pending",
+            )
+            .map((item) => ({
+              threadId: active.id,
+              id: item.id,
+              type: item.type as "approval" | "question",
+            }))
+        : pendingInteractions,
+    moreRecent: Boolean(threadCursors.recent),
+    moreArchived: Boolean(threadCursors.archived),
+    loadMore: (view: "recent" | "archived") => {
+      if (threadListLoading.current.has(view)) return;
+      threadListLoading.current.add(view);
+      const cursor = threadCursors[view];
+      return send({
+        type: "thread.list",
+        archived: view === "archived",
+        cursor,
+        refresh: !cursor,
+      }).finally(() => threadListLoading.current.delete(view));
+    },
+  };
+  const questions = items.filter(
+    (item): item is Extract<UiItem, { type: "question" }> =>
+      item.type === "question" && item.status === "pending",
+  );
+  const blockingQuestion = questions.some((item) => item.blocking);
+  const approvals = items.filter(
+    (item): item is Extract<UiItem, { type: "approval" }> =>
+      item.type === "approval" && item.status === "pending",
+  );
+  const selectedApprovalId =
+    reviewingApproval && reviewingApproval.threadId === active?.id ? reviewingApproval.id : "";
+  const currentApproval = approvals.find((item) => item.id === selectedApprovalId);
+  useEffect(() => {
+    if (currentApproval || !active || demoScenario === "chat") return;
+    const next = approvals.find((item) => !seenApprovals.current.has(`${active.id}:${item.id}`));
+    if (next) {
+      seenApprovals.current.add(`${active.id}:${next.id}`);
+      while (seenApprovals.current.size > 256)
+        seenApprovals.current.delete(seenApprovals.current.values().next().value!);
+      setReviewingApproval({ threadId: active.id, id: next.id });
+    } else if (reviewingApproval) setReviewingApproval(null);
+  }, [items, active, currentApproval, reviewingApproval]);
+  const answerQuestion = async (
+    item: Extract<UiItem, { type: "question" }>,
+    answers: QuestionAnswers,
+    dismiss?: boolean,
+  ) => {
+    if (demo) {
+      setItems((old) =>
+        old.map((entry) =>
+          entry.id === item.id
+            ? { ...item, status: dismiss ? "dismissed" : "answered", answers }
+            : entry,
+        ),
+      );
+      return;
+    }
+    const result = await send({
+      type: "input.respond",
+      threadId: active?.id,
+      questionId: item.id,
+      answers,
+      dismiss,
+      model,
+      effort,
+    });
+    const error = result.find((entry) => entry.type === "error");
+    if (error) throw new Error(error.message);
+  };
+  const jumpToQuestion = () => {
+    const question = questions.find((item) => item.blocking) || questions[0];
+    if (question)
+      document
+        .getElementById(`interaction-${question.id}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const openInteraction = useCallback(
+    (id: string) => {
+      if (workspaceSelectingRef.current) return false;
+      const item = items.find(
+        (entry) => entry.id === id && (entry.type === "question" || entry.type === "approval"),
+      );
+      if (!item || !active) return false;
+      setWorkspacePicker(false);
+      if (files && !window.dispatchEvent(new Event("codex:open-interaction", { cancelable: true })))
+        return false;
+      setSettings(false);
+      setChanges(false);
+      setSidebar(false);
+      if (item.type === "approval" && item.status === "pending") {
+        seenApprovals.current.add(`${active.id}:${item.id}`);
+        setReviewingApproval({ threadId: active.id, id: item.id });
+      } else {
+        setReviewingApproval(null);
+        window.requestAnimationFrame(() =>
+          document
+            .getElementById(`interaction-${id}`)
+            ?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        );
+      }
+      return true;
+    },
+    [items, active, files, workspaceSelecting],
+  );
+  useEffect(() => {
+    const target = interactionToOpen.current;
+    if (!target || active?.id !== target.threadId || !openInteraction(target.id)) return;
+    interactionToOpen.current = null;
+    const url = new URL(location.href);
+    url.searchParams.delete("interaction");
+    history.replaceState(null, "", url);
+  }, [active?.id, openInteraction]);
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const target = (event as CustomEvent<{ threadId: string; interactionId: string }>).detail;
+      if (target && typeof target.threadId === "string")
+        setNotificationTarget({
+          threadId: target.threadId,
+          interactionId: target.interactionId || "",
+        });
+    };
+    window.addEventListener("codex:open-thread", listener);
+    return () => window.removeEventListener("codex:open-thread", listener);
+  }, []);
+  useEffect(() => {
+    if (!notificationTarget) return;
+    if (workspaceSelectingRef.current) return;
+    if (active?.id === notificationTarget.threadId) {
+      if (notificationTarget.interactionId) openInteraction(notificationTarget.interactionId);
+      setNotificationTarget(null);
+      return;
+    }
+    if (sessionLoadingRef.current) return;
+    if (submitting.current) {
+      const timer = window.setTimeout(() => setNotificationRetry((value) => value + 1), 500);
+      return () => window.clearTimeout(timer);
+    }
+    setWorkspacePicker(false);
+    if (
+      files &&
+      !window.dispatchEvent(new Event("codex:before-workspace-change", { cancelable: true }))
+    ) {
+      setNotificationTarget(null);
+      return;
+    }
+    interactionToOpen.current = notificationTarget.interactionId
+      ? { threadId: notificationTarget.threadId, id: notificationTarget.interactionId }
+      : null;
+    setSettings(false);
+    setChanges(false);
+    setSidebar(false);
+    if (beginSessionLoading(notificationTarget.threadId, "正在打开会话")) {
+      setMessageHistory({ cursor: null, hasEarlier: false, loading: false });
+      void send({ type: "thread.resume", threadId: notificationTarget.threadId });
+      setNotificationTarget(null);
+    }
+  }, [
+    notificationTarget,
+    notificationRetry,
+    workspaceSelecting,
+    active?.id,
+    files,
+    sessionLoading,
+    openInteraction,
+    beginSessionLoading,
+    send,
+  ]);
+  const respondToApproval = async (
+    item: Extract<UiItem, { type: "approval" }>,
+    decision: ApprovalDecision,
+  ) => {
+    if (demo) {
+      const key = typeof decision === "string" ? decision : Object.keys(decision)[0];
+      setItems((old) =>
+        old.map((entry) =>
+          entry.id === item.id
+            ? {
+                ...item,
+                status:
+                  key === "decline" || key === "cancel"
+                    ? ("denied" as const)
+                    : ("approved" as const),
+              }
+            : entry,
+        ),
+      );
+      return;
+    }
+    const result = await send({
+      type: "approval.respond",
+      threadId: active?.id,
+      approvalId: item.requestId,
+      decision,
+    });
+    const error = result.find((entry) => entry.type === "error");
+    if (error) throw new Error(error.message);
+  };
+  const title = active?.name || active?.preview || "New thread";
+  const inheritedDirectories = useMemo(
+    () =>
+      meta.sessionFilesRoot
+        ? meta.sessionFileThreads
+            .filter((id) => id !== active?.id)
+            .map((id) => `${meta.sessionFilesRoot}/${id}`)
+        : [],
+    [meta.sessionFilesRoot, meta.sessionFileThreads, active?.id],
+  );
+  const openWorkspaceFile = useCallback(
+    (path: string, scope: FileScope = "workspace") => {
+      setFileScope(scope);
+      setFileTarget(path);
+      if (scope === "thread" || meta.workspaceSelected) setFiles(true);
+      else setWorkspacePicker(true);
+    },
+    [meta.workspaceSelected],
+  );
+  const closeFiles = () => {
+    setFiles(false);
+    setFileTarget("");
+    const url = new URL(location.href);
+    if (url.searchParams.has("file")) {
+      url.searchParams.delete("file");
+      url.searchParams.delete("scope");
+      history.replaceState(null, "", url);
+    }
+  };
+  const quickBlocked = Boolean(
+    boot.active ||
+    sessionLoading ||
+    workspaceSelecting ||
+    files ||
+    sidebar ||
+    settings ||
+    changes ||
+    (active && agentsThread === active.id) ||
+    workspacePicker ||
+    currentApproval,
+  );
+  useEffect(() => {
+    if (quickBlocked) {
+      setQuickOpen(false);
+      return;
+    }
+    const shortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) ||
+        event.key.toLowerCase() !== "k" ||
+        document.querySelector(".image-lightbox")
+      )
+        return;
+      event.preventDefault();
+      if (!event.repeat) setQuickOpen((value) => !value);
+    };
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, [quickBlocked]);
+  return (
+    <div
+      className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${sidebarResize.resizing ? "sidebar-resizing" : ""}`}
+      style={{ "--sidebar-width": `${sidebarResize.width}px` } as CSSProperties}
+    >
+      {boot.active && !connectionError && !boot.error && (
+        <div className="boot-loading" role="status">
+          <div className="boot-card">
+            <span className="boot-spinner" />
+            <div>
+              <b>{boot.stage}</b>
+              <small>正在加载模型与最近会话…</small>
+            </div>
+          </div>
+        </div>
+      )}
+      {!boot.active && sessionLoading && sessionLoading === visibleLoading && (
+        <div className="boot-loading session-loading" role="status" aria-live="polite">
+          <div className="boot-card compact">
+            <span className="boot-spinner" />
+            <div>
+              <b>{sessionLoading.label}</b>
+              <BackgroundTasks compact />
+            </div>
+          </div>
+        </div>
+      )}
+      <div className="desktop-sidebar">
+        <Sidebar {...sidebarProps} onCollapse={() => setSidebarCollapsed(true)} />
+        {!sidebarCollapsed && (
+          <div className="sidebar-resize-handle" {...sidebarResize.handleProps} />
+        )}
+      </div>
+      <section className="workspace-shell">
+        <header className="workspace-header">
+          <div className="header-leading">
+            <button
+              className="mobile-menu icon-button"
+              aria-label="打开的任务列表"
+              onClick={() => setSidebar(true)}
+            >
+              <Menu />
+            </button>
+            {sidebarCollapsed && (
+              <button
+                className="desktop-sidebar-open icon-button"
+                aria-label="打开的任务列表"
+                onClick={() => setSidebarCollapsed(false)}
+              >
+                <PanelLeftOpen />
+              </button>
+            )}
+            <div
+              className="thread-heading"
+              data-state={
+                approvals.length || blockingQuestion
+                  ? "attention"
+                  : running || sending
+                    ? "working"
+                    : "idle"
+              }
+            >
+              <strong>{title}</strong>
+              <span>
+                {sending
+                  ? active
+                    ? "正在发送消息…"
+                    : "正在创建会话…"
+                  : queued
+                    ? "排队中"
+                    : approvals.length
+                      ? "等待审批"
+                      : blockingQuestion
+                        ? "等待你的回答"
+                        : running
+                          ? "Codex 正在工作"
+                          : meta.workspaceSelected
+                            ? meta.workspace.split("/").filter(Boolean).pop()
+                            : "选择工作区"}
+              </span>
+            </div>
+          </div>
+          <div className="header-actions">
+            <button
+              className="header-button quick-trigger"
+              aria-label="快速打开"
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Control+k Meta+k"
+              title="快速打开（Ctrl / ⌘ K）"
+              disabled={quickBlocked}
+              onClick={() => setQuickOpen(true)}
+            >
+              <Search />
+              <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
+            </button>
+            {active && (
+              <button
+                className="header-button"
+                aria-label="子代理"
+                disabled={
+                  !demo && (!connected || meta.codexStatus !== "ready" || Boolean(sessionLoading))
+                }
+                onClick={() => setAgentsThread(active.id)}
+              >
+                <Bot />
+                <span>子代理</span>
+              </button>
+            )}
+            {diff && (
+              <button
+                className="header-button changes-button"
+                aria-label="变更"
+                onClick={() => setChanges(true)}
+              >
+                <GitCompareArrows />
+                <span>变更</span>
+              </button>
+            )}
+            <button
+              className="header-button"
+              aria-label="文件"
+              onClick={() => {
+                if (!active && !meta.workspaceSelected) {
+                  setWorkspacePicker(true);
+                  return;
+                }
+                setFileScope(active ? "thread" : "workspace");
+                setFileTarget("");
+                setFiles(true);
+              }}
+            >
+              <FolderOpen />
+              <span>文件</span>
+            </button>
+            <button
+              className="header-icon-button"
+              aria-label="设置"
+              onClick={() => setSettings(true)}
+            >
+              <Settings2 />
+            </button>
+          </div>
+        </header>
+        {(connectionError || boot.error) && (
+          <div className="service-error" role="alert">
+            <span>{connectionError || boot.error}</span>
+            <button
+              onClick={() => {
+                if (connectionError) retryConnection();
+                else {
+                  setBoot({ active: true, stage: "Starting Codex", error: "" });
+                  send({
+                    type: meta.codexStatus === "stopped" ? "runtime.start" : "runtime.restart",
+                  });
+                }
+              }}
+            >
+              {connectionError ? "重试连接" : "启动 Codex"}
+            </button>
+          </div>
+        )}
+        {!demo &&
+          (!notificationPromptDismissed || Boolean(notifications.error)) &&
+          (notifications.status !== "granted" || Boolean(notifications.error)) && (
+            <div className="notification-prompt" role="status">
+              <Bell aria-hidden="true" />
+              <span>
+                {notifications.error ||
+                  {
+                    default: "接收任务、提问和审批的浏览器通知。",
+                    denied:
+                      "通知已被浏览器拦截，请在站点设置中允许通知。",
+                    insecure: "通知功能需要 HTTPS 或 localhost 环境。",
+                    unsupported: "当前浏览器不支持桌面通知。",
+                    granted: "通知已开启。",
+                  }[notifications.status]}
+              </span>
+              {notifications.status === "default" && (
+                <button
+                  className="notification-enable"
+                  disabled={notifications.requesting}
+                  onClick={() => void notifications.requestPermission()}
+                >
+                  {notifications.requesting ? "等待授权中…" : "开启通知"}
+                </button>
+              )}
+              <button
+                className="icon-button"
+                aria-label="忽略通知提醒"
+                onClick={() => {
+                  setNotificationPromptDismissed(true);
+                  notifications.clearError();
+                }}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+        <main className={`chat-main ${items.length === 0 ? "is-empty" : ""}`}>
+          {recoveryError && (
+            <div className="error-card" role="status">
+              {recoveryError}
+            </div>
+          )}
+          <PauseChatImages.Provider
+            value={files || Boolean(sessionLoading && !sessionLoading.silent)}
+          >
+            <Conversation
+              items={items}
+              threadId={active?.id || ""}
+              activeTurnId={turnId}
+              running={running}
+              queued={queued}
+              statusError={turnStatusError}
+              retry={(id) => {
+                const prompt = outgoing.current.get(id);
+                if (prompt)
+                  setRestoreDraft({
+                    ...prompt,
+                    id: crypto.randomUUID(),
+                    submissionId: prompt.state === "unknown" ? prompt.id : undefined,
+                  });
+              }}
+              scrollRequest={scrollRequest}
+              workspace={meta.workspace}
+              workspaceToken={meta.workspaceToken}
+              sessionDirectory={
+                active && meta.sessionFilesRoot ? `${meta.sessionFilesRoot}/${active.id}` : ""
+              }
+              inheritedDirectories={inheritedDirectories}
+              basePath={meta.basePath}
+              hasEarlier={messageHistory.hasEarlier}
+              loadingEarlier={messageHistory.loading}
+              loadEarlier={() => {
+                if (!active || messageHistory.loading) return;
+                setMessageHistory((old) => ({ ...old, loading: true }));
+                send({
+                  type: "thread.history",
+                  threadId: active.id,
+                  before: messageHistory.cursor,
+                });
+              }}
+              openFile={openWorkspaceFile}
+              branch={branchFrom}
+              disabled={
+                sending ||
+                permissionSaving ||
+                ((!connected || meta.codexStatus !== "ready" || Boolean(sessionLoading)) && !demo)
+              }
+              answer={answerQuestion}
+              implementPlan={() => sendTurn("实施上述提案计划。", [], "default")}
+              revisePlan={() => {
+                setMode("plan");
+                setRestoreDraft({
+                  id: crypto.randomUUID(),
+                  threadId: active?.id || "",
+                  text: "调整计划：",
+                  attachments: [],
+                });
+              }}
+            />
+          </PauseChatImages.Provider>
+          <Composer
+            empty={items.length === 0}
+            draftKey={
+              active?.id
+                ? `thread:${active.id}`
+                : `workspace:${meta.workspaceSelected ? meta.workspace : "unselected"}`
+            }
+            mode={mode}
+            onMode={setMode}
+            pendingQuestions={questions.length}
+            pendingApprovals={approvals.length}
+            blockingQuestion={blockingQuestion}
+            onAnswerQuestion={jumpToQuestion}
+            onReviewApproval={() => approvals[0] && openInteraction(approvals[0].id)}
+            running={running}
+            sending={sending}
+            queued={queued}
+            restoreDraft={restoreDraft}
+            submissionReceipts={submissionReceipts}
+            uploadLimit={meta.uploadLimits.attachments}
+            disabled={
+              sending ||
+              permissionSaving ||
+              ((!connected || meta.codexStatus !== "ready" || Boolean(sessionLoading)) && !demo)
+            }
+            send={(text, attachments, submissionId) =>
+              sendTurn(text, attachments, mode, submissionId)
+            }
+            stop={() => {
+              if (demo && demoScenario === "working") {
+                setRunning(false);
+                setItems((current) =>
+                  current.map((item) =>
+                    item.type === "command" && item.status === "running"
+                      ? { ...item, status: "error", output: item.output + "已被用户停止" }
+                      : item,
+                  ),
+                );
+                return;
+              }
+              if (active) send({ type: "turn.interrupt", threadId: active.id, turnId });
+            }}
+            models={models}
+            model={model}
+            effort={effort}
+            permission={permission}
+            permissionError={permissionError}
+            workspace={meta.workspaceSelected ? meta.workspace : ""}
+            onChooseWorkspace={() => setWorkspacePicker(true)}
+            threadUsage={threadUsage}
+            compaction={compaction}
+            onModel={setModel}
+            onEffort={setEffort}
+            onPermission={(next) => void changePermission(next)}
+          />
+        </main>
+      </section>
+      {quickOpen && !quickBlocked && (
+        <CommandPalette
+          key={meta.workspace}
+          threads={sidebarProps.threads}
+          active={active?.id}
+          select={select}
+          create={create}
+          hasChanges={Boolean(diff)}
+          canSearch={meta.workspaceSelected && (demo || connected)}
+          search={searchFiles}
+          openFile={openWorkspaceFile}
+          openChanges={() => setChanges(true)}
+          openSettings={() => setSettings(true)}
+          close={() => setQuickOpen(false)}
+        />
+      )}
+      {sidebar && (
+        <div
+          className="drawer-layer sidebar-layer"
+          onMouseDown={(event) => event.target === event.currentTarget && setSidebar(false)}
+        >
+          <Sidebar {...sidebarProps} onDismiss={() => setSidebar(false)} />
+        </div>
+      )}
+      {files && (
+        <FileDrawer
+          ref={fileGuard}
+          demo={demo}
+          suspended={workspacePicker || Boolean(currentApproval)}
+          detached={Boolean(detachedOwner && !active)}
+          key={`${meta.workspace}:${fileScope}:${fileScope === "thread" ? fileOwner || "" : "project"}`}
+          scope={fileScope}
+          chooseWorkspace={() => {
+            setWorkspacePicker(true);
+          }}
+          onScopeChange={(scope) => {
+            setFileTarget("");
+            setFileScope(scope);
+          }}
+          sessionRoot={
+            fileOwner && meta.sessionFilesRoot ? `${meta.sessionFilesRoot}/${fileOwner}` : ""
+          }
+          close={closeFiles}
+          load={loadFiles}
+          search={searchFiles}
+          read={readFile}
+          write={writeFile}
+          upload={uploadFile}
+          uploadLimit={meta.uploadLimits.files}
+          create={createFile}
+          remove={deleteFile}
+          basePath={meta.basePath}
+          workspace={meta.workspace}
+          workspaceToken={meta.workspaceToken}
+          threadId={fileOwner}
+          initialPath={fileTarget}
+          onSaved={(path, before, after) => {
+            if (fileScope === "workspace" && !detachedOwner)
+              setDiff((current) =>
+                [current, editDiff(path, before, after)].filter(Boolean).join("\n"),
+              );
+          }}
+        />
+      )}
+      {changes && <DiffDrawer diff={diff} close={() => setChanges(false)} />}
+      {active && agentsThread === active.id && !currentApproval && !workspacePicker && (
+        <AgentsDrawer
+          key={active.id}
+          threadId={active.id}
+          basePath={meta.basePath}
+          close={() => setAgentsThread("")}
+          demo={demo}
+        />
+      )}
+      {currentApproval && !workspacePicker && (
+        <ApprovalDialog
+          key={`${active?.id}:${currentApproval.id}`}
+          item={currentApproval}
+          close={closeApproval}
+          respond={(decision) => respondToApproval(currentApproval, decision)}
+        />
+      )}
+      {workspacePicker && (
+        <WorkspacePicker
+          close={() => {
+            setWorkspacePicker(false);
+            setWorkspaceNotice("");
+          }}
+          load={loadWorkspaces}
+          resolve={resolveWorkspace}
+          select={chooseWorkspace}
+          current={meta.workspaceSelected ? meta.workspace : ""}
+          base={meta.workspaceBase}
+          start={meta.workspaceStart}
+          active={Boolean(active)}
+          onSelectingChange={onWorkspaceSelectingChange}
+          notice={workspaceNotice}
+        />
+      )}
+      {settings && (
+        <SettingsDrawer
+          close={() => setSettings(false)}
+          theme={theme}
+          changeTheme={changeTheme}
+          meta={meta}
+          connected={connected || demo}
+          resources={resources}
+          account={account}
+          threadUsage={threadUsage}
+          active={Boolean(active)}
+          notifications={notifications}
+          runtimeAction={(action) => send({ type: `runtime.${action}` })}
+        />
+      )}
+    </div>
+  );
+}

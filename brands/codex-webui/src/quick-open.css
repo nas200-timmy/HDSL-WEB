@@ -1,0 +1,200 @@
+.quick-panel kbd,
+.quick-trigger kbd {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  font:
+    500 11px/1.5 Inter,
+    sans-serif;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+.quick-trigger {
+  padding-right: 6px;
+}
+.quick-layer.modal-layer {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background: rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(4px);
+  padding-top: clamp(18px, 13dvh, 125px);
+}
+.quick-panel {
+  width: min(570px, 100%);
+  max-height: min(625px, 100%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow:
+    0 24px 84px rgba(0, 0, 0, 0.2),
+    0 5px 16px rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+.quick-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  min-height: 64px;
+  border-bottom: 1px solid var(--line);
+}
+.quick-search > svg {
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
+  flex: none;
+}
+.quick-search input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  border: none;
+  background: transparent;
+  outline: none;
+  color: var(--ink);
+}
+.quick-search input::placeholder {
+  color: var(--faint);
+}
+.quick-search button {
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  padding: 6px 0 6px 6px;
+  cursor: pointer;
+}
+.quick-search button svg {
+  display: none;
+}
+.quick-results {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding: 12px;
+}
+.quick-results [role="group"] {
+  padding: 10px;
+}
+.quick-results [role="group"] + [role="group"] {
+  border-top: 1px solid var(--line);
+}
+.quick-results h3 {
+  margin: 3px 12px 6px;
+  font-size: 11px;
+  line-height: 18px;
+  letter-spacing: 0.02em;
+  font-weight: 600;
+  color: var(--muted);
+}
+.quick-results [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  min-height: 42px;
+  padding: 6px 13px;
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.quick-results [role="option"] svg {
+  width: 17px;
+  height: 17px;
+  color: var(--muted);
+  flex: none;
+}
+.quick-results [role="option"] span,
+.quick-results [role="option"] small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.quick-results [role="option"] small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 450;
+  margin-left: auto;
+  max-width: 45%;
+  flex-shrink: 0;
+}
+.quick-results [aria-selected="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.quick-results [aria-selected="true"] svg {
+  color: var(--accent);
+}
+.quick-results .quick-return {
+  margin-left: auto;
+}
+.quick-status:not(:empty) {
+  text-align: center;
+  padding: 20px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.quick-panel footer {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  padding: 12px 20px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--sidebar);
+  border-top: 1px solid var(--line);
+}
+.quick-panel footer span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.quick-panel footer span:last-child {
+  margin-left: auto;
+}
+@media (max-width: 1000px), (pointer: coarse) {
+  .quick-trigger kbd {
+    display: none;
+  }
+}
+@media (max-width: 700px), (pointer: coarse), (max-height: 580px) {
+  .quick-layer.modal-layer {
+    padding-top: max(10px, env(safe-area-inset-top));
+  }
+  .quick-search {
+    min-height: 54px;
+    padding-inline: 14px;
+    gap: 8px;
+  }
+  .quick-panel footer,
+  .quick-search kbd {
+    display: none;
+  }
+  .quick-search button svg {
+    display: block;
+    width: 18px;
+    height: 18px;
+  }
+  .quick-results [role="option"] {
+    min-height: 45px;
+    padding-inline: 10px;
+    gap: 10px;
+  }
+  .quick-results [role="option"] small {
+    max-width: 35%;
+  }
+}
+@media (max-width: 360px) {
+  .header-actions .header-button,
+  .header-actions .header-icon-button {
+    width: 32px;
+  }
+}

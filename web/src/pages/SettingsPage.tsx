@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState } from "react";
+import { lazy, Suspense, useEffect, useReducer, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, isNotImplemented, type NetworkTrust } from "../api";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
@@ -3614,6 +3614,8 @@ const AGENT_SCOPE_LABEL: Record<string, string> = {
   "chat-write": "发送聊天",
   "chat-search": "执行搜索",
   "chat-probe": "探测模型档位",
+  "rescue-diagnose": "Rescue 环境检查",
+  "rescue-execute": "Rescue 会话审批",
 };
 
 const AGENT_SCOPE_HINT: Record<string, string> = {
@@ -3630,6 +3632,8 @@ const AGENT_SCOPE_HINT: Record<string, string> = {
   "chat-write": "建会话、发消息、编辑/重生成、取消与附件；受输入上限",
   "chat-search": "触发搜索测试/检索；消耗搜索额度",
   "chat-probe": "测试模型思考档位（reasoning-test），可能消耗少量额度；不返回密钥",
+  "rescue-diagnose": "允许 agent 用 agent 密码自行换 Rescue 环境检查外部票（只读诊断工具）",
+  "rescue-execute": "允许 agent 用 agent 密码自行换 Rescue 会话审批外部票（写操作仍需会话内逐次批准）",
 };
 
 /// 距离某个 ISO 时间还有多少秒。
@@ -3639,6 +3643,8 @@ function secondsUntil(iso: string): number {
 }
 
 /// 「agent 访问」：一把较小的钥匙，加上它发出去的票。
+const RescueExternalCardLazy = lazy(() => import("../components/RescueExternalCard"));
+
 function AgentAccessCard() {
   const [status, setStatus] = useState<AgentPasswordStatus | null>(null);
   const [grants, setGrants] = useState<AgentGrantRow[]>([]);
@@ -3790,13 +3796,16 @@ function AgentAccessCard() {
   /// 密码：操作员自己的提权就是授权。自杀闸按调用者身份收口，未绑定的票
   /// 也停不掉 agent 自己住的实例。
   const mintForAgent = async () => {
-    if (scopes.length === 0) return setError("至少要勾选一类范围");
+    const panelScopes = scopes.filter((scope) => !scope.startsWith("rescue-"));
+    if (panelScopes.length === 0) {
+      return setError("Rescue 权限不在这个入口签票；请到「应急 Agent → 外部接入」签发 Rescue 外部票，或让 agent 用 agent 密码自签");
+    }
     setMinting(true);
     setError(null);
     try {
       const answer = await api.mintAgentToken({
         label: "手动复制",
-        scopes,
+        scopes: panelScopes,
         instanceId: bindTo.trim() || undefined,
       });
       const text = buildPrompt(answer.token, answer.expiresAt, answer.scopes, answer.instanceId, answer.panel);
@@ -3888,7 +3897,8 @@ function AgentAccessCard() {
           {Object.keys(AGENT_SCOPE_LABEL).map(scopeRow)}
           <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6, marginTop: 2 }}>
             这里勾的是<b>上限</b>：调用方可以要得更少，但要不了更多。全部勾上等于把面板交给它——那是你的选择，
-            不是默认值。
+            不是默认值。带 <span className="mono">rescue-*</span> 的项只授权 agent 自签临时的 Rescue 外部票；
+            操作员手签 Rescue 外部票仍走「应急 Agent → 外部接入」。
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 2 }}>
             <button
@@ -4617,6 +4627,10 @@ function DeveloperTab() {
           <span className="mono"> &lt;data&gt;/rescue/policy.json</span>。
         </p>
       </div>
+
+      <Suspense fallback={null}>
+        <RescueExternalCardLazy />
+      </Suspense>
 
       <div className="card">
         <div className="comp-row">

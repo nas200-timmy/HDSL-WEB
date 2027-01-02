@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /// The thirty-minute developer-mode elevation, shared by every door that
 /// needs it: the developer routes and the web terminal.
@@ -115,6 +116,10 @@ public final class DeveloperElevation {
 
     private final ConcurrentHashMap<String, Elevation> elevations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Failures> failures = new ConcurrentHashMap<>();
+    /// Increments whenever a new human presence window starts (or the last one
+    /// ends). External Rescue grants are stamped with it so a ticket minted in
+    /// one presence window can never be revived by a later elevation.
+    private final AtomicLong humanGeneration = new AtomicLong();
 
     /// The elevation key for one request: the session token when there is
     /// one, otherwise the remote address (authentication disabled is
@@ -174,6 +179,8 @@ public final class DeveloperElevation {
     /// expiry: someone re-verifying inside a 3-hour extension keeps the
     /// remaining time and simply earns a new extension coupon.
     public void elevate(String key) {
+        boolean human = key.startsWith(SESSION_PREFIX);
+        boolean humanWindowWasOpen = human && latestHumanExpiry() != null;
         Instant fresh = Instant.now().plus(TTL);
         elevations.merge(key, new Elevation(fresh, false, null), (existing, unused) -> {
             Elevation next = new Elevation(fresh, false, null);
@@ -182,6 +189,9 @@ public final class DeveloperElevation {
             }
             return next;
         });
+        if (human && !humanWindowWasOpen) {
+            humanGeneration.incrementAndGet();
+        }
     }
 
     /// Stretches `key`'s elevation to `duration` from now, answering the new
@@ -218,8 +228,12 @@ public final class DeveloperElevation {
 
     /// Ends one key's elevation.
     public void clear(String key) {
+        boolean human = key.startsWith(SESSION_PREFIX);
         elevations.remove(key);
         failures.remove(key);
+        if (human && latestHumanExpiry() == null) {
+            humanGeneration.incrementAndGet();
+        }
     }
 
     /// Ends every elevation: a changed or cleared developer password makes
@@ -227,6 +241,14 @@ public final class DeveloperElevation {
     public void clearAll() {
         elevations.clear();
         failures.clear();
+        humanGeneration.incrementAndGet();
+    }
+
+    /// Epoch of the current human-presence window. External Rescue tickets are
+    /// stamped at mint time and only valid in the same window: an agent cannot
+    /// keep a ticket alive by logging the operator out and back in.
+    public long humanGeneration() {
+        return humanGeneration.get();
     }
 
     /// Mints a bearer token with its own elevation window.

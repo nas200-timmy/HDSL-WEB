@@ -37,6 +37,7 @@ import org.jackhuang.hmcl.web.config.ServerConfigWriter;
 import org.jackhuang.hmcl.web.config.TerminalMouseMode;
 import org.jackhuang.hmcl.web.emergency.EmergencyStop;
 import org.jackhuang.hmcl.web.http.Json;
+import org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore;
 import org.jackhuang.hmcl.web.http.RequestSecurity;
 import org.jackhuang.hmcl.web.instance.InstanceRuntime;
 import org.jackhuang.hmcl.web.terminal.TerminalManager;
@@ -98,6 +99,9 @@ public final class DeveloperApiServlet extends HttpServlet {
     private final PasswordCrypto passwordCrypto;
     /// The task registry, for the force-stop list and the cancel it performs.
     private final TaskService tasks;
+    /// In-memory Rescue external grants. Agent-password self-issuance uses the
+    /// same agent password and human elevation window as the panel grant path.
+    private final ExternalTokenStore rescueTokens;
 
     public DeveloperApiServlet(DeveloperAuth devAuth, DeveloperAuth agentAuth,
                                DeveloperElevation elevation,
@@ -105,7 +109,8 @@ public final class DeveloperApiServlet extends HttpServlet {
                                EmergencyStop emergency, TerminalManager terminals, InstanceRuntime runtime,
                                org.jackhuang.hmcl.web.auth.PeerIdentity identity,
                                java.util.function.IntSupplier panelPort,
-                               PasswordCrypto passwordCrypto, TaskService tasks) {
+                               PasswordCrypto passwordCrypto, TaskService tasks,
+                               ExternalTokenStore rescueTokens) {
         this.devAuth = devAuth;
         this.agentAuth = agentAuth;
         this.elevation = elevation;
@@ -119,6 +124,7 @@ public final class DeveloperApiServlet extends HttpServlet {
         this.panelPort = panelPort;
         this.passwordCrypto = passwordCrypto;
         this.tasks = tasks;
+        this.rescueTokens = rescueTokens;
     }
 
     @Override
@@ -367,6 +373,10 @@ public final class DeveloperApiServlet extends HttpServlet {
         for (String id : ids) {
             org.jackhuang.hmcl.web.terminal.TerminalWebSocket.closeForAgent(id);
         }
+        // Rescue external tickets are another grant family minted by this
+        // agent password (or by the operator while the same cap is live), so a
+        // credential/policy change must cut them too, not leave them running.
+        if (rescueTokens != null) dropped += rescueTokens.revokeAll();
         return dropped;
     }
 
@@ -377,6 +387,7 @@ public final class DeveloperApiServlet extends HttpServlet {
     private void clearAllElevations() {
         java.util.List<String> ids = elevation.agentGrantIds();
         elevation.clearAll();
+        if (rescueTokens != null) rescueTokens.revokeAll();
         for (String id : ids) {
             org.jackhuang.hmcl.web.terminal.TerminalWebSocket.closeForAgent(id);
         }
@@ -397,6 +408,10 @@ public final class DeveloperApiServlet extends HttpServlet {
         body.addProperty("loopbackOnly", config.agent.loopbackOnly);
         body.addProperty("remoteNeedsSession", config.agent.remoteNeedsSession);
         Json.write(response, body);
+    }
+
+    private static boolean knownCapability(String scope) {
+        return AgentScopes.known(scope) || RescueCapabilities.known(scope);
     }
 
     /// `POST /api/developer/agent-password {password, scopes}`: sets the lesser
@@ -433,9 +448,10 @@ public final class DeveloperApiServlet extends HttpServlet {
             scopes.addAll(AgentScopes.DEFAULT);
         }
         for (String scope : scopes) {
-            if (!AgentScopes.known(scope)) {
+            if (!knownCapability(scope)) {
                 Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                        "unknown_scope: " + scope + " (known: " + AgentScopes.KNOWN + ")");
+                        "unknown_scope: " + scope + " (known: " + AgentScopes.KNOWN
+                                + " or " + RescueCapabilities.KNOWN + ")");
                 return;
             }
         }
@@ -488,9 +504,10 @@ public final class DeveloperApiServlet extends HttpServlet {
             return;
         }
         for (String scope : scopes) {
-            if (!AgentScopes.known(scope)) {
+            if (!knownCapability(scope)) {
                 Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                        "unknown_scope: " + scope + " (known: " + AgentScopes.KNOWN + ")");
+                        "unknown_scope: " + scope + " (known: " + AgentScopes.KNOWN
+                                + " or " + RescueCapabilities.KNOWN + ")");
                 return;
             }
         }
@@ -648,23 +665,6 @@ public final class DeveloperApiServlet extends HttpServlet {
                 }
             }
         }
-        java.util.List<String> cap = agentAuth.scopes();
-        Set<String> granted = new LinkedHashSet<>();
-        for (String scope : (requested.isEmpty() ? AgentScopes.DEFAULT : requested)) {
-            if (!AgentScopes.known(scope)) {
-                Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "unknown_scope: " + scope);
-                return;
-            }
-            if (cap != null && cap.contains(scope)) {
-                granted.add(scope);
-            }
-        }
-        if (granted.isEmpty()) {
-            Json.error(response, HttpServletResponse.SC_FORBIDDEN,
-                    "agent_scope_denied: this agent password does not allow "
-                            + (requested.isEmpty() ? AgentScopes.DEFAULT : requested));
-            return;
-        }
         Duration ttl = DeveloperElevation.EXTENDED_TTL;
         if (body.has("ttlSeconds") && !body.get("ttlSeconds").isJsonNull()) {
             Long seconds = longField(body, "ttlSeconds");
@@ -676,6 +676,74 @@ public final class DeveloperApiServlet extends HttpServlet {
             if (seconds > 0) {
                 ttl = Duration.ofSeconds(seconds);
             }
+        }
+        java.util.List<String> cap = agentAuth.scopes();
+        Set<String> rescueRequested = new LinkedHashSet<>();
+        Set<String> panelRequested = new LinkedHashSet<>();
+        for (String scope : (requested.isEmpty() ? AgentScopes.DEFAULT : requested)) {
+            if (RescueCapabilities.known(scope)) {
+                rescueRequested.add(scope);
+            } else if (AgentScopes.known(scope)) {
+                panelRequested.add(scope);
+            } else {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "unknown_scope: " + scope);
+                return;
+            }
+        }
+        if (!rescueRequested.isEmpty()) {
+            if (!panelRequested.isEmpty()) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "rescue_scope_mixed: request Rescue scopes alone in one agent-auth call; "
+                                + "panel scopes and Rescue scopes are different tickets");
+                return;
+            }
+            String rescueTier = RescueCapabilities.tierFor(rescueRequested);
+            String capability = "execute".equals(rescueTier)
+                    ? RescueCapabilities.EXECUTE : RescueCapabilities.DIAGNOSE;
+            boolean allowed = cap != null && (cap.contains(capability)
+                    || ("diagnose".equals(rescueTier) && cap.contains(RescueCapabilities.EXECUTE)));
+            if (!allowed) {
+                Json.error(response, HttpServletResponse.SC_FORBIDDEN,
+                        "agent_scope_denied: this agent password does not allow " + capability);
+                return;
+            }
+            if (rescueTokens == null) {
+                Json.error(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                        "rescue_capability_unavailable");
+                return;
+            }
+            ExternalTokenStore.IssuedToken issued = rescueTokens.issue(label, rescueTier,
+                    null, null, null, null, null, null, null, ttl);
+            ExternalTokenStore.ExternalToken ticket = issued.token();
+            java.util.Map<String, Object> minted = new java.util.LinkedHashMap<>();
+            minted.put("tier", rescueTier);
+            minted.put("scopes", java.util.List.copyOf(rescueRequested));
+            minted.put("expiresAt", ticket.expiresAt);
+            AuditLog.log(AuditLog.Channel.WEB, "agent.auth", ticket.id, "success",
+                    "agent:" + (label == null || label.isBlank() ? "agent" : label), address, minted);
+            JsonObject answer = new JsonObject();
+            answer.addProperty("token", issued.plainToken());
+            answer.addProperty("kind", "rescue");
+            answer.addProperty("id", ticket.id);
+            answer.addProperty("tier", rescueTier);
+            answer.addProperty("expiresAt", ticket.expiresAt);
+            JsonArray rescueScopes = new JsonArray();
+            rescueRequested.forEach(rescueScopes::add);
+            answer.add("scopes", rescueScopes);
+            Json.write(response, answer);
+            return;
+        }
+        Set<String> granted = new LinkedHashSet<>();
+        for (String scope : panelRequested) {
+            if (cap != null && cap.contains(scope)) {
+                granted.add(scope);
+            }
+        }
+        if (granted.isEmpty()) {
+            Json.error(response, HttpServletResponse.SC_FORBIDDEN,
+                    "agent_scope_denied: this agent password does not allow "
+                            + (requested.isEmpty() ? AgentScopes.DEFAULT : requested));
+            return;
         }
         String token = elevation.mintAgentToken(label, granted, instanceId, ttl, humanExpiry,
                 DeveloperElevation.MintedBy.PASSWORD);
@@ -757,6 +825,13 @@ public final class DeveloperApiServlet extends HttpServlet {
             scopes.addAll(AgentScopes.DEFAULT);
         }
         for (String scope : scopes) {
+            if (RescueCapabilities.known(scope)) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "rescue_scope_not_allowed: Rescue scopes are self-issued through "
+                                + "/api/developer/agent-auth (or the Rescue external panel), "
+                                + "not through the generic agent-token route");
+                return;
+            }
             if (!AgentScopes.known(scope)) {
                 Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
                         "unknown_scope: " + scope + " (known: " + AgentScopes.KNOWN + ")");

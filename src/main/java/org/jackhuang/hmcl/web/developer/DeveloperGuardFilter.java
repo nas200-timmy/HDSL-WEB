@@ -101,14 +101,17 @@ public final class DeveloperGuardFilter implements Filter {
             return;
         }
 
-        // This guard polices **people**: it asks for the developer password. An
-        // agent never has one — its authority is the grant's scope, and
-        // [AuthFilter] enforced that before this filter ran. Letting it through
-        // is what keeps the `mc` and `instances` scopes from dying on a password
-        // wall the agent cannot climb. The closed routes never reach here:
-        // AuthFilter answers them 403 first. The emergency stop above still
-        // applies to agents, because it freezes work, not a door.
-        if (org.jackhuang.hmcl.web.auth.AuthFilter.isAgent(http)) {
+        // This guard polices **people**: it asks for the developer password. A
+        // machine credential never has one — a panel agent's authority is its
+        // grant's scope, and a rescue-ext token's authority is its tier. Both
+        // are verified by [AuthFilter] before this filter runs; the rescue-ext
+        // servlet still enforces loopback and its own policy afterwards.
+        // Letting them through keeps an already-authorised machine credential
+        // from dying on a password wall it cannot climb. The closed routes
+        // never reach here: AuthFilter answers them 403 first. The emergency
+        // stop above still applies to both, because it freezes work, not a door.
+        if (org.jackhuang.hmcl.web.auth.AuthFilter.isAgent(http)
+                || org.jackhuang.hmcl.web.auth.AuthFilter.isRescueExtAgent(http)) {
             chain.doFilter(request, response);
             return;
         }
@@ -197,8 +200,8 @@ public final class DeveloperGuardFilter implements Filter {
         if (DeveloperGuardScope.alwaysAllowed(path)) {
             return false;
         }
-        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
-            // The rescue agent and the native Pi desktop page are the same
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path) || isMiniMaxPage(path)) {
+            // The rescue agent, native Pi page and MiniMax workbench are the same
             // browser surface as `/i/<id>/`, so even the basic PROXY scope
             // gates them behind the developer password.
             return scope.coversProxy();
@@ -206,10 +209,10 @@ public final class DeveloperGuardFilter implements Filter {
         if (!path.startsWith("/api/")) {
             return false;
         }
-        // Both surfaces drive an agent that can run shell commands and write
+        // These surfaces drive an agent that can run shell commands and write
         // files; PROXY and above must lock their whole API, not only the panel
         // instance lifecycle routes.
-        if (isRescueApi(path) || isPiNativeApi(path)) {
+        if (isRescueApi(path) || isPiNativeApi(path) || isMiniMaxApi(path)) {
             return scope.coversProxy();
         }
         if (scope.coversAllApi()) {
@@ -229,6 +232,24 @@ public final class DeveloperGuardFilter implements Filter {
         return path.equals("/pi") || path.startsWith("/pi/");
     }
 
+    private static boolean isMiniMaxPage(String path) {
+        return path.equals("/minimax") || path.startsWith("/minimax/");
+    }
+
+    private static boolean isMiniMaxApi(String path) {
+        return path.equals("/api/minimax") || path.startsWith("/api/minimax/");
+    }
+
+    /// `POST /api/minimax/{id}/stop` — the servlet's explicit E-Stop exemption.
+    static boolean isMiniMaxStop(String path, String method) {
+        if (!"POST".equals(method) || !path.startsWith("/api/minimax/")) {
+            return false;
+        }
+        String rest = path.substring("/api/minimax/".length());
+        int slash = rest.indexOf('/');
+        return slash > 0 && "/stop".equals(rest.substring(slash));
+    }
+
     /// Every `/api/rescue*` request, including reads and the SSE stream.
     private static boolean isRescueApi(String path) {
         return path.equals("/api/rescue") || path.startsWith("/api/rescue/");
@@ -245,7 +266,14 @@ public final class DeveloperGuardFilter implements Filter {
     /// developer routes stay open — the status has to be readable, and the
     /// release button has to reach the server.
     static boolean blockedByEmergency(String path, String method) {
-        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
+        // Stopping the workbench runtime is the one mutation the emergency stop
+        // still lets through: it only tears a process down, and the MiniMax
+        // servlet has its own `stop` branch that expects to answer during the
+        // freeze instead of being refused here first.
+        if (isMiniMaxStop(path, method)) {
+            return false;
+        }
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path) || isMiniMaxPage(path)) {
             return true;
         }
         if (!path.startsWith("/api/")) {
@@ -269,7 +297,7 @@ public final class DeveloperGuardFilter implements Filter {
     private void refuse(HttpServletResponse response, boolean navigation, String path,
                         int status, String code, String zh, String en, boolean elevationRequired)
             throws IOException {
-        if (navigation && (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path))) {
+        if (navigation && (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path) || isMiniMaxPage(path))) {
             response.setStatus(status);
             response.setContentType("text/html; charset=utf-8");
             response.setHeader("Cache-Control", "no-store");

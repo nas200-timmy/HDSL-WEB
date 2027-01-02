@@ -160,6 +160,30 @@ public enum Brand {
     /// `/i/<id>/` mount.
     GROK("grok", Source.NPM, "@xai-official/grok", "grok", false),
 
+    /// Codex (OpenAI, Apache-2.0): a Rust coding agent whose npm package
+    /// `@openai/codex` ships a musl-static native binary per platform through
+    /// optionalDependencies. Two shapes, one installation:
+    ///
+    /// - **TUI**: the native `codex` binary in a PTY, with `CODEX_HOME` pinned
+    ///   to the instance home (it must live under the instance volume — Codex
+    ///   refuses a `CODEX_HOME` below `/tmp`).
+    /// - **Web 工作台**: the panel-bundled codex-webui-lite host (MIT,
+    ///   `hipldz/codex-webui-lite`, see the `/codex-web/host/` jar resources and
+    ///   [org.jackhuang.hmcl.web.codex.CodexWebRuntime]), a plain
+    ///   `node:http` server that spawns one `codex app-server --stdio` per
+    ///   instance. Its SPA is built with `base: "./"`, routes in the query
+    ///   string and derives the API prefix from `location.pathname`, so a
+    ///   subpath mount needs no rewrite — [relativeClient]. The one absolute
+    ///   prefix it reports (`meta.basePath`) is handed to it at launch as
+    ///   `CODEX_WEB_PUBLIC_BASE_PATH`, because the proxy strips the mount.
+    ///
+    /// 容器里没有可用的 bubblewrap（非特权 user namespace 被 seccomp 拦住），
+    /// 所以实例的 `config.toml` 由面板首次写入 `sandbox_mode =
+    /// "danger-full-access"` + `approval_policy = "on-request"`：普通命令不再
+    /// 走沙箱（不会因 bwrap 失败），需要提权的命令仍然弹审批。已存在的配置
+    /// 永不覆盖——见 [org.jackhuang.hmcl.web.codex.CodexSource]。
+    CODEX("codex", Source.NPM, "@openai/codex", "codex", false),
+
     /// HDSL Studio: the panel's own AI 美术生产台——与 Kimi Code、ComfyUI 一样
     /// 的「网页型实例」，但 jar 直接打进面板 jar（docs/studio.md §12.1 的
     /// 「面板自带」分发形态）。安装 = 从内嵌资源解出 `studio.jar` 到
@@ -246,15 +270,17 @@ public enum Brand {
     /// lists, the new-instance page and brand tabs by this instead of keeping a
     /// separate id whitelist in every view.
     ///
-    /// TUI brands already had their own group; [MEDIA_ART] splits HDSL Studio
-    /// and ComfyUI out of "brand instances", because the panel presents them as
-    /// the media/art production group (AI 生图、生视频与美术生产) rather than as
-    /// just another third-party brand.
+    /// [TUI] 是纯终端品牌；[WORKBENCH] 是面板或社区补网页工作台的编码品牌
+    /// （Codex、MiniMax Code、PI WEB，仍保留各自终端入口）；[BRAND] 放上游自带
+    /// 网页的品牌；[MEDIA_ART] 是媒体 / 艺术生产组。分类只决定导航分组，运行时
+    /// 入口形态仍由 [Kind] 决定。
     public enum Category {
         /// 常规网页品牌（Kimi Code / OpenCode / Claude Web / Octop / Hermes / PI WEB）。
         BRAND("brand", "Brand"),
-        /// 纯终端品牌（Qwen Code / MiMo Code / MiniMax Code）。
+        /// 纯终端品牌（Qwen Code / MiMo Code / Grok Build）。
         TUI("tui", "TUI"),
+        /// 工作台实例：上游开放 CLI/TUI，网页工作台由面板或社区适配提供。
+        WORKBENCH("workbench", "Workbench"),
         /// 媒体 / 艺术实例：HDSL Studio 与 ComfyUI，负责 AI 生图、生视频与美术生产。
         MEDIA_ART("media-art", "Media / Art");
 
@@ -366,7 +392,8 @@ public enum Brand {
     public Category category() {
         return switch (this) {
             case STUDIO, COMFY, INFINITE_CANVAS, MOEKOE -> Category.MEDIA_ART;
-            case QWEN, MIMO, MINIMAX, GROK -> Category.TUI;
+            case QWEN, MIMO, GROK -> Category.TUI;
+            case CODEX, MINIMAX, PI_WEB -> Category.WORKBENCH;
             default -> Category.BRAND;
         };
     }
@@ -379,7 +406,7 @@ public enum Brand {
     public Kind kind() {
         return switch (this) {
             case QWEN, MIMO, MINIMAX, GROK -> Kind.TUI;
-            case PI_WEB -> Kind.HYBRID;
+            case PI_WEB, CODEX -> Kind.HYBRID;
             default -> Kind.WEB;
         };
     }
@@ -421,7 +448,7 @@ public enum Brand {
     /// runtime exists to avoid. The launcher still falls back to PATH when no
     /// managed runtime is installed.
     public boolean prefersManagedNode() {
-        return isTui();
+        return isTui() || this == CODEX;
     }
 
     /// Whether releases come from a GitHub repository (source zip or a
@@ -597,7 +624,7 @@ public enum Brand {
     /// 资源是 `base: ''` 相对路径、hash 路由——三个条件齐了才算 relativeClient，
     /// 缺一个（比如上游默认的 `/api`）挂到 `/i/<id>/` 下就会把请求打到面板根上。
     public boolean relativeClient() {
-        return this == PI_WEB || this == STUDIO || this == MOEKOE;
+        return this == PI_WEB || this == STUDIO || this == MOEKOE || this == CODEX;
     }
 
     /// Whether the brand's terminal and its web mode can run at the same time.
@@ -615,7 +642,7 @@ public enum Brand {
     /// instance that never starts the web process, for users who want the TUI
     /// and nothing else (or whose web install was degraded).
     public boolean supportsTerminalOnly() {
-        return this == PI_WEB;
+        return this == PI_WEB || this == CODEX;
     }
 
     /// The Pi SDK version a PI WEB release installs. Pure SDK versions (e.g.
@@ -659,6 +686,9 @@ public enum Brand {
             case MINIMAX -> ">=22.19.0 <23 || >=24.2.0 <27";
             // Declared by @xai-official/grok's package.json (engines.node).
             case GROK -> ">=20";
+            // The CLI itself is a native binary; the floor is the bundled Web
+            // 工作台 host（node:http + 结构化克隆等 API,Node 22.12 起）。
+            case CODEX -> ">=22.12.0";
             case HERMES -> version == null || version.isBlank()
                     ? null
                     : (org.jackhuang.hmcl.dsh.NodeSemver.satisfies(version, ">=" + HERMES_NODE_26_FROM)
@@ -762,7 +792,9 @@ public enum Brand {
         // Grok ships platform packages for darwin/linux/win32 only; on FreeBSD
         // npm silently skips the optionalDependency and the install leaves no
         // executable behind (the postinstall exits 0 either way).
-        if (this == GROK) {
+        // Codex 同理：原生二进制按平台 optionalDependencies 分发（darwin /
+        // linux / win32）,FreeBSD / OpenBSD 上没有可执行的平台包。
+        if (this == GROK || this == CODEX) {
             return os != OperatingSystem.FREEBSD && os != OperatingSystem.OPENBSD;
         }
         return true;
@@ -810,7 +842,7 @@ public enum Brand {
     }
 
     private @Nullable String osReason(OperatingSystem os) {
-        if ((this == OPENCODE || this == GROK) && os == OperatingSystem.OPENBSD) {
+        if ((this == OPENCODE || this == GROK || this == CODEX) && os == OperatingSystem.OPENBSD) {
             return this.id() + " 上游只发布 Linux / macOS / Windows 的二进制包，没有 OpenBSD 构建。";
         }
         if (this == HERMES && (os == OperatingSystem.FREEBSD || os == OperatingSystem.OPENBSD)) {
@@ -823,6 +855,10 @@ public enum Brand {
         if (this == GROK && os == OperatingSystem.FREEBSD) {
             return "Grok Build 只发 Linux / macOS / Windows 的平台包（darwin / linux / win32 的"
                     + " arm64 与 x64），FreeBSD 上安装会跳过可选依赖，装完没有可执行的二进制。";
+        }
+        if (this == CODEX && os == OperatingSystem.FREEBSD) {
+            return "Codex 只发布 Linux / macOS / Windows 的原生平台包，FreeBSD 上 npm 会跳过"
+                    + "可选依赖，装完没有可执行的 codex 二进制。";
         }
         if (this == COMFY) {
             return "图文实例目前只在 Linux / macOS 提供：安装要建 POSIX venv（bin/python），"

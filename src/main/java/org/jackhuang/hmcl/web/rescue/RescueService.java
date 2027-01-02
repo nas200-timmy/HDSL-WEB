@@ -28,6 +28,7 @@ import org.hdsl.rescue.core.PermissionGate;
 import org.hdsl.rescue.core.PermissionMode;
 import org.hdsl.rescue.core.SessionStore;
 import org.hdsl.rescue.core.SessionRuntime;
+import org.hdsl.rescue.core.SubagentControl;
 import org.hdsl.rescue.core.SubagentRunner;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolActivation;
@@ -339,8 +340,9 @@ public final class RescueService {
 
     /// One live session: its history, model connection, loop, approval broker,
     /// event subscribers, and the flag that serializes turns.
-    private record QueuedPrompt(String text, @Nullable List<String> images,
-                                @Nullable List<Message.Attachment> attachments) { }
+    private record QueuedPrompt(String stagedId, String text, @Nullable List<String> images,
+                                @Nullable List<Message.Attachment> attachments,
+                                @Nullable String origin) { }
 
     /// Item sitting in the visible staging queue ("steer" = inject into running turn, "queue" = next turn).
     private static final class StagedItem {
@@ -409,6 +411,10 @@ public final class RescueService {
         volatile int contextMaxOutput;
         volatile PermissionMode mode;
         volatile PermissionGate activeGate;
+        volatile boolean modelPlaceholder;
+        /// Non-null when this session is driven by an external (loopback) caller; holds the
+        /// token tier (`diagnose` / `propose` / `execute` / `readonly`) enforced by ExternalSessionPolicy.
+        volatile @org.jetbrains.annotations.Nullable String externalTier;
         // Last runtime-context snapshot rendered into the history, so a change
         // can be sent as a short delta instead of the whole snapshot again.
         volatile String runtimeContextSnapshot;
@@ -451,6 +457,9 @@ public final class RescueService {
         // it starts and again when it ends, so a reopened session replays the
         // whole transcript (thinking + tools + answer), not only the result.
         final Map<String, JsonObject> subagents = new ConcurrentHashMap<>();
+        /// Live run handles keyed by sub-agent id. One handle per in-flight
+        /// run; replaced on resume so stale handles never steer/stop a newer run.
+        final Map<String, SubagentRunHandle> subagentHandles = new ConcurrentHashMap<>();
         // Partial thinking/assistant text of the model call that is streaming
         // right now. It is not in [history] until the step's assistant message
         // is committed, so a snapshot taken mid-turn (a client reconnecting
@@ -459,6 +468,42 @@ public final class RescueService {
         private final StringBuilder liveThinking = new StringBuilder();
         private final StringBuilder liveText = new StringBuilder();
         String permissionModeId;
+
+        private static final class SubagentRunHandle {
+            final String agentId;
+            final String taskId;
+            final AtomicBoolean stopRequested = new AtomicBoolean(false);
+            final java.util.concurrent.atomic.AtomicLong runSeq = new java.util.concurrent.atomic.AtomicLong();
+            final java.util.concurrent.atomic.AtomicReference<Thread> worker =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            final java.util.concurrent.ConcurrentLinkedQueue<Message> injections =
+                    new java.util.concurrent.ConcurrentLinkedQueue<>();
+            final java.util.Set<String> touchedFiles =
+                    java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            volatile String resultFormatted = "";
+            volatile String stopReason = "running";
+
+            SubagentRunHandle(String agentId, String taskId) {
+                this.agentId = agentId;
+                this.taskId = taskId;
+            }
+
+            void requestStop(String reason) {
+                stopRequested.set(true);
+                Thread t = worker.get();
+                if (t != null) t.interrupt();
+            }
+
+            boolean awaitFinished(long millis) {
+                try {
+                    return done.await(millis, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return done.getCount() == 0;
+                }
+            }
+        }
 
         private static final class TurnControl {
             final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -1001,7 +1046,7 @@ public final class RescueService {
         if (!changed) {
             return m;
         }
-        return Message.user(m.content() == null ? "" : m.content(), images, list);
+        return Message.user(m.content() == null ? "" : m.content(), images, list, m.origin());
     }
 
     /// Resumes an existing session from disk.
@@ -1033,14 +1078,36 @@ public final class RescueService {
                 if (change[0] != null && !change[0].isBlank()) connectionId = change[0];
                 if (change[1] != null && !change[1].isBlank()) model = change[1];
             }
-            ModelConnection connection = connectionId == null ? null
+            ModelConnection connection = connectionId == null || connectionId.isBlank() ? null
                     : RescueConnections.resolve(chatStore, connectionId, model);
+            boolean modelPlaceholder = false;
             if (connection == null) {
-                connection = RescueConnections.resolve(
-                        chatStore, RescueConnections.defaultConnectionId(), model);
+                // 原账户失效（被删除、离线或模型名缺失）时依次 fallback 到默认连接与任一可用账户，
+                // 避免把磁盘上真实存在的会话误判为“不存在”。
+                String defaultId = RescueConnections.defaultConnectionId();
+                if (defaultId != null && !defaultId.isBlank() && !defaultId.equals(connectionId)) {
+                    connection = RescueConnections.resolve(chatStore, defaultId, null);
+                }
+                if (connection == null) {
+                    for (RescueConnections.Option opt : RescueConnections.list(chatStore)) {
+                        String m = opt.defaultModel() != null && !opt.defaultModel().isBlank() ? opt.defaultModel() : model;
+                        connection = RescueConnections.resolve(chatStore, opt.id(), m);
+                        if (connection != null) break;
+                    }
+                }
+                if (connection != null) {
+                    LOG.info("Rescue session " + id + " fell back to available model " + connection.model()
+                            + " from unavailable connectionId=" + connectionId);
+                }
             }
             if (connection == null) {
-                return null;
+                // 连任何可用账户都解析不到时，用占位连接把历史加载出来：查看历史与撤回操作不依赖模型，
+                // 只有在真正发消息时 runTurn 才重解析并报出真实的“未配置模型”错误。
+                modelPlaceholder = true;
+                String fallbackModel = model != null && !model.isBlank() ? model : "unconfigured";
+                connection = new ModelConnection(ModelConnection.PROTOCOL_OPENAI, "http://127.0.0.1", null,
+                        fallbackModel, null, null);
+                LOG.warning("Rescue session " + id + " loaded with placeholder connection (no model account resolves)");
             }
             String reasoning = store.lastReasoningLevel(id);
             if (reasoning == null) {
@@ -1051,6 +1118,7 @@ public final class RescueService {
             connection = connection.withReasoningLevel(level);
             RescueSession session = new RescueSession(id, title, connection,
                     PermissionMode.parse(modeId, PermissionMode.ASK), Set.of(), 0);
+            session.modelPlaceholder = modelPlaceholder;
             session.connectionId = connectionId;
             session.reasoningLevel = level;
             if (policy != null && policy[1] != null && !policy[1].isBlank()) {
@@ -1365,7 +1433,7 @@ public final class RescueService {
                 java.util.Iterator<QueuedPrompt> it = session.queued.iterator();
                 while (it.hasNext()) {
                     QueuedPrompt q = it.next();
-                    if (target.text.equals(q.text())) { session.queued.remove(q); break; }
+                    if (target.id.equals(q.stagedId())) { session.queued.remove(q); break; }
                 }
             }
         }
@@ -1376,11 +1444,109 @@ public final class RescueService {
         return out;
     }
 
+    /// Moves pending queue items (`kind="queue"`, or specific `itemIds`) into the
+    /// live turn's `injections` so the model reads ALL of them together at the next
+    /// tool-round boundary. If the turn is not running anymore, starts a new turn
+    /// immediately with the selected messages combined in order.
+    public JsonObject injectQueuedItems(String sessionId, @Nullable List<String> itemIds) {
+        if (!isRunning()) throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止");
+        RescueSession session = sessions.get(sessionId);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + sessionId);
+        List<QueuedPrompt> selected = new ArrayList<>();
+        boolean idleMergedTurn = false;
+        synchronized (session) {
+            boolean wantAll = itemIds == null || itemIds.isEmpty();
+            java.util.Set<String> idSet = wantAll ? Set.of() : new java.util.LinkedHashSet<>(itemIds);
+            java.util.Iterator<QueuedPrompt> it = session.queued.iterator();
+            while (it.hasNext()) {
+                QueuedPrompt q = it.next();
+                if (wantAll || idSet.contains(q.stagedId())) {
+                    it.remove();
+                    selected.add(q);
+                }
+            }
+            if (selected.isEmpty()) {
+                JsonObject out = new JsonObject();
+                out.addProperty("injected", 0);
+                out.addProperty("running", session.running.get());
+                out.add("stagedQueue", stagedQueueJson(session));
+                return out;
+            }
+            if (session.running.get() && !session.cancelled.get()) {
+                synchronized (session.staged) {
+                    for (QueuedPrompt q : selected) {
+                        session.injections.add(Message.user(q.text(), q.images(), q.attachments(), q.origin()));
+                        // Switch staged kind to "steer" so userMessageInjected cleanup removes it when model reads it
+                        for (int i = 0; i < session.staged.size(); i++) {
+                            StagedItem st = session.staged.get(i);
+                            if (st.id.equals(q.stagedId())) {
+                                session.staged.set(i, new StagedItem(st.id, "steer", st.text, st.addedAt));
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Turn just finished (or not running): submit immediately as one merged turn in original order
+                idleMergedTurn = true;
+            }
+        }
+        if (idleMergedTurn) {
+            StringBuilder merged = new StringBuilder();
+            List<String> mergedImages = new ArrayList<>();
+            List<Message.Attachment> mergedAtt = new ArrayList<>();
+            for (QueuedPrompt q : selected) {
+                if (merged.length() > 0) merged.append("\n\n");
+                merged.append(q.text());
+                if (q.images() != null) mergedImages.addAll(q.images());
+                if (q.attachments() != null) mergedAtt.addAll(q.attachments());
+            }
+            submitTurn(session, merged.toString(),
+                    mergedImages.isEmpty() ? null : mergedImages,
+                    mergedAtt.isEmpty() ? null : mergedAtt, null);
+            for (QueuedPrompt q : selected) {
+                markStagedConsumedById(session, q.stagedId(), "queue", q.text());
+            }
+        } else {
+            broadcast(session, event("notice", "message", "已将 " + selected.size() + " 条排队消息注入当前回合，模型将在下一步读取"));
+            broadcastStaged(session);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("injected", selected.size());
+        out.addProperty("running", session.running.get());
+        out.addProperty("startedTurn", idleMergedTurn);
+        out.add("stagedQueue", stagedQueueJson(session));
+        return out;
+    }
+
+    private void markStagedConsumedById(RescueSession session, @Nullable String stagedId, String fallbackKind, String fallbackText) {
+        StagedItem removed = null;
+        synchronized (session.staged) {
+            for (int i = 0; i < session.staged.size(); i++) {
+                StagedItem it = session.staged.get(i);
+                if ((stagedId != null && it.id.equals(stagedId))
+                        || (stagedId == null && it.kind.equals(fallbackKind) && it.text.equals(fallbackText))) {
+                    removed = session.staged.remove(i);
+                    break;
+                }
+            }
+        }
+        if (removed != null) {
+            JsonObject ev = new JsonObject();
+            ev.addProperty("type", "staged_consumed");
+            ev.addProperty("id", removed.id);
+            ev.addProperty("kind", removed.kind);
+            ev.addProperty("text", removed.text);
+            broadcast(session, ev);
+            broadcastStaged(session);
+        }
+    }
+
     private JsonObject sessionBootstrap(RescueSession session) {
         JsonObject o = new JsonObject();
         o.addProperty("id", session.id);
         o.addProperty("title", session.title);
         o.addProperty("model", session.connection.model());
+        o.addProperty("modelPlaceholder", session.modelPlaceholder);
         if (session.connectionId != null) o.addProperty("connectionId", session.connectionId);
         o.addProperty("workspace", (session.workspace == null ? workspace : session.workspace).toString());
         o.addProperty("permissionMode", session.permissionModeId);
@@ -1501,6 +1667,15 @@ public final class RescueService {
     /// message for the model — the same split panel chat uses.
     public boolean sendMessage(String id, String text, @Nullable List<String> images,
                                @Nullable List<String> attachmentIds, @Nullable String delivery) {
+        return sendMessage(id, text, images, attachmentIds, delivery, null);
+    }
+
+    /// Server-attributed variant: only the external task scheduler sets
+    /// [origin] (`external_headless`); browser and other internal sends leave it
+    /// null. The UI uses it to render the injected envelope as server-authored.
+    public boolean sendMessage(String id, String text, @Nullable List<String> images,
+                               @Nullable List<String> attachmentIds, @Nullable String delivery,
+                               @Nullable String origin) {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止，无法发送新指令");
         }
@@ -1565,7 +1740,7 @@ public final class RescueService {
                     synchronized (session.staged) {
                         session.staged.add(new StagedItem(sidItem, "steer", messageText, System.currentTimeMillis()));
                     }
-                    session.injections.add(Message.user(messageText, finalImages, finalAttachments));
+                    session.injections.add(Message.user(messageText, finalImages, finalAttachments, origin));
                     broadcastStaged(session);
                     return true;
                 }
@@ -1576,23 +1751,24 @@ public final class RescueService {
                 synchronized (session.staged) {
                     session.staged.add(new StagedItem(qidItem, "queue", messageText, System.currentTimeMillis()));
                 }
-                session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments));
+                session.queued.add(new QueuedPrompt(qidItem, messageText, finalImages, finalAttachments, origin));
                 broadcastStaged(session);
                 return true;
             }
         }
-        return submitTurn(session, messageText, finalImages, finalAttachments);
+        return submitTurn(session, messageText, finalImages, finalAttachments, origin);
     }
 
     private boolean submitTurn(RescueSession session, String text, @Nullable List<String> images,
-                               @Nullable List<Message.Attachment> messageAttachments) {
+                               @Nullable List<Message.Attachment> messageAttachments,
+                               @Nullable String origin) {
         synchronized (session) {
             if (!session.running.compareAndSet(false, true)) return false;
             session.cancelled.set(false);
             RescueSession.TurnControl control = new RescueSession.TurnControl();
             session.activeTurn.set(control);
             try {
-                executor.submit(() -> runTurn(session, control, text, images, messageAttachments));
+                executor.submit(() -> runTurn(session, control, text, images, messageAttachments, origin));
                 return true;
             } catch (RuntimeException e) {
                 session.running.set(false);
@@ -1605,7 +1781,8 @@ public final class RescueService {
 
     private void runTurn(RescueSession session, RescueSession.TurnControl control, String text,
                          @Nullable List<String> images,
-                         @Nullable List<Message.Attachment> messageAttachments) {
+                         @Nullable List<Message.Attachment> messageAttachments,
+                         @Nullable String origin) {
         Thread current = Thread.currentThread();
         control.attachThread(current);
         if (control.cancelled.get() || session.cancelled.get()) {
@@ -1646,12 +1823,13 @@ public final class RescueService {
             // extracted text) from the attachment store before the loop sends
             // the history to the model — the JSONL only carries metadata.
             hydrateSessionAttachments(session);
-            Message user = Message.user(text, images, messageAttachments);
+            Message user = Message.user(text, images, messageAttachments, origin);
             synchronized (session.history) {
                 session.history.add(user);
             }
             persist(session, user);
             JsonObject userEvent = event("user", "text", text);
+            if (origin != null && !origin.isBlank()) userEvent.addProperty("origin", origin);
             if (images != null && !images.isEmpty()) {
                 JsonArray arr = new JsonArray();
                 for (String img : images) arr.add(img);
@@ -1710,6 +1888,10 @@ public final class RescueService {
             Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), ws, uidIsolationBroken());
+            if (session.externalTier != null) {
+                gate.setExternalPolicyHook((tool, args) -> org.hdsl.rescue.core.ExternalSessionPolicy
+                        .checkToolCallForTier(session.externalTier, tool != null ? tool.name() : null, args));
+            }
             gate.setPermissionRules(permissionRules);
             session.activeGate = gate;
             installTaskListener(session);
@@ -1720,6 +1902,20 @@ public final class RescueService {
             session.runtime.setSubagentProgress(agentId -> {
                 JsonObject record = session.subagents.get(agentId);
                 return record == null ? null : subagentProgress(record);
+            });
+            session.runtime.setSubagentControl(new SubagentControl() {
+                @Override public String steer(String agentId, String message) {
+                    return subagentSteer(session, agentId, message);
+                }
+                @Override public String stop(String agentId, boolean wait, int waitSeconds, String reason) {
+                    return subagentStop(session, agentId, wait, waitSeconds, reason);
+                }
+                @Override public String handover(String agentId, boolean stopFirst) {
+                    return subagentHandover(session, agentId, stopFirst);
+                }
+                @Override public @Nullable String liveOutput(String agentId) {
+                    return subagentLiveOutput(session, agentId);
+                }
             });
             // The CompactContext tool: the model asks for compaction, the loop
             // calls this between tool rounds, so the rewrite lands at a step
@@ -1739,6 +1935,19 @@ public final class RescueService {
                     session.cancelled::get, session.sessionAllowed, SYSTEM_PROMPT, session.injections);
 
             EventAdapter adapter = new EventAdapter(session);
+            if (session.modelPlaceholder) {
+                // 会话此前因无可用模型而用了占位连接：发消息前重解析可用连接，保证不会在 127.0.0.1 占位地址上空跑
+                String cid = session.connectionId != null && !session.connectionId.isBlank()
+                        ? session.connectionId : RescueConnections.defaultConnectionId();
+                ModelConnection resolvedConn = RescueConnections.resolve(chatStore, cid, session.connection.model());
+                if (resolvedConn == null) resolvedConn = RescueConnections.resolve(chatStore, RescueConnections.defaultConnectionId(), null);
+                if (resolvedConn != null) {
+                    session.connection = resolvedConn;
+                    session.modelPlaceholder = false;
+                } else {
+                    throw new IllegalStateException("当前会话没有可用的模型连接，请在模型选择器里切换一个可用模型后再发送（或先撤回/编辑历史）");
+                }
+            }
             ModelConnection turnConnection = forceThinkingConnection(session.connection);
             String stopReason = loop.runTurn(historyView(session), turnConnection, adapter);
             if ("error".equals(stopReason) && !session.cancelled.get()
@@ -1782,11 +1991,13 @@ public final class RescueService {
             QueuedPrompt next = session.queued.poll();
             if (next != null) {
                 markStagedConsumedByText(session, "queue", next.text());
-                submitTurn(session, next.text(), next.images(), next.attachments());
+                submitTurn(session, next.text(), next.images(), next.attachments(), next.origin());
             } else {
                 Message injected = session.injections.poll();
                 if (injected != null) {
-                    submitTurn(session, injected.content(), injected.images(), injected.attachments());
+                    markStagedConsumedById(session, null, "steer", injected.content());
+                    submitTurn(session, injected.content(), injected.images(), injected.attachments(),
+                            injected.origin());
                 }
             }
         }
@@ -2505,6 +2716,10 @@ public final class RescueService {
         }
         PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
                 panelJarPath, ProcessHandle.current().pid(), workspace, uidIsolationBroken());
+        if (session.externalTier != null) {
+            gate.setExternalPolicyHook((tTool, tArgs) -> org.hdsl.rescue.core.ExternalSessionPolicy
+                    .checkToolCallForTier(session.externalTier, tTool != null ? tTool.name() : null, tArgs));
+        }
         Decision decision = gate.decide(tool, args);
         if (decision == Decision.ALLOW) {
             session.approvals.resolve(pending.approvalId(), ApprovalBroker.Answer.once());
@@ -2544,7 +2759,14 @@ public final class RescueService {
     /// cancelling the parent turn or its sibling agents.
     public boolean stopTask(String id, String taskId) {
         RescueSession session = sessions.get(id);
-        return session != null && session.runtime.tasks().stop(taskId);
+        if (session == null) return false;
+        org.hdsl.rescue.core.BackgroundTasks.Task task = session.runtime.tasks().find(taskId);
+        if (task != null && task.agentId != null && session.runtime.tasks().stop(taskId)) {
+            // Also stop shell tasks spawned BY that sub-agent so nothing is orphaned.
+            session.runtime.tasks().stopOwnedBy(task.agentId);
+            return true;
+        }
+        return session.runtime.tasks().stop(taskId);
     }
 
     /// A human can continue a finished sub-agent from its detail pane. The
@@ -2577,6 +2799,180 @@ public final class RescueService {
         if (session != null) {
             cancelSessionActivity(session, true);
         }
+    }
+
+    /// Whether a currently-loaded session has a turn running. Used by the SSE
+    /// heartbeat to reconcile clients whose event stream stayed connected but
+    /// missed a final turn event.
+    public boolean isSessionRunning(String sessionId) {
+        if (sessionId == null) return false;
+        RescueSession session = sessions.get(sessionId);
+        return session != null && session.running.get();
+    }
+
+    /// Read-only seam for the external task scheduler: whether this session
+    /// currently has a turn running.
+    public boolean isExternalBusy(String sessionId) {
+        return isSessionRunning(sessionId);
+    }
+
+    /// Marks a session as external (driven via /api/rescue-ext/*) with a specific tier so its
+    /// PermissionGate enforces ExternalSessionPolicy on every tool call. Idempotent.
+    public void markExternalSession(String sessionId, String tier) {
+        if (sessionId == null || tier == null) return;
+        RescueSession session = sessions.get(sessionId);
+        if (session == null) {
+            openSession(sessionId);
+            session = sessions.get(sessionId);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + sessionId);
+        synchronized (session) {
+            session.externalTier = tier;
+            session.mode = PermissionMode.ASK;
+            if (session.activeGate != null) {
+                session.activeGate.setMode(PermissionMode.ASK);
+                final String t = tier;
+                session.activeGate.setExternalPolicyHook((tool, args) -> org.hdsl.rescue.core.ExternalSessionPolicy
+                        .checkToolCallForTier(t, tool != null ? tool.name() : null, args));
+            }
+        }
+    }
+
+    /// Read-only summary of the current turn for the external task scheduler.
+    ///
+    /// <p>[Message] carries no wall-clock timestamp, so the turn window is
+    /// anchored at the last `USER` message (the message submitted for the current
+    /// turn); `sinceEpochMs` is echoed back as `windowStartMs` for correlation.
+    /// Tool counts, guard interceptions (hard blocks / policy denials), modified
+    /// files (successful `Write`/`Edit` calls), trace rows and thinking segments
+    /// are all derived from the existing session history without touching any
+    /// mutable loop state.</p>
+    public @Nullable JsonObject externalTurnResult(String sessionId, long sinceEpochMs) {
+        if (sessionId == null) return null;
+        RescueSession session = sessions.get(sessionId);
+        if (session == null) return null;
+        JsonObject out = new JsonObject();
+        out.addProperty("sessionId", sessionId);
+        out.addProperty("windowStartMs", sinceEpochMs);
+        out.addProperty("running", session.running.get());
+        String answer = "";
+        int toolCalls = 0;
+        int failedToolCalls = 0;
+        JsonArray guardActions = new JsonArray();
+        JsonArray trace = new JsonArray();
+        JsonArray thinking = new JsonArray();
+        Set<String> modified = new java.util.LinkedHashSet<>();
+        Map<String, JsonObject> callsById = new java.util.HashMap<>();
+        synchronized (session.history) {
+            List<Message> history = session.history;
+            int start = 0;
+            for (int i = history.size() - 1; i >= 0; i--) {
+                if (history.get(i).role() == Message.Role.USER) {
+                    start = i + 1;
+                    break;
+                }
+            }
+            for (int i = start; i < history.size(); i++) {
+                Message m = history.get(i);
+                if (m.role() == Message.Role.ASSISTANT) {
+                    if (m.content() != null && !m.content().isEmpty()) answer = m.content();
+                    if (m.thinking() != null && !m.thinking().isBlank()) {
+                        thinking.add(m.thinking());
+                    }
+                    if (m.toolCalls() != null) {
+                        for (ToolCall c : m.toolCalls()) {
+                            toolCalls++;
+                            JsonObject info = new JsonObject();
+                            info.addProperty("name", c.name());
+                            info.addProperty("arguments", c.argumentsJson() == null ? "" : c.argumentsJson());
+                            if (c.id() != null) callsById.put(c.id(), info);
+                        }
+                    }
+                } else if (m.role() == Message.Role.TOOL) {
+                    String name = m.name() == null ? "" : m.name();
+                    boolean isError = m.isError();
+                    if (isError) failedToolCalls++;
+                    JsonObject info = callsById.get(m.toolCallId());
+                    String args = info != null ? info.get("arguments").getAsString() : "";
+                    String content = m.content() == null ? "" : m.content();
+                    String guardReason = guardReasonOf(content);
+                    if (isError && guardReason != null) {
+                        JsonObject ga = new JsonObject();
+                        ga.addProperty("tool", name);
+                        ga.addProperty("reason", guardReason);
+                        guardActions.add(ga);
+                    }
+                    if (!isError && ("Write".equals(name) || "Edit".equals(name))) {
+                        String path = filePathOf(args);
+                        if (path != null && !path.isBlank()) modified.add(path);
+                    }
+                    JsonObject row = new JsonObject();
+                    row.addProperty("kind", "tool");
+                    row.addProperty("name", name);
+                    row.addProperty("label", truncateLabel(toolLabel(name, args), 120));
+                    row.addProperty("status", guardReason != null && isError ? "blocked_by_guard"
+                            : isError ? "error" : "ok");
+                    row.addProperty("ms", 0);
+                    trace.add(row);
+                }
+            }
+        }
+        out.addProperty("answer", answer);
+        out.addProperty("toolCalls", toolCalls);
+        out.addProperty("failedToolCalls", failedToolCalls);
+        out.add("guardActions", guardActions);
+        out.add("modifiedFiles", GSON.toJsonTree(modified));
+        out.add("trace", trace);
+        out.add("thinking", thinking);
+        return out;
+    }
+
+    private static String guardReasonOf(String content) {
+        if (content == null || content.isEmpty()) return null;
+        String trimmed = content.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                JsonObject o = JsonParser.parseString(trimmed).getAsJsonObject();
+                if ((o.has("hardBlock") && o.get("hardBlock").getAsBoolean())
+                        || (o.has("error") && "hard_block".equals(o.get("error").getAsString()))) {
+                    return o.has("message") ? o.get("message").getAsString() : "hard_block";
+                }
+                if (o.has("error") && ("permission_rule_denied".equals(o.get("error").getAsString())
+                        || "sandbox_unavailable".equals(o.get("error").getAsString()))) {
+                    return o.has("message") ? o.get("message").getAsString() : o.get("error").getAsString();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (content.contains("外部会话固定策略") || content.contains("外部会话策略拒绝")
+                || content.contains("blocked by the permission policy")) {
+            return truncateLabel(content, 240);
+        }
+        return null;
+    }
+
+    private static String filePathOf(String argsJson) {
+        if (argsJson == null || argsJson.isBlank()) return null;
+        try {
+            JsonObject o = JsonParser.parseString(argsJson).getAsJsonObject();
+            for (String key : List.of("path", "filePath", "file_path")) {
+                if (o.has(key) && o.get(key).isJsonPrimitive()) return o.get(key).getAsString();
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
+    }
+
+    private static String toolLabel(String name, String argsJson) {
+        String path = filePathOf(argsJson);
+        if (path != null) return name + " " + path;
+        if (argsJson == null || argsJson.isBlank()) return name;
+        return name + " " + argsJson.replaceAll("\\s+", " ");
+    }
+
+    private static String truncateLabel(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max);
     }
 
     private void cancelSessionActivity(RescueSession session, boolean notify) {
@@ -3104,7 +3500,7 @@ public final class RescueService {
 
         @Override
         public void userMessageInjected(String text, @Nullable List<String> images) {
-            markStagedConsumedByText(session, "steer", text == null ? "" : text);
+            markStagedConsumedById(session, null, "steer", text == null ? "" : text);
             JsonObject o = event("user_injected", "text", text == null ? "" : text);
             if (images != null && !images.isEmpty()) {
                 JsonArray arr = new JsonArray();
@@ -3421,7 +3817,7 @@ public final class RescueService {
             openSession(id);
             session = sessions.get(id);
         }
-        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session == null) throw sessionNotAvailableError(id);
         ensureNotRunningForUndo(session, id);
         int lastRealOrdinal = countRealUserMessages(session.history);
         if (lastRealOrdinal <= 0) {
@@ -3439,7 +3835,7 @@ public final class RescueService {
             openSession(id);
             session = sessions.get(id);
         }
-        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session == null) throw sessionNotAvailableError(id);
         ensureNotRunningForUndo(session, id);
         int lastRealOrdinal = countRealUserMessages(session.history);
         if (lastRealOrdinal <= 0) throw new IllegalStateException("没有可撤回的用户提问");
@@ -3461,6 +3857,17 @@ public final class RescueService {
     /// (or the UI still shows running after the model finished). If a turn is
     /// running on this session, cancel it (same path as the Stop button) and
     /// wait briefly for the worker to release `running` before trimming history.
+    /// 会话确实加载不出来时给出真实原因，而不是把“模型连接解析失败/读取失败”一律说成“会话不存在”。
+    private IllegalArgumentException sessionNotAvailableError(String id) {
+        try {
+            var meta = store.meta(id);
+            if (meta == null) return new IllegalArgumentException("会话不存在（磁盘上找不到会话文件）: " + id);
+        } catch (Exception e) {
+            return new IllegalArgumentException("读取会话文件失败: " + e.getMessage() + " (id=" + id + ")");
+        }
+        return new IllegalArgumentException("会话存在但加载失败（未能解析可用模型连接，请先在模型管理检查账户配置）: " + id);
+    }
+
     private void ensureNotRunningForUndo(RescueSession session, String id) {
         if (!session.running.get()) return;
         cancelSessionActivity(session, true);
@@ -3508,7 +3915,7 @@ public final class RescueService {
             openSession(id);
             session = sessions.get(id);
         }
-        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session == null) throw sessionNotAvailableError(id);
         ensureNotRunningForUndo(session, id);
         List<Message> h = session.history;
         int cutIndex = indexOfNthRealUserMessage(h, userTurnOrdinal);
@@ -4440,7 +4847,7 @@ public final class RescueService {
             session.injections.add(Message.user(text));
             return;
         }
-        submitTurn(session, text, null, null);
+        submitTurn(session, text, null, null, null);
     }
 
     private static String boundNotificationOutput(String output, String taskId) {
@@ -4610,14 +5017,14 @@ public final class RescueService {
             parent.subagents.put(agentId, record);
         }
 
-        AtomicBoolean stopRequested = new AtomicBoolean(false);
-        Thread[] worker = {null};
+        final RescueSession.SubagentRunHandle[] handleRef = new RescueSession.SubagentRunHandle[1];
         org.hdsl.rescue.core.BackgroundTasks.Task task = parent.runtime.tasks().startAgent(
                 request.description(), agentId, type, request.parentToolCallId(), request.runInBackground(), () -> {
-                    stopRequested.set(true);
-                    Thread thread = worker[0];
-                    if (thread != null) thread.interrupt();
+                    if (handleRef[0] != null) handleRef[0].requestStop("stopped");
                 });
+        RescueSession.SubagentRunHandle handle = new RescueSession.SubagentRunHandle(agentId, task.id);
+        handleRef[0] = handle;
+        parent.subagentHandles.put(agentId, handle);
         long startedAt = System.currentTimeMillis();
         markSubagentActivity(record, "model", "等待模型响应");
         synchronized (record) {
@@ -4663,18 +5070,72 @@ public final class RescueService {
         broadcastTasks(parent);
         persistSubagent(parent, record);
 
+        String detachedMessage = "task_id: " + task.id + "\nstatus: running\nagent_id: " + agentId
+                + "\nactual_subagent_type: " + type + "\nautomatic_notification: true\n\n"
+                + "next_step: The completion arrives automatically in a later turn; continue other work or "
+                + "hand back to the user instead of polling TaskOutput. To steer, stop or get a handover report "
+                + "while it runs, use AgentControl(action, agent_id=\"" + agentId + "\") "
+                + "(or steer to message it mid-run without killing it).\n"
+                + "resume_hint: Continue this same sub-agent with Agent(resume=\"" + agentId
+                + "\", prompt=\"...\"). Use agent_id, not task_id; do not set subagent_type or model.";
+
         if (request.runInBackground()) {
             executor.submit(() -> executeSubagent(parent, record, history, connection, request.prompt(),
-                    task.id, stopRequested, worker, true));
-            return "task_id: " + task.id + "\nstatus: running\nagent_id: " + agentId
-                    + "\nactual_subagent_type: " + type + "\nautomatic_notification: true\n\n"
-                    + "next_step: The completion arrives automatically in a later turn; continue other work or "
-                    + "hand back to the user instead of polling TaskOutput.\n"
-                    + "resume_hint: Continue this same sub-agent with Agent(resume=\"" + agentId
-                    + "\", prompt=\"...\"). Use agent_id, not task_id; do not set subagent_type or model.";
+                    task.id, handle, true));
+            return detachedMessage;
+        }
+        long timeoutMs = request.foregroundTimeoutSeconds() > 0
+                ? request.foregroundTimeoutSeconds() * 1000L : 0L;
+        if (timeoutMs > 0) {
+            // Run on the pool so the calling model turn is never stuck forever:
+            // on timeout the SAME running agent detaches to background instead
+            // of being killed mid-edit.
+            java.util.concurrent.CompletableFuture<String> future =
+                    new java.util.concurrent.CompletableFuture<>();
+            executor.submit(() -> {
+                try {
+                    future.complete(executeSubagent(parent, record, history, connection, request.prompt(),
+                            task.id, handle, true));
+                } catch (Throwable t) {
+                    future.completeExceptionally(t);
+                }
+            });
+            String finished = awaitFutureBounded(future, timeoutMs);
+            if (finished != null) return finished;
+            task.detached = true;
+            synchronized (record) {
+                record.addProperty("runInBackground", true);
+                record.addProperty("detachedByTimeout", true);
+            }
+            JsonObject detachedEv = event("subagent_detached", "id", agentId);
+            detachedEv.addProperty("taskId", task.id);
+            broadcast(parent, detachedEv);
+            persistSubagent(parent, record);
+            return "task_id: " + task.id + "\nstatus: running (foreground wait timed out; agent kept running in background)\n"
+                    + "agent_id: " + agentId + "\nactual_subagent_type: " + type
+                    + "\nautomatic_notification: true\n\n"
+                    + "note: Your agent was NOT killed. It is still running as a background task and will wake "
+                    + "you on completion. Use AgentControl steer/stop/handover on agent_id if you want to change "
+                    + "its direction, stop it or take over its work.\n" + detachedMessage;
         }
         return executeSubagent(parent, record, history, connection, request.prompt(),
-                task.id, stopRequested, worker, false);
+                task.id, handle, false);
+    }
+
+    private static @Nullable String awaitFutureBounded(
+            java.util.concurrent.CompletableFuture<String> future, long timeoutMs) {
+        try {
+            return future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof RuntimeException re) throw re;
+            throw new IllegalStateException(String.valueOf(cause.getMessage()), cause);
+        }
     }
 
     private ModelConnection subagentConnection(RescueSession parent, @Nullable JsonObject record,
@@ -4810,9 +5271,39 @@ public final class RescueService {
 
     private String executeSubagent(RescueSession parent, JsonObject record, List<Message> history,
                                    ModelConnection connection, String prompt, String taskId,
-                                   AtomicBoolean stopRequested, Thread[] worker, boolean background) {
-        worker[0] = Thread.currentThread();
-        String agentId = record.get("id").getAsString();
+                                   RescueSession.SubagentRunHandle handle, boolean background) {
+        Thread self = Thread.currentThread();
+        handle.worker.set(self);
+        String formatted = "";
+        try {
+            formatted = runSubagentInner(parent, record, history, connection, prompt, taskId,
+                    handle, background);
+        } finally {
+            // Never leave orphaned background shells behind after this sub-agent run ends.
+            parent.runtime.tasks().stopOwnedBy(handle.agentId);
+            handle.worker.compareAndSet(self, null);
+            handle.stopReason = stopReasonOf(record);
+            handle.resultFormatted = formatted != null ? formatted : "";
+            parent.subagentHandles.remove(handle.agentId, handle);
+            handle.done.countDown();
+            Thread.interrupted();
+        }
+        return formatted;
+    }
+
+    private static String stopReasonOf(JsonObject record) {
+        synchronized (record) {
+            return record.has("stopReason") && record.get("stopReason").isJsonPrimitive()
+                    ? record.get("stopReason").getAsString() : "";
+        }
+    }
+
+    private String runSubagentInner(RescueSession parent, JsonObject record, List<Message> history,
+                                    ModelConnection connection, String prompt, String taskId,
+                                    RescueSession.SubagentRunHandle handle, boolean background) {
+        AtomicBoolean stopRequested = handle.stopRequested;
+        Thread[] worker = {Thread.currentThread()};
+        String agentId = handle.agentId;
         String type = record.get("subagentType").getAsString();
         Path parentWs = parent.workspace == null ? workspace : parent.workspace;
         int entriesStart;
@@ -4824,6 +5315,8 @@ public final class RescueService {
         try {
             ToolRegistry registry = subagentRegistry(type);
             SessionRuntime rt = new SessionRuntime();
+            rt.setTasks(parent.runtime.tasks());
+            rt.setSubagentOwnerId(agentId);
             boolean readOnlyAgent = "plan".equals(type) || "explore".equals(type);
             rt.setPlanMode(parent.runtime.planMode() || readOnlyAgent);
             rt.setPlanContent(parent.runtime.planContent());
@@ -4842,7 +5335,10 @@ public final class RescueService {
             DefaultToolContext ctx = new DefaultToolContext(parentWs, cancelled, rt,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
-                    this::handWrittenFile);
+                    path -> {
+                        this.handWrittenFile(path);
+                        if (path != null) handle.touchedFiles.add(path.toString());
+                    });
             ctx.setPanelApi(panelApiBase(), () -> validPanelToken(parent));
             ctx.setPreviewGate(gate);
             boolean readOnlySubagent = "explore".equals(type) || "plan".equals(type);
@@ -4852,13 +5348,15 @@ public final class RescueService {
                     + "硬约束（任何模式都不可绕过）：面板进程与运行中的 jar 不可杀、不可覆盖；"
                     + "auth/、certs/、server.yaml、.env、SSH 私钥和账户文件硬阻断。"
                     + "不编造工具结果或文件内容；不确定就明确标注。"
+                    + "若收到标注为主 Agent 发来的新 user 消息，那是主 Agent 对你运行方向的实时纠偏，"
+                    + "请在当前步骤完成后立即调整执行方向。"
                     + (readOnlySubagent
                     ? "你是只读子 Agent：不要修改文件或执行会改变系统的命令。最终消息就是你的结论，只输出一次。"
                     : "工具优先级：改文件用 Read/Edit/Write/JsonEdit/Patch（不要在 Bash 里用 python/sed 改文件），"
                     + "无系统 git 用 Git(JGit)，无 lsof/ss 用 NetInfo，解压/打包用 Archive，备份目录用 CopyDir。"
                     + "你的最终消息就是交给主 Agent 的全部交接内容，写清改了什么、路径、验证结果与剩余事项。");
             AgentLoop loop = new AgentLoop(registry, ctx, gate, parent.approvals,
-                    cancelled, parent.sessionAllowed, sys, null, false);
+                    cancelled, parent.sessionAllowed, sys, handle.injections, false);
             history.add(Message.user(prompt));
             history.add(Message.user(SYSTEM_REMINDER_START
                     + "运行时上下文：工作区 " + parentWs + "；权限模式 " + permissionModeText(parent.mode)
@@ -4941,7 +5439,6 @@ public final class RescueService {
             stopReason = "error";
         } finally {
             worker[0] = null;
-            Thread.interrupted();
         }
 
         StringBuilder partial = new StringBuilder();
@@ -5011,6 +5508,166 @@ public final class RescueService {
         parent.runtime.tasks().finishAgent(taskId, status, formatted);
         broadcastTasks(parent);
         return formatted;
+    }
+
+    // ------------------------------------------------------- SubagentControl
+
+    private String subagentSteer(RescueSession parent, String agentId, String message) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) {
+            return "{\"error\":\"unknown_agent\",\"message\":\"Sub-agent not found: " + agentId + "\"}";
+        }
+        RescueSession.SubagentRunHandle handle = parent.subagentHandles.get(agentId);
+        synchronized (record) {
+            if (!"running".equals(String.valueOf(record.get("status").getAsString())) || handle == null) {
+                String status = String.valueOf(record.get("status").getAsString());
+                return "{\"error\":\"agent_not_running\",\"status\":\"" + status
+                        + "\",\"message\":\"Sub-agent is not running (status=" + status
+                        + "). Use Agent(resume=\\\"\" + agentId + \"\\\", prompt=...) to give it new instructions on a new run.\"}";
+            }
+        }
+        handle.injections.add(Message.user("[主 Agent 实时纠偏] " + message));
+        JsonObject out = new JsonObject();
+        out.addProperty("steered", true);
+        out.addProperty("agent_id", agentId);
+        out.addProperty("queued_messages", handle.injections.size());
+        out.addProperty("note", "Message queued. The sub-agent reads it at its next tool-round boundary without "
+                + "losing its current context. Continue your own work or WaitFor(task_id=" + handle.taskId + ").");
+        return out.toString();
+    }
+
+    private String subagentStop(RescueSession parent, String agentId, boolean wait, int waitSeconds, String reason) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) {
+            return "{\"error\":\"unknown_agent\",\"message\":\"Sub-agent not found: " + agentId + "\"}";
+        }
+        RescueSession.SubagentRunHandle handle = parent.subagentHandles.get(agentId);
+        boolean wasRunning;
+        synchronized (record) {
+            wasRunning = "running".equals(String.valueOf(record.get("status").getAsString()));
+        }
+        boolean stoppedTask = parent.runtime.tasks().stop(handle != null ? handle.taskId : "");
+        List<String> stoppedShells = parent.runtime.tasks().stopOwnedBy(agentId);
+        if (handle != null) {
+            // Ensure stopRequested is set even if the task was already marked stopped
+            handle.requestStop(reason);
+        }
+        // Also release any pending approvals/questions belonging to this sub-agent right now.
+        parent.runtime.questions().dropByOwner(agentId);
+        boolean exited = false;
+        if (wait && handle != null) {
+            exited = handle.awaitFinished(waitSeconds * 1000L);
+        } else if (wasRunning) {
+            exited = handle == null || handle.done.getCount() == 0;
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("agent_id", agentId);
+        out.addProperty("stopped_task", stoppedTask);
+        out.addProperty("exited", exited);
+        out.addProperty("state", exited ? "stopped_and_exited" : (wasRunning ? "stopping" : "not_running"));
+        JsonArray shells = new JsonArray();
+        for (String s : stoppedShells) shells.add(s);
+        out.add("stopped_background_shells", shells);
+        out.addProperty("note", exited
+                ? "Sub-agent run has fully exited. You can now resume it with Agent(resume=\"" + agentId
+                        + "\") or take over its work directly. Call AgentControl(action=\"handover\") for touched files."
+                : "Stop was requested; worker is still unwinding (up to " + waitSeconds
+                        + "s wait budget exhausted). It will exit shortly; do not edit the same files until exited=true.");
+        return out.toString();
+    }
+
+    private String subagentHandover(RescueSession parent, String agentId, boolean stopFirst) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) {
+            return "{\"error\":\"unknown_agent\",\"message\":\"Sub-agent not found: " + agentId + "\"}";
+        }
+        boolean needStop = false;
+        synchronized (record) {
+            needStop = stopFirst && "running".equals(String.valueOf(record.get("status").getAsString()));
+        }
+        String stopInfo = needStop
+                ? subagentStop(parent, agentId, true, 15, "handover to main agent") : null;
+        RescueSession.SubagentRunHandle handle = parent.subagentHandles.get(agentId);
+        JsonObject out = new JsonObject();
+        out.addProperty("agent_id", agentId);
+        if (stopInfo != null) out.add("stop_result", JsonParser.parseString(stopInfo));
+        JsonArray touched = new JsonArray();
+        if (handle != null) {
+            synchronized (handle.touchedFiles) {
+                for (String f : handle.touchedFiles) touched.add(f);
+            }
+        }
+        out.add("touched_files_this_run", touched);
+        synchronized (record) {
+            out.addProperty("status", String.valueOf(record.get("status").getAsString()));
+            out.addProperty("stop_reason", record.has("stopReason") ? String.valueOf(record.get("stopReason").getAsString()) : "");
+            if (record.has("taskId")) out.addProperty("task_id", record.get("taskId").getAsString());
+            JsonArray touchedPersisted = new JsonArray();
+            // Merge files recorded from earlier tool events in the transcript
+            JsonArray entries = record.getAsJsonArray("entries");
+            for (int i = entries.size() - 1, seen = 0; i >= 0 && seen < 12; i--) {
+                JsonObject entry = entries.get(i).getAsJsonObject();
+                if (!"tool".equals(String.valueOf(entry.get("kind").getAsString()))) continue;
+                String name = String.valueOf(entry.get("name").getAsString());
+                if (Set.of("Edit", "Write", "Patch", "JsonEdit").contains(name) && entry.has("args")
+                        && entry.get("args").isJsonObject()) {
+                    JsonObject a = entry.getAsJsonObject("args");
+                    String p = a.has("path") ? a.get("path").getAsString() : a.has("target") ? a.get("target").getAsString() : null;
+                    if (p != null) {
+                        boolean dup = false;
+                        for (JsonElement el : touchedPersisted) {
+                            if (p.equals(el.getAsString())) dup = true;
+                        }
+                        if (!dup) touchedPersisted.add(p);
+                    }
+                }
+                seen++;
+            }
+            out.add("recent_touched_paths_from_calls", touchedPersisted);
+            String result = record.has("result") && record.get("result") != null
+                    && !record.get("result").isJsonNull() ? record.get("result").getAsString() : "";
+            out.addProperty("last_partial_conclusion", result.length() > 6000 ? result.substring(0, 6000) + "…" : result);
+        }
+        String live = subagentLiveOutput(parent, agentId);
+        if (live != null && !live.isBlank()) {
+            out.addProperty("recent_live_activity", live.length() > 4000 ? live.substring(0, 4000) + "…" : live);
+        }
+        out.addProperty("handover_hint", "You are taking over. First verify touched_files with git diff or Read "
+                + "before making further edits — the sub-agent may have left files partially edited.");
+        return out.toString();
+    }
+
+    private @Nullable String subagentLiveOutput(RescueSession parent, String agentId) {
+        JsonObject record = parent.subagents.get(agentId);
+        if (record == null) return null;
+        StringBuilder out = new StringBuilder();
+        synchronized (record) {
+            JsonArray entries = record.getAsJsonArray("entries");
+            // Last 6 non-trivial entries (assistant text + tool results) in chronological order.
+            java.util.List<String> lines = new ArrayList<>();
+            for (int i = entries.size() - 1; i >= 0 && lines.size() < 8; i--) {
+                JsonObject entry = entries.get(i).getAsJsonObject();
+                String kind = entry.has("kind") ? entry.get("kind").getAsString() : "";
+                if ("text".equals(kind) && entry.has("text")) {
+                    String t = entry.get("text").getAsString().strip();
+                    if (!t.isEmpty()) lines.add("[assistant] " + (t.length() > 1500 ? t.substring(0, 1500) + "…" : t));
+                } else if ("tool".equals(kind) && !entry.has("pending")) {
+                    String name = entry.has("name") ? entry.get("name").getAsString() : "tool";
+                    String r = entry.has("result") ? entry.get("result").getAsString() : "";
+                    r = r.replace('\n', ' ');
+                    if (r.length() > 500) r = r.substring(0, 500) + "…";
+                    lines.add("[tool " + name + "] " + r);
+                } else if ("tool".equals(kind) && entry.has("pending")) {
+                    String name = entry.has("name") ? entry.get("name").getAsString() : "tool";
+                    lines.add("[running tool] " + name);
+                }
+            }
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                if (out.length() > 0) out.append("\n\n");
+                out.append(lines.get(i));
+            }
+        }
+        return out.length() == 0 ? null : out.toString();
     }
 
     private static void markSubagentActivity(JsonObject record, String phase, String detail) {
@@ -5409,6 +6066,9 @@ public final class RescueService {
         }
         if (m.model() != null && !m.model().isBlank()) {
             o.addProperty("model", m.model());
+        }
+        if (m.origin() != null && !m.origin().isBlank()) {
+            o.addProperty("origin", m.origin());
         }
         if (!m.calls().isEmpty()) {
             JsonArray calls = new JsonArray();

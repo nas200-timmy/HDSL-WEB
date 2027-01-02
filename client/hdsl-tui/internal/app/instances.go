@@ -31,7 +31,7 @@ type group struct {
 // is attaching to one would be offering a dead end. Its instances stay on the
 // web page. Hermes is listed because it does ship a TUI (`hermes --tui`), even
 // though that TUI cannot run next to the brand's web mode.
-var brandOrder = []string{"kimi", "opencode", "claude-web", "hermes", "pi-web", "qwen", "mimo", "minimax", "grok", "zcode"}
+var brandOrder = []string{"kimi", "opencode", "codex", "claude-web", "hermes", "pi-web", "qwen", "mimo", "minimax", "grok", "zcode"}
 
 // pureTUIBrands is the fallback for panels older than the capabilities
 // endpoint: these ship only a terminal, so offering "start instance" would be
@@ -46,6 +46,8 @@ func brandTitle(brand string) string {
 		return "Hermes 实例（实验）"
 	case "pi-web":
 		return "Pi 实例"
+	case "codex":
+		return "Codex 实例"
 	case "qwen":
 		return "Qwen Code 实例（TUI）"
 	case "mimo":

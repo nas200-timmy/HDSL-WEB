@@ -157,6 +157,12 @@ public final class AgentScopes {
         if (route.equals("/api/pi-native") || route.startsWith("/api/pi-native/")) {
             return true;
         }
+        // MiniMax workbench drives a shell-capable agent and manages its OAuth
+        // login. Like Rescue and Pi native it belongs to the operator's browser
+        // session only, never to an agent grant.
+        if (route.equals("/api/minimax") || route.startsWith("/api/minimax/")) {
+            return true;
+        }
         // Settings are an operator decision; an agent may run jobs, not change
         // the unattended failure policy behind the operator's back.
         if (route.startsWith("/api/transcode/settings")

@@ -144,7 +144,7 @@ class BrandHermesTest {
                 }
                 boolean bsdUnsupported = (os == org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD
                         || os == org.jackhuang.hmcl.util.platform.OperatingSystem.OPENBSD)
-                        && (other == Brand.OPENCODE || other == Brand.GROK);
+                        && (other == Brand.OPENCODE || other == Brand.GROK || other == Brand.CODEX);
                 if (bsdUnsupported) {
                     assertFalse(other.installableOn(os), other + " has no BSD binary: " + os);
                 } else {

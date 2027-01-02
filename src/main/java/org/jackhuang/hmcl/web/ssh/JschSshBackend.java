@@ -41,8 +41,13 @@ public final class JschSshBackend implements SshBackend {
                 throw new IllegalArgumentException("选择了私钥登录但未提供私钥文件");
             }
             byte[] keyBytes = Files.readAllBytes(Path.of(creds.keyPath()));
-            byte[] pass = creds.passphrase() != null && !creds.passphrase().isEmpty()
-                    ? creds.passphrase().getBytes(StandardCharsets.UTF_8) : null;
+            String passPhrase = creds.passphrase() != null ? creds.passphrase() : "";
+            boolean encrypted = isEncryptedOpenSshKey(keyBytes);
+            if (encrypted && passPhrase.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "私钥已加密（设置了 passphrase 保护）：请在「私钥口令」栏填写私钥密码后再连接");
+            }
+            byte[] pass = !passPhrase.isEmpty() ? passPhrase.getBytes(StandardCharsets.UTF_8) : null;
             jsch.addIdentity("hdsl-agent-key-" + System.nanoTime(), keyBytes, null, pass);
         }
 
@@ -80,6 +85,34 @@ public final class JschSshBackend implements SshBackend {
         } catch (Exception e) {
             session.disconnect();
             throw e;
+        }
+    }
+
+    /// Inspects an OpenSSH `openssh-key-v1` private key's ciphername field
+    /// (read-only header parse, never decrypts or exposes key bytes).
+    /// Returns true when ciphername != "none" (bcrypt/aes* passphrase-protected key).
+    static boolean isEncryptedOpenSshKey(byte[] keyBytes) {
+        try {
+            String pem = new String(keyBytes, java.nio.charset.StandardCharsets.US_ASCII);
+            StringBuilder b64 = new StringBuilder();
+            for (String line : pem.split("\\r?\\n")) {
+                String s = line.trim();
+                if (s.isEmpty() || s.startsWith("-----")) continue;
+                b64.append(s);
+            }
+            byte[] raw = java.util.Base64.getDecoder().decode(b64.toString());
+            byte[] magic = "openssh-key-v1\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            if (raw.length < magic.length + 4) return false;
+            for (int i = 0; i < magic.length; i++) if (raw[i] != magic[i]) return false;
+            int pos = magic.length;
+            int len = ((raw[pos] & 0xff) << 24) | ((raw[pos + 1] & 0xff) << 16)
+                    | ((raw[pos + 2] & 0xff) << 8) | (raw[pos + 3] & 0xff);
+            pos += 4;
+            if (len <= 0 || pos + len > raw.length) return false;
+            String cipher = new String(raw, pos, len, java.nio.charset.StandardCharsets.US_ASCII);
+            return !"none".equals(cipher);
+        } catch (Exception e) {
+            return false;
         }
     }
 

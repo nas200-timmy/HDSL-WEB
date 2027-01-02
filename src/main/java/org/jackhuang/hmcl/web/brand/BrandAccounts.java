@@ -77,7 +77,7 @@ public final class BrandAccounts {
             case KIMI, QWEN, CLAUDE_WEB, OPENCODE -> "env";
             // PI WEB's Pi SDK reads ~/.pi/agent/models.json; Grok Build's
             // catalog only learns a non-xAI model from $GROK_HOME/config.toml.
-            case PI_WEB, GROK -> "file";
+            case PI_WEB, GROK, CODEX -> "file";
             default -> null;
         };
     }
@@ -218,6 +218,9 @@ public final class BrandAccounts {
             // terminal paths call PiAccountConfig and only add the key here.
             case PI_WEB -> {
             }
+            case CODEX -> {
+                env.put(org.jackhuang.hmcl.web.codex.CodexAccountConfig.KEY_ENV, account.apiKey());
+            }
             default -> {
             }
         }
@@ -246,6 +249,9 @@ public final class BrandAccounts {
         }
         if (account.kind() == DshAccount.AccountKind.OFFLINE) {
             return new Status("offline_account", mechanism, target);
+        }
+        if (brand == Brand.CODEX && org.jackhuang.hmcl.web.codex.CodexAccountConfig.isAnthropic(account)) {
+            return new Status("unsupported_protocol", mechanism, target);
         }
         if (brand != Brand.GROK
                 && account.modelOrDefault().isBlank()
@@ -293,23 +299,33 @@ public final class BrandAccounts {
     public static TerminalTarget attach(Brand brand, BrandInstance instance, TerminalTarget target,
                                         @Nullable java.nio.file.Path home) {
         Map<String, String> extra;
-        if ((brand == Brand.KIMI || brand == Brand.PI_WEB || brand == Brand.GROK) && home != null) {
+        if ((brand == Brand.KIMI || brand == Brand.PI_WEB || brand == Brand.GROK || brand == Brand.CODEX) && home != null) {
             if (brand == Brand.PI_WEB) {
                 // /undo lives in a tiny Pi extension the panel owns; install it
                 // before the TUI starts so both surfaces behave the same.
                 org.jackhuang.hmcl.web.pi.PiPanelExtension.install(home);
             }
             DshAccount account = find(instance.accountId());
-            extra = account == null ? Map.of()
-                    : brand == Brand.KIMI
-                            ? KimiAccountConfig.prepare(instance.id(), home, account,
-                                    AccountModels.list(account.key()))
-                            : brand == Brand.GROK
-                                    ? GrokAccountConfig.prepare(instance.id(), home, account,
-                                            AccountModels.list(account.key()))
-                                    : PiAccountConfig.prepare(instance.id(), home, account,
-                                            AccountModels.list(account.key()));
-            if (extra.isEmpty()) {
+            if (brand == Brand.CODEX) {
+                if (account == null) {
+                    org.jackhuang.hmcl.web.codex.CodexAccountConfig.clear(home);
+                    extra = Map.of();
+                } else {
+                    extra = org.jackhuang.hmcl.web.codex.CodexAccountConfig.prepare(
+                            home, account, AccountModels.list(account.key()));
+                }
+            } else {
+                extra = account == null ? Map.of()
+                        : brand == Brand.KIMI
+                                ? KimiAccountConfig.prepare(instance.id(), home, account,
+                                        AccountModels.list(account.key()))
+                                : brand == Brand.GROK
+                                        ? GrokAccountConfig.prepare(instance.id(), home, account,
+                                                AccountModels.list(account.key()))
+                                        : PiAccountConfig.prepare(instance.id(), home, account,
+                                                AccountModels.list(account.key()));
+            }
+            if (extra.isEmpty() && brand != Brand.CODEX) {
                 extra = environment(brand, instance);
             }
         } else {
@@ -348,6 +364,7 @@ public final class BrandAccounts {
             case OPENCODE -> "OPENCODE_CONFIG_CONTENT";
             case PI_WEB -> "~/.pi/agent/models.json（providers / models）";
             case GROK -> "~/.grok/config.toml（[model.hdsl]）+ GROK_CONFIG 默认模型";
+            case CODEX -> "~/.codex/config.toml（model_providers.hdsl）+ 环境变量密钥";
             default -> null;
         };
     }

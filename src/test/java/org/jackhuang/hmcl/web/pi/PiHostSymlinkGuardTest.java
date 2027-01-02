@@ -91,12 +91,12 @@ class PiHostSymlinkGuardTest {
 
         Path sdkDir = data.resolve("release/node_modules/@earendil-works/pi-coding-agent");
         Files.createDirectories(sdkDir);
-        Files.writeString(sdkDir.resolve("package.json"), "{\"version\":\"1.11.0\"}");
+        Files.writeString(sdkDir.resolve("package.json"), "{\"version\":\"1.12.0\"}");
 
         Path entry = PiHostRuntime.materializeAgegr(data, home, data.resolve("release"));
         assertTrue(Files.isRegularFile(entry));
         assertFalse(Files.isSymbolicLink(launchDir.resolve(".revision")), ".revision 软链应被原子替换为真实文件");
         assertEquals("SENTINEL", Files.readString(victimFile), "软链指向的目标文件绝不能被写入");
-        assertTrue(Files.readString(launchDir.resolve(".revision")).startsWith("agegr-0.25.0-"));
+        assertTrue(Files.readString(launchDir.resolve(".revision")).startsWith("agegr-0.27.0-"));
     }
 }

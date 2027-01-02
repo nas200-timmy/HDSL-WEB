@@ -4,9 +4,11 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { launchBrandInstance, stopBrandInstance } from "../actions";
 import { api } from "../api";
 import { withBase } from "../base";
+import { brandOpenTargetUrl } from "../brandOpenUrl";
 import { isTuiBrand } from "../brandKind";
 import { AdminCredentialsDialog } from "../components/AdminCredentialsDialog";
 import { CollapsibleNote } from "../components/CollapsibleNote";
+import { CodexLoginDialog } from "../components/CodexLoginDialog";
 import { RescueBrandPanel } from "../rescue/RescueBrandPanel";
 import { rescueApi, type RescueStatus } from "../rescue/rescueApi";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
@@ -28,6 +30,7 @@ import {
   ExtensionIcon,
   FormatListBulletedIcon,
   InfoIcon,
+  KeyIcon,
   KeyboardArrowDownIcon,
   MoreVertIcon,
   PublicIcon,
@@ -53,6 +56,7 @@ import {
   BRAND_KEYS,
   MEDIA_ART_BRAND_KEYS,
   TUI_BRAND_KEYS,
+  WORKBENCH_BRAND_KEYS,
   isMediaArtBrand,
   type BrandKey,
 } from "../brandGroups";
@@ -132,6 +136,7 @@ export {
   BRAND_KEYS,
   MEDIA_ART_BRAND_KEYS,
   TUI_BRAND_KEYS,
+  WORKBENCH_BRAND_KEYS,
   brandViewOf,
   categoryOfBrand,
   fallbackMediaBrand,
@@ -155,6 +160,7 @@ const BRAND_TITLE: Record<BrandKey, string> = {
   mimo: I18N["dsh.brand.mimo"],
   minimax: I18N["dsh.brand.minimax"],
   grok: I18N["dsh.brand.grok"],
+  codex: I18N["dsh.brand.codex"],
 };
 
 /// 短名（不带「（实验）」后缀）：写进用户的实例名与「还没有 X 实例」这类句子里，
@@ -175,6 +181,7 @@ const BRAND_SHORT: Record<BrandKey, string> = {
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
   grok: I18N["dsh.brand.grok.short"],
+  codex: I18N["dsh.brand.codex.short"],
 };
 
 export function isBrandKey(value: string | null | undefined): value is BrandKey {
@@ -184,6 +191,16 @@ export function isBrandKey(value: string | null | undefined): value is BrandKey 
 /// TUI 视图只接受这几个 id；`?view=tui&brand=kimi` 会落到 TUI fallback。
 export function isTuiBrandKey(value: string | null | undefined): value is BrandId {
   return TUI_BRAND_KEYS.includes(value as BrandId);
+}
+
+/// 工作台视图只接受组内这几个 id；非法深链落到工作台 fallback。
+export function isWorkbenchBrandKey(value: string | null | undefined): value is BrandId {
+  return WORKBENCH_BRAND_KEYS.includes(value as BrandId);
+}
+
+/// 工作台视图的缺省品牌：第一个有实例的，都没有就 Codex。
+export function fallbackWorkbenchBrand(external: ExternalInstance[]): BrandId {
+  return WORKBENCH_BRAND_KEYS.find((k) => external.some((e) => e.brand === k)) ?? "codex";
 }
 
 /// 缺省/非法深链的落地品牌：第一个有实例的（顺序同页签），都没有才是 zcode
@@ -536,6 +553,110 @@ export function TuiBrandsView({
         <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
           <CollapsibleNote summary={<span>{I18N["dsh.brand.tui.warning"]}</span>}>
             <span>{I18N["dsh.brand.tui.warning"]}</span>
+          </CollapsibleNote>
+        </div>
+        <BrandPane brand={brand} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * 工作台实例（Codex / MiniMax Code / PI WEB）：独立的一栏
+ * ------------------------------------------------------------------------- */
+
+/**
+ * 工作台视图：与「品牌实例」「TUI 实例」「媒体 / 艺术实例」并列的独立栏。
+ * 复用 BrandPane（版本卡 + 实例卡），各品牌卡片上的工作台与终端入口原样保留。
+ */
+export function WorkbenchesView({
+  brand,
+  onSelect,
+}: {
+  brand: BrandId;
+  onSelect: (brand: BrandId) => void;
+}) {
+  const s = useAppState();
+  const mobile = useMobileLayout();
+  const [capabilities, setCapabilities] = useState<
+    Record<string, { installable: boolean; reason?: string }>
+  >({});
+
+  useEffect(() => {
+    void refreshExternal();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api.brandCapabilities()
+      .then((answer) => {
+        if (!alive) return;
+        const next: Record<string, { installable: boolean; reason?: string }> = {};
+        for (const item of answer.brands) {
+          next[item.id] = { installable: item.installable, reason: item.reason };
+        }
+        setCapabilities(next);
+      })
+      .catch(() => {
+        // 能力查询失败不影响版本卡与创建表单；后端仍会拒绝不可用的安装。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: mobile ? 6 : 8, flex: 1, minHeight: 0 }}>
+      <div className="card toolbar-row brand-tabs" style={{ flexShrink: 0 }}>
+        {WORKBENCH_BRAND_KEYS.map((k) => {
+          const count = s.external.filter((e) => e.brand === k).length;
+          const active = k === brand;
+          const capability = capabilities[k];
+          const blocked = capability?.installable === false;
+          return (
+            <button
+              key={k}
+              className="tool-btn ripple-host"
+              title={blocked ? capability?.reason : undefined}
+              style={
+                active
+                  ? { background: "var(--monet-secondary-container)", color: "var(--monet-on-secondary-container)" }
+                  : undefined
+              }
+              onClick={() => onSelect(k)}
+            >
+              <BrandIcon brand={k} size={mobile ? 14 : 16} />
+              {mobile ? BRAND_SHORT[k] : BRAND_TITLE[k]}
+              {blocked && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  不可用
+                </span>
+              )}
+              {count > 0 && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        key={brand}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          animation: "slide-up-fade-in 400ms var(--ease)",
+        }}
+      >
+        <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+          <CollapsibleNote summary={<span>{I18N["dsh.brand.workbench.section"]}</span>}>
+            <span>{I18N["dsh.brand.workbench.intro"]}</span>
           </CollapsibleNote>
         </div>
         <BrandPane brand={brand} />
@@ -1981,6 +2102,7 @@ function InstancesCard({
   const [adminTarget, setAdminTarget] = useState<ExternalInstance | null>(null);
   /// 仅 pi-web：运行形态与版本锁
   const [runTarget, setRunTarget] = useState<ExternalInstance | null>(null);
+  const [codexLoginTarget, setCodexLoginTarget] = useState<ExternalInstance | null>(null);
   const [logTarget, setLogTarget] = useState<ExternalInstance | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<ExternalInstance | null>(null);
@@ -2050,7 +2172,12 @@ function InstancesCard({
   }, [brand]);
 
   const shortName = BRAND_SHORT[brand];
-  const tuiBrand = isTuiBrand(brand);
+  // minimax 的工作台是面板原生页（nativeUrl），在实例管理里按普通双形态实例卡展示，
+  // 不再单列一个专属「工作台」按钮；纯 PTY 形态仍由终端按钮提供。
+  const tuiBrand = isTuiBrand(brand) && brand !== "minimax";
+  /// 可选「仅终端」形态的混合品牌（后端 Brand.kind() == HYBRID 且
+  /// supportsTerminalOnly）：创建时可选网页 / 仅终端，实例可锁版本。
+  const hybridBrand = brand === "pi-web" || brand === "codex";
   const instances = s.external.filter((e) => e.brand === brand);
   const installed = versions?.releases ?? [];
   const catalog = versions?.versions ?? [];
@@ -2187,16 +2314,15 @@ function InstancesCard({
   };
 
   const doOpen = (inst: ExternalInstance) => {
-    // PI WEB's primary surface is the panel-native page; it starts its own
-    // RPC child and does not need the pi-web gateway to be running.
-    if (inst.nativeUrl) {
-      window.open(inst.nativeUrl, "_blank", "noopener");
+    // 原生页（pi-web / minimax）由面板自身提供，不要求外部 web 进程在跑；minimax 绝不 fallback 到 /i/<id>/。
+    if (inst.nativeUrl || brand === "minimax") {
+      window.open(brandOpenTargetUrl(brand, inst, true), "_blank", "noopener");
       return;
     }
     // inst.url 已由后端带挂载点前缀（open/list 端点统一在 REST 边界加 base），
     // 直接打开；只有兜底构造的本地路径才需要 withBase。
     if (!confirmCleartextOpen()) return;
-    window.open(inst.url ?? withBase(`/i/${inst.id}/`), "_blank", "noopener");
+    window.open(brandOpenTargetUrl(brand, inst), "_blank", "noopener");
   };
 
   /// 打开交互终端。服务端在拿到票据时会先停掉网页模式（互斥），所以过一会儿
@@ -2465,7 +2591,7 @@ function InstancesCard({
                 ))}
               </select>
             )}
-            {brand === "pi-web" && (
+            {hybridBrand && (
               <select
                 className="input"
                 style={{ flex: "none", maxWidth: mobile ? 108 : 150, height: 36 }}
@@ -2557,8 +2683,8 @@ function InstancesCard({
             const installing = rowInstall?.id === inst.id;
             const version = inst.version ?? "";
             const disabled = !!inst.disabled;
-            const terminalOnly = tuiBrand || (brand === "pi-web" && inst.webEnabled === false);
-            const locked = brand === "pi-web" && !!inst.versionLocked;
+            const terminalOnly = tuiBrand || (hybridBrand && inst.webEnabled === false);
+            const locked = hybridBrand && !!inst.versionLocked;
             return (
               <div key={inst.id}>
                 <div className="tlli" style={{ padding: "6px 12px", opacity: disabled ? 0.55 : undefined }}>
@@ -2620,8 +2746,10 @@ function InstancesCard({
                                 inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
                               }`
                             : "")
-                        : tuiBrand
-                          ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
+                        : brand === "minimax"
+                          ? (running ? ` · ${I18N["dsh.brand.terminal.running"]}` : "")
+                          : tuiBrand
+                            ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
                           : running
                             ? ` · ${I18N["dsh.instance.port"]} ${
                                 inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
@@ -2753,7 +2881,7 @@ function InstancesCard({
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: terminalOnly ? "none" : undefined }}
-                      title={inst.nativeUrl ? "打开面板原生 Pi" : I18N["dsh.brand.open"]}
+                      title={inst.nativeUrl ? (brand === "minimax" ? "打开 MiniMax 工作台" : "打开面板原生 Pi") : I18N["dsh.brand.open"]}
                       disabled={(!running && !inst.nativeUrl) || disabled}
                       onClick={() => doOpen(inst)}
                     >
@@ -2783,7 +2911,7 @@ function InstancesCard({
         anchor={menuAnchor?.el ?? null}
         onClose={() => setMenuAnchor(null)}
       >
-        {brand === "pi-web" && (
+        {hybridBrand && (
           <PopupItem
             icon={<RocketLaunchIcon size={16} />}
             onClick={() => {
@@ -2793,6 +2921,18 @@ function InstancesCard({
             }}
           >
             {I18N["dsh.brand.pi-web.run"]}
+          </PopupItem>
+        )}
+        {brand === "codex" && (
+          <PopupItem
+            icon={<KeyIcon size={16} />}
+            onClick={() => {
+              const inst = menuAnchor?.inst;
+              setMenuAnchor(null);
+              if (inst) setCodexLoginTarget(inst);
+            }}
+          >
+            Codex 登录
           </PopupItem>
         )}
         <PopupItem
@@ -2879,8 +3019,11 @@ function InstancesCard({
       </PopupMenu>
 
       <InfoDialog brand={brand} inst={infoTarget} onClose={() => setInfoTarget(null)} />
-      {brand === "pi-web" && (
-        <PiWebRunDialog inst={runTarget} onClose={() => setRunTarget(null)} />
+      {hybridBrand && (
+        <PiWebRunDialog brand={brand as BrandId} inst={runTarget} onClose={() => setRunTarget(null)} />
+      )}
+      {brand === "codex" && (
+        <CodexLoginDialog inst={codexLoginTarget} onClose={() => setCodexLoginTarget(null)} />
       )}
       <PluginsDialog brand={brand} inst={pluginsTarget} onClose={() => setPluginsTarget(null)} />
       <AdminCredentialsDialog brand={brand} instance={adminTarget} onClose={() => setAdminTarget(null)} />
@@ -3076,7 +3219,9 @@ function InfoDialog({
   }, [brand, inst?.id]);
 
   const url = inst
-    ? (inst.url ?? withBase(brand === "studio" ? `/studio/${inst.id}` : `/i/${inst.id}/`))
+    ? (inst.nativeUrl || brand === "minimax"
+        ? brandOpenTargetUrl(brand, inst, true)
+        : (inst.url ?? withBase(brand === "studio" ? `/studio/${inst.id}` : `/i/${inst.id}/`)))
     : "";
   const port = detail?.lastPort ?? inst?.port ?? 0;
   const copy = () => {
@@ -3233,11 +3378,12 @@ function PluginsDialog({
     </Dialog>
   );
 }
-/// PI WEB 的"运行与版本"决策面（docs/brands.md）：形态与版本锁都是**实例**属性，
-/// 放在这里而不是安装弹窗里——它们有长期后果，用户下次进来还应当看得见。
+/// 混合品牌（PI WEB / Codex）的"运行与版本"决策面（docs/brands.md）：形态与
+/// 版本锁都是**实例**属性，放在这里而不是安装弹窗里——它们有长期后果，用户
+/// 下次进来还应当看得见。
 ///
 /// 保存即生效：改形态会停/起网页进程；版本锁只影响后续品牌升级是否跟随。
-function PiWebRunDialog({ inst, onClose }: { inst: ExternalInstance | null; onClose: () => void }) {
+function PiWebRunDialog({ brand, inst, onClose }: { brand: BrandId; inst: ExternalInstance | null; onClose: () => void }) {
   const [web, setWeb] = useState(true);
   const [locked, setLocked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -3258,7 +3404,7 @@ function PiWebRunDialog({ inst, onClose }: { inst: ExternalInstance | null; onCl
     if (!inst) return;
     setBusy(true);
     try {
-      await api.patchBrandInstance("pi-web", inst.id, { webEnabled: web, versionLocked: locked });
+      await api.patchBrandInstance(brand, inst.id, { webEnabled: web, versionLocked: locked });
       toast("success", "已保存");
       await refreshExternal();
       onClose();

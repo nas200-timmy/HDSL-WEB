@@ -4,9 +4,12 @@
  * (nothing disk-backed for a transient session, archive disabled while a
  * family runs) are testable without a DOM. Fork leaves the source untouched
  * (it copies the finished entries of its current branch), so it is offered
- * everywhere: while the family runs and from the archive too. Insert into chat
+ * everywhere: while the family runs and from the archive too. So is Copy to
+ * another project, which copies the whole session into a folder the user picks.
+ * Insert into chat
  * only adds a chip to the open composer (nothing is written), so it is offered
- * everywhere a saved session is, beside Open in new tab. Open in new tab only
+ * everywhere a saved session is, and so is Copy session ID, which only fills
+ * the clipboard; both sit beside Open in new tab. Open in new tab only
  * navigates (a browser tab loads the session's link): it is offered everywhere
  * a saved session is, after the actions that manage the session and before
  * Delete. Never first: a menu's first item takes focus when it opens, so Enter
@@ -15,19 +18,22 @@
  */
 
 import type { MessageKey } from "./i18n/types";
-import { clearDraft } from "./draft-store";
+import { clearDraft } from "@/lib/draft-store";
 import type { SessionFamily } from "./session-family";
 import { projectNameOf, type SidebarFamilyStatus, type SidebarProject, type SidebarRow } from "./session-tree";
 import type { SessionUiStateRequest } from "./session-ui-state-shared";
 import { errorMessage } from "./errors";
+import { readJsonOrThrow } from "./fetch-json";
 
 export type SessionMenuActionId =
   | "open-new-tab"
   | "insert-into-chat"
+  | "copy-id"
   | "pin"
   | "unpin"
   | "rename"
   | "fork"
+  | "copy-to-project"
   | "mark-read"
   | "mark-unread"
   | "archive"
@@ -50,13 +56,17 @@ export function sessionMenuEntries(
 ): SessionMenuEntry[] {
   if (status.transient) return [];
   const openNewTab: SessionMenuEntry = { kind: "action", id: "open-new-tab", shortcut: "T" };
+  const copyId: SessionMenuEntry = { kind: "action", id: "copy-id", shortcut: "C" };
+  const copyToProject: SessionMenuEntry = { kind: "action", id: "copy-to-project", shortcut: "O" };
   if (context === "archive") {
     return [
       { kind: "action", id: "unarchive", shortcut: "A" },
       { kind: "action", id: "pin", shortcut: "P" },
       { kind: "action", id: "rename", shortcut: "R" },
       { kind: "action", id: "fork", shortcut: "F" },
+      copyToProject,
       { kind: "action", id: "insert-into-chat", shortcut: "I" },
+      copyId,
       openNewTab,
       { kind: "separator" },
       { kind: "action", id: "delete", shortcut: "D" },
@@ -66,12 +76,14 @@ export function sessionMenuEntries(
     { kind: "action", id: context === "pinned" ? "unpin" : "pin", shortcut: "P" },
     { kind: "action", id: "rename", shortcut: "R" },
     { kind: "action", id: "fork", shortcut: "F" },
+    copyToProject,
     { kind: "action", id: status.unread ? "mark-read" : "mark-unread", shortcut: "U" },
     // A running family would come straight back: archiving waits for the run.
     status.running
       ? { kind: "action", id: "archive", shortcut: "A", disabledReason: "running" }
       : { kind: "action", id: "archive", shortcut: "A" },
     { kind: "action", id: "insert-into-chat", shortcut: "I" },
+    copyId,
     openNewTab,
     { kind: "separator" },
     { kind: "action", id: "delete", shortcut: "D" },
@@ -119,6 +131,25 @@ export function forkFailureMessage(code: string | undefined, error: string): { k
   }
 }
 
+/** A refused copy into another project: the same route with `{ cwd }`, from the row menu or the missing-folder banner. */
+export function copyFailureMessage(code: string | undefined, error: string): { key: MessageKey; params?: { error: string } } {
+  switch (code) {
+    case "not_found": return { key: "sidebar.forkNotFound" };
+    case "cwd-same": return { key: "sidebar.copySameProject" };
+    default: return { key: "sidebar.copyFailed", params: { error } };
+  }
+}
+
+/** A refused link from a moved project's old path to its new folder (POST /api/sessions/[id]/moved-folder). */
+export function linkFolderFailureMessage(
+  data: { code?: string; error?: string; path?: string },
+  fallback: string,
+): { key: MessageKey; params?: Record<string, string> } {
+  if (data.code === "parent-missing" && data.path) return { key: "chat.cwdMissingLinkNoParent", params: { path: data.path } };
+  if (data.code === "session-busy") return { key: "chat.cwdMissingLinkBusy" };
+  return { key: "chat.cwdMissingLinkFailed", params: { error: data.error ?? fallback } };
+}
+
 /**
  * A refused "New worktree…" (POST /api/worktrees): a branch another worktree
  * has checked out names that checkout in the user's language (git checks a
@@ -156,7 +187,8 @@ export interface ProjectSessionsDeleteOutcome {
 /**
  * Deletes one session family: the server deletes its subagent sessions with it.
  * Drafts are kept in this browser's storage: they go with their sessions, only
- * once the server deleted them. `onDeleted` hears of the root either way.
+ * once the server deleted them, as does the open chat (`onDeleted`). A session
+ * already gone counts as deleted; any other refusal throws and changes nothing.
  */
 export async function deleteSessionFamily(
   family: SessionFamily,
@@ -165,7 +197,8 @@ export async function deleteSessionFamily(
 ): Promise<void> {
   const session = family.root;
   const res = await fetchImpl(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
-  if (res.ok) [session, ...family.subagents].forEach((member) => clearDraft(member.id));
+  if (res.status !== 404) await readJsonOrThrow(res);
+  [session, ...family.subagents].forEach((member) => clearDraft(member.id));
   onDeleted?.(session.id);
 }
 

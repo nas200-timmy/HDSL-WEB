@@ -26,6 +26,7 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jackhuang.hmcl.web.developer.DeveloperElevation;
+import org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore;
 import org.jackhuang.hmcl.web.http.Json;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -61,6 +62,10 @@ public final class AuthFilter implements Filter {
     /// The [org.jackhuang.hmcl.web.developer.DeveloperElevation.AgentGrant]
     /// behind an agent bearer token, once this filter has admitted one.
     public static final String AGENT_GRANT_ATTRIBUTE = "session.agent";
+    /// Set once an independent `rescue-ext-...` bearer has verified for an
+    /// external Rescue endpoint. This is a machine credential, not a human
+    /// session and not a panel agent grant.
+    public static final String RESCUE_EXT_AGENT_ATTRIBUTE = "session.rescueExtAgent";
     public static final String LOGIN_PATH = "/api/auth/login";
     public static final String STATUS_PATH = "/api/auth/status";
     public static final String SETUP_PATH = "/api/auth/setup";
@@ -101,6 +106,10 @@ public final class AuthFilter implements Filter {
     /// `hdsl_session` on `host:3080` and `host:3081` is the same key; the name
     /// carries the panel id/port instead (see [SessionCookies]).
     private final String sessionCookieName;
+    /// The independent rescue-ext channel's token store. Used only to recognise
+    /// a verified machine credential before the developer guard; the external
+    /// servlet still enforces its own loopback, tier and budget policy.
+    private final @Nullable ExternalTokenStore rescueExtTokens;
 
     /// @param authDisabled  when true, the filter passes everything through
     ///                      without a session (only legal on loopback binds)
@@ -154,6 +163,24 @@ public final class AuthFilter implements Filter {
                       boolean agentLoopbackOnly,
                       java.util.function.Supplier<java.util.Set<String>> trustedProxies,
                       String sessionCookieName) {
+        this(authService, authDisabled, secureRequest, ttlSeconds, basePath, elevation, identity,
+                agentRemoteNeedsSession, agentLoopbackOnly, trustedProxies, sessionCookieName, null);
+    }
+
+    /// @param rescueExtTokens independent rescue-ext token store used only to
+    ///                        recognise a verified machine credential before
+    ///                        the developer guard. The external servlet still
+    ///                        enforces loopback, tier and budgets.
+    public AuthFilter(AuthService authService, boolean authDisabled,
+                      java.util.function.Predicate<HttpServletRequest> secureRequest, int ttlSeconds,
+                      String basePath,
+                      org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
+                      PeerIdentity identity,
+                      boolean agentRemoteNeedsSession,
+                      boolean agentLoopbackOnly,
+                      java.util.function.Supplier<java.util.Set<String>> trustedProxies,
+                      String sessionCookieName,
+                      @Nullable ExternalTokenStore rescueExtTokens) {
         this.authService = authService;
         this.authDisabled = authDisabled;
         this.secureRequest = secureRequest;
@@ -166,6 +193,7 @@ public final class AuthFilter implements Filter {
         this.trustedProxies = trustedProxies;
         this.sessionCookieName = sessionCookieName == null || sessionCookieName.isBlank()
                 ? SESSION_COOKIE : sessionCookieName;
+        this.rescueExtTokens = rescueExtTokens;
     }
 
     /// 这次请求的客户端地址：配置了可信反代时才采纳 `X-Forwarded-For`，否则就是
@@ -207,6 +235,11 @@ public final class AuthFilter implements Filter {
             throws IOException, ServletException {
         HttpServletRequest req = (HttpServletRequest) request;
         HttpServletResponse resp = (HttpServletResponse) response;
+
+        // A valid rescue-ext bearer on the external endpoints is a machine
+        // credential. Recognise it before the developer guard, which only asks
+        // people for a password (see DeveloperGuardFilter and panel-agent.md).
+        markRescueExtCredential(req);
 
         if (authDisabled || isPublic(req)) {
             chain.doFilter(request, response);
@@ -611,7 +644,62 @@ public final class AuthFilter implements Filter {
                 // ticket — it would have to consume it — so the endpoint is
                 // the gate, and skipping the cookie check here is what lets an
                 // agent attach a console it was granted.
-                || ("GET".equals(method) && path.startsWith("/ws/terminal/"));
+                || ("GET".equals(method) && path.startsWith("/ws/terminal/"))
+                // Rescue 回环外部调用通道的外部端点（submit / tasks/{id} / tasks/{id}/cancel）：
+                // 放行到 RescueExtApiServlet 由独立 rescue-ext Bearer token 校验。
+                // 管理端点（/api/rescue-ext/admin/* 与监视 GET /api/rescue-ext/tasks）保持会话 +
+                // 开发者提权，**不**在这里放行（外部 token 不得到达管理接口）。
+                || isRescueExtExternalEndpoint(method, path);
+    }
+
+    private static boolean isRescueExtExternalEndpoint(String method, String path) {
+        if (!path.startsWith("/api/rescue-ext/")) return false;
+        if (path.startsWith("/api/rescue-ext/admin")) return false;
+        if ("POST".equals(method) && path.equals("/api/rescue-ext/submit")) return true;
+        if (path.startsWith("/api/rescue-ext/tasks/")) {
+            String rest = path.substring("/api/rescue-ext/tasks/".length());
+            if (rest.isEmpty()) return false;
+            if ("GET".equals(method) && !rest.contains("/")) return true;
+            if ("POST".equals(method) && rest.endsWith("/cancel") && rest.length() > "/cancel".length()) return true;
+        }
+        return false;
+    }
+
+    /// Verify a rescue-ext bearer for an external endpoint and mark the request
+    /// as a machine credential. Invalid tokens, other paths (admin/monitor),
+    /// proxied requests and non-loopback clients get no marker; the developer
+    /// guard then applies its normal human-password rule.
+    private void markRescueExtCredential(HttpServletRequest request) {
+        if (rescueExtTokens == null) return;
+        String method = request.getMethod();
+        String path = pathOf(request);
+        if (!isRescueExtExternalEndpoint(method, path)) return;
+        String forwardedFor = request.getHeader("X-Forwarded-For");
+        String forwarded = request.getHeader("Forwarded");
+        if ((forwardedFor != null && !forwardedFor.isBlank())
+                || (forwarded != null && !forwarded.isBlank())) {
+            return;
+        }
+        if (!isLoopbackClient(request)) return;
+        String bearer = bearerToken(request);
+        if (bearer == null || !bearer.startsWith("rescue-ext-")) return;
+        if (rescueExtTokens.verify(bearer)) {
+            request.setAttribute(RESCUE_EXT_AGENT_ATTRIBUTE, Boolean.TRUE);
+        }
+    }
+
+    /// Whether this request was admitted as a verified external Rescue machine
+    /// credential. The developer guard uses this to apply its "people only"
+    /// rule, exactly as it does for a panel agent grant.
+    public static boolean isRescueExtAgent(HttpServletRequest request) {
+        return request.getAttribute(RESCUE_EXT_AGENT_ATTRIBUTE) != null;
+    }
+
+    private static @Nullable String bearerToken(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) return null;
+        String token = header.substring(7).trim();
+        return token.isEmpty() ? null : token;
     }
 
     private static @Nullable String cookieValue(HttpServletRequest request, String name) {

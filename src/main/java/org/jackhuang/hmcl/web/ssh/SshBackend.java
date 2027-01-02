@@ -163,31 +163,28 @@ public interface SshBackend {
                 }
             }
 
-            // Pure POSIX sh fallback (BusyBox ash, musl ash, dash, BSD sh, ksh):
-            // Single-quoted PS1 containing literal newline + tag + $? + $(pwd).
-            // In ash/dash/bash single quotes defer expansion of $? and $(pwd) until prompt draw,
-            // and $? is expanded BEFORE $(pwd) runs, preserving the real exit code!
-            // Also never append trailer lines to stdin, so interactive `read` still works.
+            // Pure POSIX sh fallback (FreeBSD/OpenBSD sh, BusyBox ash, dash, ksh):
+            // FreeBSD's builtin `sh` does NOT expand `$?` / `$(pwd)` inside a single-quoted
+            // PS1 (it only expands special prompt vars), and its editline echoes typed lines
+            // even after `stty -echo` — so PS1-based framing hangs on FreeBSD forever.
+            // Instead wrap each command with explicit `printf` markers and reuse the exact
+            // same token:rc + pwd matcher used by bash (posixPromptMode flag only marks
+            // "no PROMPT_COMMAND", and pollTokenInternal uses the marker path for both).
             posixPromptMode = true;
             posixTag = "__HDSL_PS1_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) + "__";
-            String ps1Val = "\n" + posixTag + "$?__CWD_$(pwd)__END__\n";
-            write("unset PROMPT_COMMAND; stty -echo -onlcr 2>/dev/null; PS1='" + ps1Val + "'\n");
-            Thread.sleep(400);
+            write("unset PROMPT_COMMAND; PS1=''; PS2=''\n");
+            Thread.sleep(300);
             synchronized (pending) { pending.setLength(0); }
-            // Verify posix framing works with a probe command.
+            // Verify marker framing works with a probe command.
             ExecResult pprobe = execPosixRaw("pwd", 8000, null);
             if (!pprobe.finished || !isAlive()) {
                 // Last-resort fallback for csh/tcsh (e.g. FreeBSD root default shell): switch to /bin/sh.
-                posixPromptMode = false;
                 if (isAlive()) {
                     try { write("exec /bin/sh -i\n"); } catch (Exception ignored) {}
                     Thread.sleep(800);
                     synchronized (pending) { pending.setLength(0); }
-                    write("stty -echo -onlcr 2>/dev/null; unset PROMPT_COMMAND\n");
-                    posixPromptMode = true;
-                    ps1Val = "\n" + posixTag + "$?__CWD_$(pwd)__END__\n";
-                    write("PS2=''; PS1='" + ps1Val + "'\n");
-                    Thread.sleep(400);
+                    write("stty -echo 2>/dev/null; PS1=''; PS2=''\n");
+                    Thread.sleep(300);
                     synchronized (pending) { pending.setLength(0); }
                     pprobe = execPosixRaw("pwd", 8000, null);
                 }
@@ -222,10 +219,13 @@ public interface SshBackend {
                 presentedOutput = "";
                 discardedRawChars = 0;
                 runningCommand = command;
-                lastToken = posixTag;
+                String token = "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
+                lastToken = token;
+                String cleanCmd = command.endsWith("\n") ? command.substring(0, command.length() - 1) : command;
+                String script = "printf '\\n" + token + "_B\\n'; { " + cleanCmd + "\n}; __hrc=$?; printf '\\n%s:%s\\n' '" + token + "' \"$__hrc\"; pwd\n";
                 try {
                     synchronized (pending) { pending.setLength(0); }
-                    write(command + "\n");
+                    write(script);
                 } catch (Exception e) {
                     running = false; runningCommand = null;
                     return new ExecResult(true, -1, "error: 发送命令失败（连接已断开）", cwd, true);
@@ -315,8 +315,11 @@ public interface SshBackend {
                         script = "(" + winCmd + ") & call echo " + token + " %^errorlevel% & cd\r\n";
                     }
                 } else if (posixPromptMode) {
-                    String cleanCmd = command.endsWith("\n") ? command : command + "\n";
-                    script = cleanCmd;
+                    String cleanCmd = command.endsWith("\n") ? command.substring(0, command.length() - 1) : command;
+                    // Emit BEGIN marker, run command, then emit exit code token and pwd.
+                    // Group `{ ...; }` keeps `cd`/`export` effective in the parent shell while
+                    // capturing `$?` of the whole command reliably on BSD sh / ash / dash.
+                    script = "printf '\\n" + token + "_B\\n'; { " + cleanCmd + "\n}; __hrc=$?; printf '\\n%s:%s\\n' '" + token + "' \"$__hrc\"; pwd\n";
                 } else {
                     // Execute directly in the top-level persistent shell so `cd`/`export` persist,
                     // and send NOTHING after the command line: PROMPT_COMMAND emits the end token
@@ -482,7 +485,6 @@ public interface SshBackend {
             String token = lastToken;
             if (token == null || content.isEmpty()) return null;
             if (windowsMode) return pollWindowsToken(content, token);
-            if (posixPromptMode) return pollPosixPromptToken(content, token);
             java.util.regex.Matcher m = java.util.regex.Pattern.compile(
                     java.util.regex.Pattern.quote(token) + ":(-?\\d+)\\r?\\n").matcher(content);
             int end = -1, start = -1, code = -1;

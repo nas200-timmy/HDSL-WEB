@@ -25,6 +25,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.Part;
 import org.jackhuang.hmcl.util.logging.Logger;
+import org.jackhuang.hmcl.web.acme.CertificateStore;
 import org.jackhuang.hmcl.web.audit.AuditLog;
 import org.jackhuang.hmcl.web.auth.AuthFilter;
 import org.jackhuang.hmcl.web.auth.AuthService;
@@ -56,7 +57,9 @@ import java.util.function.Supplier;
 
 /// The TLS settings endpoint, mapped at `/api/settings/*`:
 ///
-/// - `GET  /api/settings/tls` — what the main connector currently serves:
+/// - `GET  /api/settings/tls` — what the main connector currently serves for
+///   the request's host (the active registry entry covering it, or the legacy
+///   single-certificate manager when no entry matches):
 ///   `{https, source, subject?, issuer?, sans?, expires?, fingerprintSha256?}`
 /// - `POST /api/settings/tls` — upload an identity, multipart: `certFile` +
 ///   `keyFile` (a PEM pair) or `p12File` + `password` (PKCS#12; a JKS/JCEKS
@@ -75,11 +78,11 @@ public final class TlsApiServlet extends HttpServlet {
     private final ServerConfig config;
     private final @Nullable CertificateManager certificates;
     private final Supplier<@Nullable HdslServer> server;
-    private final @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore;
+    private final @Nullable CertificateStore certificateStore;
 
     public TlsApiServlet(ServerConfig config, @Nullable CertificateManager certificates,
                          Supplier<@Nullable HdslServer> server,
-                         @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore) {
+                         @Nullable CertificateStore certificateStore) {
         this.config = config;
         this.certificates = certificates;
         this.server = server;
@@ -102,7 +105,7 @@ public final class TlsApiServlet extends HttpServlet {
             return;
         }
         switch (request.getMethod()) {
-            case "GET" -> describe(response);
+            case "GET" -> describe(request, response);
             case "POST" -> upload(request, response);
             default -> Json.error(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, "method not allowed");
         }
@@ -110,11 +113,29 @@ public final class TlsApiServlet extends HttpServlet {
 
     // --------------------------------------------------------------- describe --
 
-    private void describe(HttpServletResponse response) throws IOException {
+    private void describe(HttpServletRequest request, HttpServletResponse response) throws IOException {
         JsonObject body = new JsonObject();
         HdslServer running = server.get();
         boolean https = running != null ? running.isTls() : config.https.enabled;
         body.addProperty("https", https);
+
+        // Each main domain has its own active certificate. Report the entry the
+        // connector serves for this request's host, not the first key entry of
+        // the shared keystore (which may belong to another main domain).
+        CertificateStore store = certificateStore;
+        if (store != null) {
+            CertificateStore.Entry active = store.activeForHost(request.getServerName());
+            if (active != null) {
+                CertificateManager.Info info = CertificateManager.infoOfPem(store.certPath(active.id));
+                if (info != null) {
+                    body.addProperty("source", active.source == CertificateStore.Source.ACME ? "acme" : "uploaded");
+                    addInfo(body, info);
+                    Json.write(response, body);
+                    return;
+                }
+            }
+        }
+
         if (certificates == null) {
             body.addProperty("source", "none");
             Json.write(response, body);
@@ -129,17 +150,21 @@ public final class TlsApiServlet extends HttpServlet {
         });
         CertificateManager.Info info = certificates.info();
         if (info != null) {
-            body.addProperty("subject", info.subject());
-            body.addProperty("issuer", info.issuer());
-            JsonArray sans = new JsonArray();
-            for (String san : info.sans()) {
-                sans.add(san);
-            }
-            body.add("sans", sans);
-            body.addProperty("expires", info.expires().toString());
-            body.addProperty("fingerprintSha256", info.fingerprintSha256());
+            addInfo(body, info);
         }
         Json.write(response, body);
+    }
+
+    private static void addInfo(JsonObject body, CertificateManager.Info info) {
+        body.addProperty("subject", info.subject());
+        body.addProperty("issuer", info.issuer());
+        JsonArray sans = new JsonArray();
+        for (String san : info.sans()) {
+            sans.add(san);
+        }
+        body.add("sans", sans);
+        body.addProperty("expires", info.expires().toString());
+        body.addProperty("fingerprintSha256", info.fingerprintSha256());
     }
 
     // ----------------------------------------------------------------- upload --

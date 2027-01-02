@@ -101,6 +101,11 @@ public final class ApiGuardFilter implements Filter {
     private static final java.util.regex.Pattern PI_AGEGR_PROXY =
             java.util.regex.Pattern.compile(".*/api/pi-native/[^/]+/agegr/.*");
 
+    /// MiniMax 附件暂存接口按 base64 JSON 传文件字节，由 MiniMaxWebApiServlet（32MB 读流上限）
+    /// 与 MiniMaxAttachmentStaging（16MB 解码上限）各自兜底大小；不豁免会在 ~768KB 文件就先撞 1MiB 413。
+    private static final java.util.regex.Pattern MINIMAX_STAGE_ATTACHMENT =
+            java.util.regex.Pattern.compile(".*/api/minimax/[^/]+/stage-attachment");
+
     static boolean streamed(String path) {
         return path.equals("/api/settings/tls")
                 || path.equals("/api/wallpapers")
@@ -112,6 +117,7 @@ public final class ApiGuardFilter implements Filter {
                 || path.equals("/api/chat/avatars")
                 || path.equals("/api/chat/import")
                 || PI_AGEGR_PROXY.matcher(path).matches()
+                || MINIMAX_STAGE_ATTACHMENT.matcher(path).matches()
                 || path.endsWith("/plugins/install")
                 || path.endsWith("/plugins/local")
                 || path.endsWith("/world/import")

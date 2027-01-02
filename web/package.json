@@ -17,8 +17,7 @@
     "preview": "vite preview",
     "compat": "node scripts/compat-check.mjs && es-check es2020 'dist/assets/*.js' --module && es-check es5 ../src/main/resources/web-legacy/poll.js && node scripts/check-first-load.mjs && node --test test/entryGate.test.ts",
     "check:first-load": "node scripts/check-first-load.mjs",
-    "test:copy-text": "node --test test/copyText.test.ts",
-    "test:interleaved": "node --test test/interleavedTimeline.test.ts"
+    "test:copy-text": "node --test test/copyText.test.ts"
   },
   "browserslist": [
     "Firefox >= 115",
@@ -33,6 +32,7 @@
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@rc-component/qrcode": "^2.0.0",
+    "@tabler/icons-react": "3.65.0",
     "@types/js-yaml": "^4.0.9",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",

@@ -100,6 +100,7 @@ public final class BrandApiServlet extends HttpServlet {
     private final java.util.function.BooleanSupplier tlsActive;
     private final InstanceTerminal instanceTerminal;
     private final BrandPolicy policy;
+    private volatile org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager miniMaxWeb;
     private final Map<Brand, PathRef> brands = new EnumMap<>(Brand.class);
 
     private record PathRef(Path root, BrandInstanceManager manager) {
@@ -181,6 +182,26 @@ public final class BrandApiServlet extends HttpServlet {
                 LOG.warning("Could not migrate Studio instance " + instance.id() + " from "
                         + instance.version() + ": " + e.getMessage());
             }
+        }
+    }
+
+    /// Binds the MiniMax web workbench process manager so terminal opens, web
+    /// stops and instance lifecycle actions keep the two modes from sharing one
+    /// `.minimax` data directory at the same time.
+    public void setMiniMaxWeb(@Nullable org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager manager) {
+        this.miniMaxWeb = manager;
+    }
+
+    /// Closes the instance PTY terminal when its web runtime starts; used by the
+    /// MiniMax web process manager to honour non-coexistence on one HOME.
+    public boolean closeInstanceTerminal(String brandId, String instanceId) {
+        return instanceTerminal.close(brandId, instanceId);
+    }
+
+    private void stopMiniMaxWeb(String instanceId) {
+        org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager manager = miniMaxWeb;
+        if (manager != null) {
+            manager.stopQuietly(instanceId);
         }
     }
 
@@ -347,6 +368,10 @@ public final class BrandApiServlet extends HttpServlet {
             }
             if (segments.length == 3 && "endpoint".equals(segments[2]) && "GET".equals(request.getMethod())) {
                 endpoint(brand, ref, response, id);
+                return;
+            }
+            if (segments.length == 3 && "login".equals(segments[2]) && brand == Brand.CODEX) {
+                codexLogin(ref, request, response, id);
                 return;
             }
         }
@@ -833,7 +858,7 @@ public final class BrandApiServlet extends HttpServlet {
                 : BrandInstaller.Mode.FULL;
         if (installMode == BrandInstaller.Mode.TERMINAL_ONLY && !brand.supportsTerminalOnly()) {
             Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                    brand.id() + " has no terminal-only release; only pi-web does");
+                    brand.id() + " has no terminal-only release; only pi-web and codex do");
             return;
         }
         boolean sourceBuild = brand == Brand.OCTOP && policy.get(brand).sourceBuild();
@@ -1143,6 +1168,7 @@ public final class BrandApiServlet extends HttpServlet {
             // A TUI instance has no web process to stop; the terminal is what
             // holds the old release. Close it before the version record moves.
             instanceTerminal.close(brand.id(), id);
+            stopMiniMaxWeb(id);
         }
         if (touchesVersion && instance.versionLockedOrDefault()) {
             String requested = stringField(body, "version");
@@ -1275,6 +1301,11 @@ public final class BrandApiServlet extends HttpServlet {
             return;
         }
         instanceTerminal.close(brand.id(), id);
+        stopMiniMaxWeb(id);
+        if (brand == Brand.CODEX) {
+            // 未完成的设备码登录进程随实例一起回收。
+            org.jackhuang.hmcl.web.codex.CodexLoginManager.cancel(id);
+        }
         ref.manager().delete(id);
         BrandAccounts.forget(id);
         policy.reconcile(brand, ref.manager().list().stream().map(BrandInstance::id).toList());
@@ -1306,6 +1337,32 @@ public final class BrandApiServlet extends HttpServlet {
             Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no such instance");
             return;
         }
+        if (brand == Brand.MINIMAX) {
+            // MiniMax 的网页工作台是面板原生页（/minimax/<id>），由 MiniMaxAppServerManager
+            // 拉起实例的 mcode app-server，不走 BrandRuntime 的外部 Web 进程。
+            if (refuseDisabled(brand, id, response)) {
+                return;
+            }
+            if (miniMaxWeb == null) {
+                Json.error(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                        "MiniMax workbench runtime is unavailable");
+                return;
+            }
+            try {
+                miniMaxWeb.ensureStarted(id, null);
+            } catch (org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager.MiniMaxException e) {
+                Json.error(response, e.status(), e.getMessage());
+                return;
+            }
+            AuditLog.log(AuditLog.Channel.WEB, "brand.instance.launch", brand.id() + "/" + id,
+                    AuthFilter.selfDirected(request, brand.id(), id) ? "self_launch" : "success",
+                    actorOf(request), request.getRemoteAddr());
+            JsonObject body = new JsonObject();
+            body.addProperty("state", "running");
+            body.addProperty("url", minimaxWorkbenchUrl(id));
+            Json.write(response, body);
+            return;
+        }
         if (brand.isTui()) {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
                     "tui_only: " + brand.id()
@@ -1328,7 +1385,8 @@ public final class BrandApiServlet extends HttpServlet {
         }
         if (brand.supportsTerminalOnly() && !instance.webEnabledOrDefault()) {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
-                    "terminal_only: this instance runs the Pi terminal only; turn its web mode on first");
+                    "terminal_only: this instance runs the " + brand.id()
+                            + " terminal only; turn its web mode on first");
             return;
         }
         if (!hasWeb(brand, ref, instance.version())) {
@@ -1366,7 +1424,7 @@ public final class BrandApiServlet extends HttpServlet {
     /// embedded one. "Upgrade" therefore means: extract the new release (the
     /// install state is version + hash), repoint the instance manifest, and
     /// restart it if it was running. The instance's data directory is never
-    /// touched: studio.db, assets and provider keys stay where they were.
+    /// touched: studio.mv.db, assets and provider keys stay where they were.
     ///
     /// A failed extraction restarts the old release, so an upgrade attempt does
     /// not leave the instance down.
@@ -1477,6 +1535,7 @@ public final class BrandApiServlet extends HttpServlet {
         // would be a lie the next browser tab could still see.
         instanceTerminal.close(brand.id(), id);
         BrandRuntime.stop(id);
+        stopMiniMaxWeb(id);
         AuditLog.log(AuditLog.Channel.WEB, "brand.instance.stop", brand.id() + "/" + id,
                 AuthFilter.selfDirected(request, brand.id(), id) ? "self_stop" : "success",
                 actorOf(request), request.getRemoteAddr());
@@ -1621,7 +1680,10 @@ public final class BrandApiServlet extends HttpServlet {
             JsonObject body = instanceTerminal.open(request, id,
                     brand.terminalCoexistsWithWeb()
                             ? () -> { }
-                            : () -> BrandRuntime.stop(id),
+                            : () -> {
+                                BrandRuntime.stop(id);
+                                stopMiniMaxWeb(id);
+                            },
                     resume -> BrandAccounts.attach(brand, instance,
                             tui.target(packageDir, ref.manager().homeDirectory(instance),
                                     ref.manager().workspaceDirectory(instance), id, resume),
@@ -1692,6 +1754,12 @@ public final class BrandApiServlet extends HttpServlet {
         if (brand == Brand.PI_WEB && nativeAvailable(brand, instance)) {
             JsonObject body = new JsonObject();
             body.addProperty("url", nativeUrl(instance));
+            Json.write(response, body);
+            return;
+        }
+        if (brand == Brand.MINIMAX) {
+            JsonObject body = new JsonObject();
+            body.addProperty("url", minimaxWorkbenchUrl(id));
             Json.write(response, body);
             return;
         }
@@ -1778,6 +1846,61 @@ public final class BrandApiServlet extends HttpServlet {
         body.addProperty("key", endpoint.key());
         body.addProperty("running", endpoint.running());
         Json.write(response, body);
+    }
+
+    /// `GET/POST/DELETE /api/brands/codex/instances/<id>/login` — 不打开 TUI
+    /// 的每实例 Codex 登录：设备码流程（ChatGPT 账号，浏览器新标签完成授权）
+    /// 或 API key。凭据落在实例 `CODEX_HOME/auth.json`，同实例的 TUI 与 Web
+    /// 工作台共享；API key 只经子进程 stdin 传递，不落地、不回显。
+    private void codexLogin(PathRef ref, HttpServletRequest request, HttpServletResponse response, String id)
+            throws IOException {
+        BrandInstance instance = ref.manager().find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no such instance");
+            return;
+        }
+        Path home = ref.manager().homeDirectory(instance);
+        switch (request.getMethod()) {
+            case "GET" -> Json.writePreservingNulls(response,
+                    org.jackhuang.hmcl.web.codex.CodexLoginManager.status(id, home));
+            case "DELETE" -> {
+                org.jackhuang.hmcl.web.codex.CodexLoginManager.cancel(id);
+                Json.writePreservingNulls(response,
+                        org.jackhuang.hmcl.web.codex.CodexLoginManager.status(id, home));
+            }
+            case "POST" -> {
+                JsonObject body = body(request, response);
+                if (body == null) {
+                    return;
+                }
+                Path packageDir = BrandInstaller.packageDir(Brand.CODEX, ref.root(), instance.version());
+                if (packageDir == null) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            Brand.CODEX.sourceLabel() + " " + instance.version() + " is not installed");
+                    return;
+                }
+                String mode = stringField(body, "mode");
+                JsonObject result;
+                if ("api-key".equals(mode)) {
+                    String key = stringField(body, "key");
+                    if (key == null || key.isBlank()) {
+                        Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "missing API key");
+                        return;
+                    }
+                    result = org.jackhuang.hmcl.web.codex.CodexLoginManager
+                            .loginWithApiKey(id, packageDir, home, key.trim());
+                    AuditLog.log(AuditLog.Channel.WEB, "brand.instance.login", "codex/" + id,
+                            "api_key", actorOf(request), request.getRemoteAddr());
+                } else {
+                    result = org.jackhuang.hmcl.web.codex.CodexLoginManager
+                            .startDeviceLogin(id, packageDir, home);
+                    AuditLog.log(AuditLog.Channel.WEB, "brand.instance.login", "codex/" + id,
+                            "device", actorOf(request), request.getRemoteAddr());
+                }
+                Json.writePreservingNulls(response, result);
+            }
+            default -> Json.error(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, "method not allowed");
+        }
     }
 
     private void plugins(Brand brand, PathRef ref, HttpServletResponse response, String id)
@@ -2307,7 +2430,10 @@ public final class BrandApiServlet extends HttpServlet {
         }
         body.addProperty("lastPort", instance.lastPort());
         body.addProperty("createdAt", instance.createdAt());
-        body.addProperty("state", status.state().name().toLowerCase(java.util.Locale.ROOT));
+        boolean mmRunning = brand == Brand.MINIMAX && miniMaxWeb != null && miniMaxWeb.getRunning(instance.id()) != null;
+        body.addProperty("state", brand == Brand.MINIMAX
+                ? (mmRunning ? "running" : "stopped")
+                : status.state().name().toLowerCase(java.util.Locale.ROOT));
         body.addProperty("disabled",
                 policyEntry.singleInstance() && !instance.id().equals(policyEntry.survivor()));
         // Hermes' web mode and its terminal are exclusive; the UI asks before a
@@ -2315,11 +2441,17 @@ public final class BrandApiServlet extends HttpServlet {
         // that never opened a terminal still has to know one is running).
         boolean terminalOpen = instanceTerminal.isOpen(brand.id(), instance.id());
         body.addProperty("terminalOpen", terminalOpen);
-        if (status.error() != null) {
+        if (status.error() != null && brand != Brand.MINIMAX) {
             body.addProperty("error", status.error());
         }
-        if (status.state() == BrandRuntime.State.RUNNING) {
+        if (status.state() == BrandRuntime.State.RUNNING && brand != Brand.MINIMAX) {
             body.addProperty("url", openUrl(brand, instance, request));
+        }
+        if (brand == Brand.MINIMAX) {
+            body.addProperty("nativeUrl", minimaxWorkbenchUrl(instance.id()));
+            if (mmRunning) {
+                body.addProperty("url", minimaxWorkbenchUrl(instance.id()));
+            }
         }
         if (brand == Brand.PI_WEB) {
             boolean available = nativeAvailable(brand, instance);
@@ -2385,6 +2517,12 @@ public final class BrandApiServlet extends HttpServlet {
                 .resolve("node_modules")
                 .resolve(Brand.PI_SDK_PACKAGE)
                 .resolve("dist/bundle/cli.js"));
+    }
+
+    /// `/minimax/<id>` for this instance, mount-aware.
+    private String minimaxWorkbenchUrl(String id) {
+        String base = config.basePath == null ? "" : config.basePath.replaceAll("/+$", "");
+        return base + "/minimax/" + id;
     }
 
     /// `/pi/<id>` for this instance, mount-aware.

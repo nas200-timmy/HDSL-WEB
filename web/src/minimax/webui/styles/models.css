@@ -1,0 +1,250 @@
+/* Ported from mcode-webui/minimax-code (MIT) — see ../UPSTREAM.md. Selectors are upstream's, scoped under .mm-root and taken out of @layer so the workbench's own rules cannot outrank them.
+   Upstream comments are stripped; read them in the upstream file. */
+
+.mm-root .webui-model-selector{
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--spacing_6);
+  }
+.mm-root .webui-model-selector > .webui-dropdown:first-child{
+    min-width: 0;
+    max-width: 232px;
+  }
+.mm-root .webui-model-selector > .webui-dropdown:last-child{ flex: none; }
+.mm-root .webui-model-effort-trigger{
+    display: inline-flex;
+    min-width: 0;
+    height: 34px;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    overflow: hidden;
+    border-radius: var(--radius_full);
+    background: transparent;
+    padding: 0 var(--spacing_8);
+    color: var(--text_label_accent_default);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+.mm-root .webui-model-effort-trigger:hover:not(:disabled){
+    background: var(--bg_grouped_tertiary);
+  }
+.mm-root .webui-model-selector .webui-model-effort-trigger:focus-visible{
+    outline: none;
+  }
+.mm-root .webui-model-effort-trigger[data-ultra="true"]{
+    color: var(--purple_500);
+  }
+.mm-root .dark .webui-model-effort-trigger[data-ultra="true"]{
+    color: var(--purple_300);
+  }
+.mm-root .webui-model-effort-trigger:disabled{
+    cursor: default;
+    opacity: 0.48;
+  }
+.mm-root .webui-model-effort-trigger-icon{
+    flex: none;
+  }
+.mm-root .webui-model-menu{
+    display: flex;
+    width: min(368px, calc(100vw - 24px));
+    max-height: min(600px, calc(100dvh - 120px));
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: var(--radius_20);
+    padding: 0;
+  }
+.mm-root .webui-model-menu--effort{
+    width: min(352px, calc(100vw - 24px));
+  }
+.mm-root .webui-model-popup{
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+  }
+.mm-root .webui-model-effort-panel{
+    padding: 16px 17px;
+  }
+.mm-root .webui-model-effort-head{
+    position: relative;
+    display: flex;
+    min-height: 24px;
+    align-items: center;
+    justify-content: center;
+  }
+.mm-root .webui-model-effort-bolt{
+    position: absolute;
+    left: 0;
+    color: var(--icon_default_tertiary);
+  }
+.mm-root .webui-model-effort-level{
+    color: var(--text_label_accent_default);
+    font-size: 18px;
+    font-weight: 500;
+    line-height: 24px;
+  }
+.mm-root .webui-model-effort-level[data-ultra="true"]{
+    color: var(--purple_500);
+  }
+.mm-root .dark .webui-model-effort-level[data-ultra="true"]{
+    color: var(--purple_300);
+  }
+.mm-root .webui-model-effort-reset{
+    position: absolute;
+    right: 0;
+    color: var(--icon_default_secondary);
+  }
+.mm-root .webui-model-effort-sublevel{
+    display: flex;
+    min-height: 21px;
+    align-items: center;
+    justify-content: center;
+    margin: 4px 0 0;
+    color: var(--text_default_secondary);
+    font-size: 14px;
+    line-height: 21px;
+  }
+.mm-root .webui-model-effort-model, .mm-root .webui-model-effort-warning{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    text-align: center;
+    white-space: nowrap;
+  }
+.mm-root .webui-model-effort-unavailable{
+    margin: 6px 0 0;
+    color: var(--text_label_danger_secondary_default);
+    font-size: 12px;
+    line-height: 16px;
+    text-align: center;
+  }
+.mm-root .webui-model-effort-slider{
+    margin-top: 10px;
+  }
+.mm-root .webui-model-effort-rail{
+    position: relative;
+    container-type: inline-size;
+    height: var(--spacing_40);
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+  }
+.mm-root .webui-model-effort-rail > *{
+    pointer-events: none;
+  }
+.mm-root .webui-model-effort-slider[data-binary="true"] .webui-model-effort-rail{
+    width: min(320px, 100%);
+    margin-inline: auto;
+  }
+.mm-root .webui-model-effort-track{
+    position: absolute;
+    inset: 3px 1px;
+    overflow: hidden;
+    border-radius: 20px;
+    background: rgba(23, 23, 23, 0.09);
+    background: color-mix(in srgb, var(--text_default_primary) 9%, var(--bg_default_primary));
+    box-shadow: inset 0 0 0 1px var(--opacity_black_1_8);
+  }
+.mm-root .webui-model-effort-fill{
+    position: absolute;
+    inset: 3px auto 3px 1px;
+    overflow: hidden;
+    border-radius: 20px 0 0 20px;
+    background: #098df7;
+  }
+.mm-root .webui-model-effort-ultra-fill{
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: calc(100cqi - 2px);
+    background:
+      radial-gradient(ellipse 45% 270% at 51% 136%, #bf80ff87, transparent 85%),
+      linear-gradient(105deg, #1263f5 1%, #4848f4 20%, #8271ff 37%, #a461ff 61%, #9461fd 77%, #6747ff 97%);
+    opacity: 0;
+  }
+.mm-root .webui-model-effort-ultra-fill[data-ultra="true"]{
+    opacity: 1;
+  }
+.mm-root .webui-model-effort-star{
+    position: absolute;
+    border-radius: var(--radius_full);
+    background: #ffffff;
+    box-shadow: 0 0 4px #fff9;
+    transform: translate(-50%, -50%);
+    opacity: 0.75;
+  }
+.mm-root .webui-model-effort-dot{
+    position: absolute;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    transform: translate(-50%, -50%);
+    border-radius: var(--radius_full);
+    background: #aeb0b5;
+  }
+.mm-root .webui-model-effort-dot[data-passed="true"]{
+    background: var(--opacity_white_0_50);
+  }
+.mm-root .webui-model-effort-slider[data-ultra="true"] .webui-model-effort-dot{
+    opacity: 0;
+  }
+.mm-root .webui-model-effort-thumb{
+    position: absolute;
+    top: 50%;
+    width: 38px;
+    height: 38px;
+    transform: translate(-50%, -50%);
+    border-radius: var(--radius_full);
+    background: white;
+    box-shadow:
+      0 1px 4px var(--shadow_default),
+      0 0 0 1px var(--opacity_black_1_8);
+    cursor: grab;
+  }
+.mm-root .webui-model-effort-rail:active .webui-model-effort-thumb{
+    cursor: grabbing;
+  }
+.mm-root .webui-model-effort-range{
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+.mm-root .webui-model-effort-rail:focus-within{
+    outline: 2px solid var(--border_accent);
+    outline-offset: 4px;
+    border-radius: 24px;
+  }
+.mm-root .webui-model-effort-slider[data-disabled="true"]{
+    opacity: 0.55;
+    pointer-events: none;
+  }
+.mm-root .webui-model-effort-slider[data-disabled="true"] .webui-model-effort-fill{
+    display: none;
+  }
+.mm-root .webui-model-effort-slider[data-disabled="true"] .webui-model-effort-rail, .mm-root .webui-model-effort-slider[data-disabled="true"] .webui-model-effort-range{
+    cursor: default;
+  }
+@media (max-height: 760px){.mm-root .webui-model-menu{
+      max-height: min(540px, calc(100dvh - 100px));
+    }
+.mm-root .webui-model-effort-panel{
+      padding: 10px 19px 13px;
+    }
+.mm-root .webui-model-effort-sublevel{
+      margin-top: 1px;
+    }}
+@media (max-width: 760px){.mm-root .webui-model-menu{
+      width: min(375px, calc(100vw - 24px));
+      max-height: min(560px, calc(100dvh - 140px));
+    }
+.mm-root .webui-model-menu--effort{
+      width: min(375px, calc(100vw - 24px));
+    }}

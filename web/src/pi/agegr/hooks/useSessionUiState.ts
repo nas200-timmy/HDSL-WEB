@@ -12,8 +12,7 @@ import {
   type SessionUiStateRequest,
 } from "../lib/session-ui-state-shared";
 import { errorMessage } from "../lib/errors";
-
-const SESSION_UI_STATE_URL = "/api/sessions/ui-state";
+import { fetchWithEarlyRead, SESSION_UI_STATE_URL } from "../lib/early-reads";
 
 /**
  * Same-origin tabs of this browser hear a landed write at once (only the new
@@ -123,7 +122,7 @@ export function useSessionUiState(): SessionUiStateApi {
     const loadId = ++loadIdRef.current;
     refreshInFlightRef.current = loadId;
     try {
-      const response = await fetch(SESSION_UI_STATE_URL, { cache: "no-store" });
+      const response = await fetchWithEarlyRead(SESSION_UI_STATE_URL, { cache: "no-store" });
       const next = await readState(response);
       if (loadId !== loadIdRef.current) return;
       adoptServerState(next);

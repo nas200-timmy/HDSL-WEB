@@ -1,6 +1,23 @@
 // @ts-nocheck -- vendored agegr/pi-web React 19 sources compiled by Vite under panel React 18.
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ProviderCredentialType, ProviderListingInput } from "./provider-listing";
+import { isRecord } from "./is-record";
+import { readModelsConfig } from "./models-config-store";
+
+/** The providers whose models.json entry sets an `apiKey`: a literal, a `!command` or a variable. */
+function providersWithModelsJsonKey(): Set<string> {
+  try {
+    const { providers } = readModelsConfig();
+    if (!isRecord(providers)) return new Set();
+    return new Set(Object.keys(providers).filter((id) => {
+      const entry = providers[id];
+      return isRecord(entry) && typeof entry.apiKey === "string" && entry.apiKey !== "";
+    }));
+  } catch {
+    // The panel reports an unreadable models.json itself.
+    return new Set();
+  }
+}
 
 /**
  * Adapter between `ModelRuntime` and the pure listing helpers in
@@ -10,6 +27,7 @@ export async function collectProviderListingInputs(
   modelRuntime: ModelRuntime,
 ): Promise<ProviderListingInput[]> {
   const models = modelRuntime.getModels();
+  const modelsJsonKeys = providersWithModelsJsonKey();
 
   const credentialTypes = new Map<string, ProviderCredentialType>();
   try {
@@ -33,6 +51,7 @@ export async function collectProviderListingInputs(
     ...(credentialTypes.has(provider.id)
       ? { credentialType: credentialTypes.get(provider.id) }
       : {}),
+    ...(modelsJsonKeys.has(provider.id) ? { hasModelsJsonKey: true } : {}),
     modelCount: models.filter((model) => model.provider === provider.id).length,
   }));
 }

@@ -38,7 +38,11 @@ public final class BackgroundTasks {
         public final @Nullable String agentId;
         public final @Nullable String subagentType;
         public final @Nullable String parentToolCallId;
-        public final boolean detached;
+        /// Owner sub-agent id when a shell background task was started BY a
+        /// sub-agent (so cancelling/handover of that sub-agent can clean up its
+        /// own background processes without touching the parent's tasks).
+        public volatile @Nullable String ownerAgentId;
+        public volatile boolean detached;
         public volatile long startedAt = System.currentTimeMillis();
         public volatile long finishedAt;
         public volatile String status = "running";
@@ -104,11 +108,7 @@ public final class BackgroundTasks {
         pb.directory(cwd.toFile());
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
-        env.clear();
-        env.put("PATH", HostPlatform.defaultPath());
-        env.put("HOME", cwd.toString());
-        env.put("LANG", "C.UTF-8");
-        env.put("HDSL_DATA", cwd.toString());
+        org.hdsl.rescue.tool.RunCommandTool.applyShellEnvironment(env, cwd.toString(), cwd.toString());
         if (ctx != null) ctx.prepareChildEnvironment(env);
         task.process = pb.start();
         task.stdin = task.process.getOutputStream();
@@ -424,6 +424,8 @@ public final class BackgroundTasks {
             if (t.description != null) o.addProperty("description", t.description);
             else if (t.command != null) o.addProperty("command",
                     t.command.length() > 120 ? t.command.substring(0, 120) + "…" : t.command);
+            if (t.agentId != null) o.addProperty("agentId", t.agentId);
+            if (t.ownerAgentId != null) o.addProperty("ownerAgentId", t.ownerAgentId);
             if (!"running".equals(t.status)) o.addProperty("exitCode", t.exitCode);
             arr.add(o);
         }
@@ -439,6 +441,7 @@ public final class BackgroundTasks {
             o.addProperty("command", t.command);
             if (t.description != null) o.addProperty("description", t.description);
             if (t.agentId != null) o.addProperty("agentId", t.agentId);
+            if (t.ownerAgentId != null) o.addProperty("ownerAgentId", t.ownerAgentId);
             if (t.subagentType != null) o.addProperty("subagentType", t.subagentType);
             if (t.parentToolCallId != null) o.addProperty("callId", t.parentToolCallId);
             o.addProperty("detached", t.detached);
@@ -525,6 +528,20 @@ public final class BackgroundTasks {
         }
     }
 
+    /// Stops every still-running shell/worker task started by one sub-agent.
+    /// Returns the ids that were stopped.
+    public List<String> stopOwnedBy(String ownerAgentId) {
+        List<String> stopped = new ArrayList<>();
+        if (ownerAgentId == null || ownerAgentId.isBlank()) return stopped;
+        for (Task t : tasks.values()) {
+            if ("running".equals(t.status) && !"agent".equals(t.kind)
+                    && ownerAgentId.equals(t.ownerAgentId)) {
+                if (stop(t.id)) stopped.add(t.id);
+            }
+        }
+        return stopped;
+    }
+
     private static void destroy(Task t) {
         Process p = t.process;
         if (p == null) {
@@ -543,16 +560,8 @@ public final class BackgroundTasks {
     }
 
     static List<String> shellArgv(String command) {
-        for (String candidate : List.of("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")) {
-            if (Files.isExecutable(Path.of(candidate))) {
-                return List.of(candidate, "-c", command);
-            }
-        }
-        for (String candidate : List.of("/bin/busybox", "/usr/bin/busybox")) {
-            if (Files.isExecutable(Path.of(candidate))) {
-                return List.of(candidate, "sh", "-c", command);
-            }
-        }
-        return List.of(command.trim().split("\\s+"));
+        // Reuse RunCommandTool's shell resolution (POSIX bash/sh/busybox, Windows pwsh/powershell/cmd)
+        // instead of splitting on whitespace when /bin/bash is absent on Windows.
+        return org.hdsl.rescue.tool.RunCommandTool.shellCommandArgv(command);
     }
 }

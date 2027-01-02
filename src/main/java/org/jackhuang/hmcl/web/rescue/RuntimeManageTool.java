@@ -186,7 +186,7 @@ final class RuntimeManageTool implements Tool {
         JsonObject system = new JsonObject();
         String pathEnv = System.getenv("PATH");
         system.addProperty("PATH", pathEnv == null ? "" : pathEnv);
-        for (String bin : List.of("node", "npm", "pnpm", "java", "python3")) {
+        for (String bin : List.of("node", "npm", "pnpm", "java", "python3", "python")) {
             system.addProperty(bin, probePath(bin));
         }
         out.add("system", system);
@@ -199,14 +199,15 @@ final class RuntimeManageTool implements Tool {
             try (var stream = Files.list(managedRoot)) {
                 for (Path dir : stream.filter(Files::isDirectory).sorted(java.util.Comparator.reverseOrder()).toList()) {
                     String version = dir.getFileName().toString();
-                    Path nodeBin = dir.resolve("bin/node");
-                    Path pnpmBin = dir.resolve("bin/pnpm");
-                    if (!Files.isRegularFile(nodeBin) || version.startsWith(".")) continue;
+                    var layout = org.jackhuang.hmcl.dsh.RuntimeLayout.CURRENT;
+                    Path nodeBin = layout.node(dir);
+                    Path pnpmBin = layout.pnpm(dir);
+                    if (!layout.isUsable(dir) || version.startsWith(".")) continue;
                     JsonObject item = new JsonObject();
                     item.addProperty("version", version);
                     item.addProperty("node", nodeBin.toString());
-                    item.addProperty("pnpm", Files.isExecutable(pnpmBin) ? pnpmBin.toString() : "");
-                    item.addProperty("usable", Files.isExecutable(nodeBin));
+                    item.addProperty("pnpm", isStartableFile(pnpmBin) ? pnpmBin.toString() : "");
+                    item.addProperty("usable", isStartableFile(nodeBin));
                     item.addProperty("default", env != null && env.isPinnedAsDefault(version));
                     item.addProperty("lastGood", env != null && env.isLastGood(version));
                     JsonArray usedBy = new JsonArray();
@@ -225,10 +226,18 @@ final class RuntimeManageTool implements Tool {
         out.add("managedNode", arr);
 
         JsonArray other = new JsonArray();
-        addOtherCandidates(other, "java", dataDir.resolve("minecraft/java"), "bin/java");
-        addOtherCandidates(other, "python", dataDir.resolve("toolchains/python"), "bin/python3");
+        boolean win = org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
+                == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS;
+        addOtherCandidates(other, "java", dataDir.resolve("minecraft/java"), win ? "bin/java.exe" : "bin/java");
+        addOtherCandidates(other, "python", dataDir.resolve("toolchains/python"), win ? "python.exe" : "bin/python3");
         out.add("otherManagedPaths", other);
         return out;
+    }
+
+    private static boolean isStartableFile(Path p) {
+        if (!Files.isRegularFile(p)) return false;
+        return org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
+                == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS || Files.isExecutable(p);
     }
 
     private static void addOtherCandidates(JsonArray target, String name, Path root, String relBin) {
@@ -236,7 +245,7 @@ final class RuntimeManageTool implements Tool {
         try (var stream = Files.list(root)) {
             for (Path dir : stream.filter(Files::isDirectory).sorted().toList()) {
                 Path bin = dir.resolve(relBin).normalize();
-                if (Files.isExecutable(bin)) {
+                if (isStartableFile(bin)) {
                     JsonObject o = new JsonObject();
                     o.addProperty("type", name);
                     o.addProperty("bin", bin.toString());
@@ -476,14 +485,8 @@ final class RuntimeManageTool implements Tool {
     }
 
     private static String probePath(String bin) {
-        String pathEnv = System.getenv("PATH");
-        if (pathEnv == null) return "未找到";
-        for (String dir : pathEnv.split(java.io.File.pathSeparator)) {
-            if (dir == null || dir.isBlank()) continue;
-            Path p = Path.of(dir, bin);
-            if (Files.isExecutable(p) && !Files.isDirectory(p)) return p.toString();
-        }
-        return "未找到";
+        var resolved = org.jackhuang.hmcl.util.platform.Executables.resolve(bin);
+        return resolved.map(Path::toString).orElse("未找到");
     }
 
     private static String normalizeVersion(@Nullable String raw) {

@@ -365,7 +365,8 @@ public final class BrandCatalog {
     }
 
     private static boolean usable(@Nullable Entry entry, Brand brand, long now) {
-        if (entry == null || entry.fetchedAt() <= 0) {
+        if (entry == null || entry.fetchedAt() <= 0 || entry.versions().isEmpty()) {
+            // 拉取或解析失败留下的空快照不能当成可用缓存，否则一次失败会挡掉整个 TTL。
             return false;
         }
         // Older builds cached @chainingintention/pi-web-cn tags (2.202611.x);
@@ -583,6 +584,7 @@ public final class BrandCatalog {
             }
             return new Snapshot(List.copyOf(clean), latest, System.currentTimeMillis());
         } catch (RuntimeException e) {
+            LOG.warning("Could not parse npm version document", e);
             return new Snapshot(List.of(), "", System.currentTimeMillis());
         }
     }
@@ -1045,6 +1047,7 @@ public final class BrandCatalog {
             return new Snapshot(List.copyOf(clean), clean.isEmpty() ? "" : clean.get(0),
                     System.currentTimeMillis());
         } catch (RuntimeException e) {
+            LOG.warning("Could not parse GitHub tag list (prefix " + tagPrefix + ")", e);
             return new Snapshot(List.of(), "", System.currentTimeMillis());
         }
     }
@@ -1077,10 +1080,9 @@ public final class BrandCatalog {
         while (ri < right.length() && Character.isDigit(right.charAt(ri))) {
             ri++;
         }
-        int ln = li == 0 ? 0 : Integer.parseInt(left.substring(0, li));
-        int rn = ri == 0 ? 0 : Integer.parseInt(right.substring(0, ri));
-        if (ln != rn) {
-            return Integer.compare(ln, rn);
+        int numericCmp = compareDigits(left.substring(0, li), right.substring(0, ri));
+        if (numericCmp != 0) {
+            return numericCmp;
         }
         String ls = left.substring(li);
         String rs = right.substring(ri);
@@ -1088,6 +1090,30 @@ public final class BrandCatalog {
             return ls.isEmpty() && rs.isEmpty() ? 0 : ls.isEmpty() ? 1 : -1;
         }
         return compareSuffix(ls, rs);
+    }
+
+    private static int compareDigits(String left, String right) {
+        int i = 0;
+        while (i < left.length() && left.charAt(i) == '0') {
+            i++;
+        }
+        int j = 0;
+        while (j < right.length() && right.charAt(j) == '0') {
+            j++;
+        }
+        int ln = left.length() - i;
+        int rn = right.length() - j;
+        if (ln != rn) {
+            return Integer.compare(ln, rn);
+        }
+        for (int k = 0; k < ln; k++) {
+            char a = left.charAt(i + k);
+            char b = right.charAt(j + k);
+            if (a != b) {
+                return Character.compare(a, b);
+            }
+        }
+        return 0;
     }
 
     /// Natural order for beta suffixes: letter runs compare by character, digit
@@ -1107,10 +1133,9 @@ public final class BrandCatalog {
                 while (j < right.length() && Character.isDigit(right.charAt(j))) {
                     j++;
                 }
-                int x = Integer.parseInt(left.substring(si, i));
-                int y = Integer.parseInt(right.substring(sj, j));
-                if (x != y) {
-                    return Integer.compare(x, y);
+                int dc = compareDigits(left.substring(si, i), right.substring(sj, j));
+                if (dc != 0) {
+                    return dc;
                 }
             } else {
                 if (lc != rc) {

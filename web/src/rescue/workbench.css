@@ -2331,11 +2331,10 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   background: var(--monet-surface-container);
 }
 .rw-root .studio-think-body {
-  margin: 2px 0 4px 16px;
-  padding: 3px 0 3px 10px;
+  margin: 4px 0 6px 10px;
+  padding: 8px 12px 8px 12px;
   border-left: 2px solid var(--monet-outline-variant);
-  border-radius: 0;
-  background: transparent;
+  border-radius: 6px;
   font-size: 12.5px;
   line-height: 1.65;
   color: var(--monet-on-surface-variant);
@@ -3392,11 +3391,14 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   background-attachment: fixed !important;
 }
 .rw-root.rw-wallpaper-on .studio-toolgroup-head,
-.rw-root.rw-wallpaper-on .studio-think-head {
+.rw-root.rw-wallpaper-on .studio-think-head,
+.rw-root.rw-wallpaper-on .studio-toolrow-head {
   width: fit-content;
   max-width: 100%;
-  padding: 2px 10px !important;
-  background: color-mix(in srgb, var(--monet-surface-container-lowest) calc(var(--rw-card-fill-alpha, 0.4) * 180%), transparent) !important;
+  padding: 2px 8px !important;
+  background: color-mix(in srgb, var(--monet-surface-container-lowest) 84%, transparent) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border-radius: 6px !important;
 }
 
@@ -3609,4 +3611,376 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   }
   .rw-root .ssh-status-bar-item { flex: none; }
   .rw-root .ssh-status-bar-link { flex: none; margin-left: auto; }
+}
+
+/* ---------------- 外部接入（RescueExternalPanel） ---------------- */
+.rw-modal-external .rescue-settings-tabs { margin-bottom: 12px; }
+.rwx-panel { display: flex; flex-direction: column; gap: 14px; font-size: 13px; color: var(--monet-on-surface); }
+.rwx-panel .rw-auth-card-block { background: var(--monet-surface-container-lowest); border: 1px solid var(--monet-outline-variant); border-radius: 10px; padding: 14px 16px; }
+.rwx-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 8px; background: var(--monet-surface-container-low); }
+.rwx-toolbar-text { flex: 1; min-width: 260px; font-size: 12px; color: var(--monet-on-surface-variant); line-height: 1.6; }
+.rwx-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rwx-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.rwx-mono, .rwx-pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.rwx-muted { color: var(--monet-on-surface-variant); font-size: 12px; line-height: 1.6; word-break: break-all; }
+.rwx-secret-box { border-color: color-mix(in srgb, var(--monet-tertiary, #b26a00) 55%, var(--monet-outline-variant)) !important; background: color-mix(in srgb, var(--monet-tertiary-container, #ffdfa0) 30%, var(--monet-surface-container-lowest)) !important; }
+.rwx-secret-title { font-size: 15px; font-weight: 700; color: var(--monet-error); }
+.rwx-secret-value { display: block; font-size: 16px; font-weight: 700; padding: 12px; border-radius: 8px; background: var(--monet-surface-container); word-break: break-all; user-select: all; }
+.rwx-check-row { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.rwx-form { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 8px; background: var(--monet-surface-container-low); }
+.rwx-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.rwx-form-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.rwx-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--monet-on-surface-variant); }
+.rwx-field .input { width: 100%; box-sizing: border-box; }
+.rwx-panel textarea.input { resize: vertical; }
+.rwx-token-list { display: flex; flex-direction: column; gap: 8px; }
+.rwx-token-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--monet-outline-variant); }
+.rwx-token-row.revoked { opacity: 0.62; }
+.rwx-token-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.rwx-token-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 2px; }
+.rwx-tier.tier-diagnose { background: #dcfce7; color: #15803d; }
+.rwx-tier.tier-readonly { background: #dbeafe; color: #1d4ed8; }
+.rwx-tier.tier-execute { background: #ffedd5; color: #c2410c; }
+.rwx-tier.tier-propose { background: #f3e8ff; color: #7e22ce; }
+.rwx-status.status-running, .rwx-status.status-completed { background: #dcfce7; color: #15803d; }
+.rwx-status.status-failed { background: #fee2e2; color: #b91c1c; }
+.rwx-status.status-blocked { background: #ffedd5; color: #c2410c; }
+.rwx-status.status-queued, .rwx-status.status-cancelled { background: var(--monet-surface-container); color: var(--monet-on-surface-variant); }
+.rwx-spinner { width: 8px; height: 8px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: rwx-spin 0.8s linear infinite; }
+@keyframes rwx-spin { to { transform: rotate(360deg); } }
+.rwx-table-wrap { overflow-x: auto; }
+.rwx-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rwx-table th, .rwx-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--monet-outline-variant); white-space: nowrap; vertical-align: middle; }
+.rwx-table th { color: var(--monet-on-surface-variant); font-weight: 600; }
+.rwx-task-tr { cursor: pointer; }
+.rwx-task-tr:hover { background: var(--monet-surface-container-low); }
+.rwx-ellipsis { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.rwx-guard-warn { color: #c2410c; font-weight: 700; background: #ffedd5; border-radius: 999px; padding: 1px 7px; }
+.rwx-detail-tr td { white-space: normal; background: var(--monet-surface-container-low); line-height: 1.7; }
+.rwx-pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--monet-surface-container); font-size: 11.5px; line-height: 1.55; overflow-x: auto; white-space: pre; user-select: all; }
+.rwx-example-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 12.5px; margin-top: 4px; }
+.rwx-panel .btn-text.danger { color: var(--monet-error); }
+@media (max-width: 860px) {
+  .rwx-form-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rwx-form-grid { grid-template-columns: 1fr; }
+}
+
+/* ---------------- 移动端正文行内代码断行与输入栏两行布局统一修复 ---------------- */
+/* 长路径/长英文代码 token 不再把气泡撑破向右溢出，内部代码块各自横向滚动 */
+.rw-root .studio-timeline-prose,
+.rw-root .chat-markdown {
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+  min-width: 0 !important;
+}
+.rw-root .chat-markdown :not(pre) > code {
+  white-space: normal !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+@media (max-width: 768px) {
+  /* 覆盖此前多组互相冲突的 flex-wrap / width:100% 规则，固定为干净的两行 */
+  .rw-root .rescue-chat-composer .chat-composer-bar {
+    display: flex !important;
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    padding: 6px 0 0 !important;
+    margin: 6px 0 0 !important;
+  }
+  /* 第一行：[+] [完全自动 v] [思考·默认 v] ................ (上下文环) */
+  .rw-root .rescue-chat-composer .rescue-bar-primary {
+    order: 1 !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+    gap: 5px !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .studio-composer-tools {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .rw-mode-wrap {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .rw-mode-btn {
+    max-width: 98px !important;
+    font-size: 11.5px !important;
+    white-space: nowrap !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .rescue-thinking-field {
+    flex: 0 1 auto !important;
+    max-width: 86px !important;
+    min-width: 0 !important;
+  }
+  /* primary 里在 ContextMeter 之前的 spacer 负责把圆环推到最右 */
+  .rw-root .rescue-chat-composer .rescue-bar-primary .studio-composer-spacer {
+    display: block !important;
+    flex: 1 1 auto !important;
+    width: auto !important;
+    min-width: 4px !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .context-meter {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    max-width: none !important;
+    margin-left: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary .context-meter-text {
+    display: none !important;
+  }
+
+  /* 第二行：[k3.2-flash v （撑满整行）] [发送/停止] */
+  .rw-root .rescue-chat-composer .rescue-bar-secondary {
+    order: 2 !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: stretch !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+    gap: 8px !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rescue-model-field {
+    flex: 1 1 auto !important;
+    width: auto !important;
+    max-width: none !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rescue-model-field > span:first-child {
+    display: none !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .chat-model-button {
+    display: flex !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    height: 34px !important;
+    border: 1px solid var(--monet-outline-variant) !important;
+    border-radius: 8px !important;
+    padding: 0 8px !important;
+    box-sizing: border-box !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .chat-model-button-label {
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+  /* 去掉 secondary 里的弹性 spacer，避免抢走模型框宽度 */
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rw-model-spacer {
+    display: none !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .rescue-send-btn,
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .studio-send,
+  .rw-root .rescue-chat-composer .rescue-bar-secondary .studio-stop {
+    flex: 0 0 auto !important;
+    min-width: 40px !important;
+  }
+}
+
+/* 服务端注入的外部无头调用信封：与用户气泡分开，只能由 origin 元数据触发。 */
+.rw-root .rw-server-envelope {
+  width: min(100%, 920px);
+  margin: 0 0 8px auto;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 119, 6, 0.55);
+  border-left: 4px solid #d97706;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.10);
+}
+.rw-root .rw-server-envelope-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--monet-primary);
+  margin-bottom: 4px;
+}
+.rw-root .rw-server-envelope-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--monet-on-surface-variant);
+}
+
+/* ---------------- 密钥 / 私钥防窥与气泡胶囊 ---------------- */
+.rw-root .rw-secret-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: baseline;
+  margin: 0 2px;
+  padding: 0 5px 0 6px;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.rw-root .rw-secret-chip.is-revealed {
+  white-space: normal;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+/* 用户气泡底色较深/有色时，胶囊用半透明白底深字保证高对比；暗色主题下跟随浅色 */
+.rw-root .chat-msg.user .rw-secret-chip {
+  background: rgba(255, 255, 255, 0.92);
+  color: #1f2937;
+  border-color: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.rw-root .rw-secret-badge {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.85;
+  flex: 0 0 auto;
+}
+.rw-root .rw-secret-mask,
+.rw-root .rw-secret-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+.rw-root .rw-secret-value { user-select: text; }
+.rw-root .rw-secret-eye,
+.rw-root .rw-secret-copy {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.8;
+  line-height: 1.4;
+}
+.rw-root .rw-secret-eye:hover,
+.rw-root .rw-secret-copy:hover { opacity: 1; }
+.rw-root .chat-msg.user .chat-msg-body .chat-bubble {
+  width: fit-content;
+  max-width: min(82%, 860px);
+}
+.rw-root .chat-msg.user .chat-msg-body .rw-user-prompt {
+  width: 100%;
+  margin-left: 0;
+  margin-right: 0;
+}
+.rw-root .chat-msg.user .chat-bubble .chat-markdown p:first-child { margin-top: 0; }
+.rw-root .chat-msg.user .chat-bubble .chat-markdown p:last-child { margin-bottom: 0; }
+
+.rw-root .rescue-composer-input-wrap { position: relative; }
+.rw-root textarea.chat-input.rescue-composer-input.is-secret-masked {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  caret-color: var(--monet-primary) !important;
+}
+.rw-root textarea.chat-input.rescue-composer-input.is-secret-masked::selection {
+  background: rgba(120, 120, 120, 0.25) !important;
+}
+.rw-root .rescue-composer-input-wrap .rescue-input-secret-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  color: var(--monet-on-surface) !important;
+  background: transparent;
+  border-radius: 0;
+  z-index: 2;
+}
+.rw-root .rescue-input-secret-overlay .rw-input-secret-blur {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  background-color: color-mix(in srgb, var(--monet-on-surface) 28%, var(--monet-surface-container-lowest)) !important;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.rw-root .rw-input-secret-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 4px;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+}
+.rw-root .rw-input-secret-toggle {
+  font-size: 12px;
+  padding: 0 6px;
+  min-height: 24px;
+}
+
+.rw-root .rw-staged-inject-all {
+  height: 26px !important;
+  font-size: 12px !important;
+  padding: 0 10px !important;
+}
+.rw-root .rw-staged-hint { flex: 1 1 auto; text-align: right; }
+.rw-root .rw-staged-inject-one {
+  height: 24px !important;
+  font-size: 11.5px !important;
+  padding: 0 6px !important;
+  color: var(--monet-primary) !important;
+}
+
+.rw-root .chat-msg.user .chat-bubble,
+.rw-root .chat-msg.user .chat-bubble .rw-user-prompt,
+.rw-root .chat-msg.user .chat-bubble .chat-markdown,
+.rw-root .chat-msg.user .chat-bubble .chat-markdown p,
+.rw-root .chat-msg.user .chat-bubble .chat-markdown li,
+.rw-root .chat-msg.user .chat-bubble > span {
+  text-align: left !important;
+}
+.rw-root .studio-shell .chat-msg.user .chat-msg-body,
+.rw-root .chat-msg.user .chat-msg-body {
+  width: auto !important;
+  max-width: min(82%, 860px) !important;
+  align-items: flex-end !important;
+}
+.rw-root .studio-shell .chat-msg.user .chat-msg-body .chat-bubble,
+.rw-root .chat-msg.user .chat-msg-body .chat-bubble {
+  width: fit-content !important;
+  max-width: 100% !important;
+  margin-left: 0 !important;
+}
+
+.rw-root.rw-wallpaper-on .studio-think-body {
+  background: color-mix(in srgb, var(--monet-surface-container-lowest) 84%, transparent) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.rw-root .studio-toolgroup-body {
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.rw-root.rw-wallpaper-on .studio-toolgroup-body {
+  background: color-mix(in srgb, var(--monet-surface-container-lowest) 78%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }

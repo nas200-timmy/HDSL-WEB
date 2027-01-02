@@ -12,7 +12,7 @@ import { useMobileLayout } from "../hooks";
 import { toast } from "../store";
 import type {
   ChatAccountProfile, ChatAssistant, ChatAttachment, ChatContextUsage, ChatNode, ChatSearchHit,
-  ChatSearchStatus, ChatSession, ChatSessionSummary, ChatTurnOutcome, WsEvent,
+  ChatSearchStatus, ChatSession, ChatSessionSummary, ChatPart, ChatTurnOutcome, WsEvent,
 } from "../types";
 import { errMsg } from "../utils";
 import { ws } from "../ws";
@@ -22,8 +22,8 @@ import { readAttachmentPreview } from "./chat/attachmentPreviewSetting";
 import { ChatSidebar, ForkSessionDialog, RenameSessionDialog } from "./chat/ChatSidebar";
 import { Composer } from "./chat/Composer";
 import { Markdown } from "./chat/Markdown";
-import { MessageItem, useStreamText } from "./chat/MessageItem";
-import { Timeline, stepsFromLive, type TimelineStep } from "./chat/Timeline";
+import { MessageItem } from "./chat/MessageItem";
+import { MessagePartsView } from "./chat/PartsView";
 import { AvatarView } from "./chat/AvatarView";
 import { ContextMeter } from "./chat/ContextMeter";
 import type { ModelGroup } from "./chat/ModelPicker";
@@ -87,105 +87,25 @@ function isPresetAssistant(assistant: ChatAssistant | null | undefined): boolean
   return assistant?.preset === "deepseek-official";
 }
 
-type LiveBlock =
-  | { kind: "thinking"; text: string }
-  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number;
-      thinkingMs?: number; sources?: ChatSearchHit[] };
-
-/** 流式气泡：会话还没刷新到新节点时先画在列表末尾。 */
-function LiveBubble({ assistant, text, reasoning, tool, sources, blocks }: { assistant: ChatAssistant | null; text: string; reasoning: string; tool?: { tool?: string; query: string; provider: string; status: string; hits: number }; sources?: ChatSearchHit[]; blocks?: LiveBlock[] }) {
-  // Same 12 fps Markdown throttle as MessageItem: the live bubble is the one
-  // that would otherwise re-parse a long answer on every delta.
-  const shownText = useStreamText(text, true);
-  const steps: TimelineStep[] = blocks?.length
-    ? stepsFromLive(blocks)
-    : [
-        ...(reasoning
-          ? [{ kind: "thinking" as const, id: "t0", round: 0, text: reasoning }]
-          : []),
-        ...(tool
-          ? [{
-              kind: "tool" as const, id: "s0", round: 0,
-              name: tool.tool ?? "search_web", query: tool.query, hits: tool.hits,
-            }]
-          : []),
-      ];
+function LiveBubble({ assistant, parts, sources }: {
+  assistant: ChatAssistant | null; parts: ChatPart[]; sources?: ChatSearchHit[];
+}) {
+  const citations = useMemo(() => {
+    const map: Record<string, string> = {};
+    (sources ?? []).forEach((hit, i) => { if (hit.id) map[hit.id] = hit.url; map[String(i + 1)] = hit.url; });
+    return map;
+  }, [sources]);
   return (
     <div className="chat-msg assistant">
       <div className="chat-msg-avatar"><AvatarView value={assistant?.avatar} /></div>
       <div className="chat-msg-body">
         <div className="chat-msg-name">{assistant?.name ?? "助手"}</div>
-        {steps.length > 0 && <Timeline steps={steps} live />}
-        {text ? (
-          <div className="chat-bubble">
-            <Markdown content={shownText} streaming sources={sources} />
-            <span className="chat-cursor" />
-          </div>
-        ) : (
-          <div className="chat-bubble chat-thinking">
-            <span className="chat-dot" /><span className="chat-dot" /><span className="chat-dot" />
-          </div>
-        )}
+        <MessagePartsView parts={parts} streaming citations={citations} sources={sources ?? []} />
       </div>
     </div>
   );
 }
 
-/** 同一次服务端工具从 running 到 done 只保留一个块；并行工具按 query 区分。 */
-function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; query: string; provider?: string; status: string; hits?: number; thinkingMs?: number; sources?: { hits?: ChatSearchHit[] } }): LiveBlock[] {
-  const next = [...(blocks ?? [])];
-  const tool = event.tool ?? "search";
-  // 事件里的 sources 是 {query, provider, hits[]}；摊平存进块，流式时就能点开看来源，
-  // 不用等整轮结束（此前这里把 sources 丢掉了，所以中途点不开）。
-  const eventSources = event.sources?.hits ?? [];
-  // 「准备调用」：模型刚写出工具名，参数还没到。先占一个位，等 running 到了再升格，
-  // 否则从模型开始写到参数写完那几十秒里，界面上只有「正在思考」。
-  if (event.status === "preparing") {
-    next.push({
-      kind: "tool", tool, query: "", provider: event.provider ?? "",
-      status: "preparing", hits: 0, thinkingMs: event.thinkingMs,
-    });
-    return next;
-  }
-  if (event.status === "running") {
-    // 有同类的「准备调用」占位就升格它，别留两条。
-    for (let i = next.length - 1; i >= 0; i--) {
-      const block = next[i];
-      if (block.kind === "tool" && block.status === "preparing"
-          && (block.tool ?? "search") === tool) {
-        next[i] = {
-          ...block, query: event.query, provider: event.provider ?? "",
-          status: "running", thinkingMs: block.thinkingMs ?? event.thinkingMs,
-        };
-        return next;
-      }
-    }
-    next.push({
-      kind: "tool", tool, query: event.query, provider: event.provider ?? "",
-      status: event.status, hits: 0, thinkingMs: event.thinkingMs,
-    });
-    return next;
-  }
-  for (let i = next.length - 1; i >= 0; i--) {
-    const block = next[i];
-    if (block.kind === "tool" && (block.status === "running" || block.status === "preparing")
-        && (block.query === event.query || block.status === "preparing")
-        && (block.tool ?? "search") === tool) {
-      next[i] = {
-        ...block, query: block.query || event.query, status: event.status,
-        hits: event.hits ?? 0, thinkingMs: block.thinkingMs ?? event.thinkingMs,
-        sources: eventSources.length > 0 ? eventSources : block.sources,
-      };
-      return next;
-    }
-  }
-  next.push({
-    kind: "tool", tool, query: event.query, provider: event.provider ?? "",
-    status: event.status, hits: event.hits ?? 0, thinkingMs: event.thinkingMs,
-    sources: eventSources,
-  });
-  return next;
-}
 
 /** 面板聊天页（docs/chat.md §2/§12）。 */
 export function ChatPage() {
@@ -216,7 +136,7 @@ export function ChatPage() {
       return null;
     }
   });
-  const [live, setLive] = useState<{ turnId: string; messageId?: string; text: string; reasoning: string; status: string; blocks?: LiveBlock[]; tool?: { tool?: string; query: string; provider: string; status: string; hits: number }; sources?: ChatSearchHit[] } | null>(null);
+  const [live, setLive] = useState<{ turnId: string; messageId?: string; parts: ChatPart[]; text: string; reasoning: string; status: string; sources?: ChatSearchHit[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<ChatSessionSummary | null>(null);
@@ -518,7 +438,7 @@ export function ChatPage() {
         setContextFull(false);
         setLive((previous) => previous && previous.turnId === event.turnId
           ? { ...previous, messageId: event.messageId }
-          : { turnId: event.turnId, messageId: event.messageId, text: "", reasoning: "", status: "streaming", blocks: [] });
+          : { turnId: event.turnId, messageId: event.messageId, parts: [], text: "", reasoning: "", status: "streaming" });
         return;
       }
       if (event.type === "chat-usage") {
@@ -528,32 +448,10 @@ export function ChatPage() {
         });
         return;
       }
-      if (event.type === "chat-block") {
-        if (event.phase === "start" && event.blockType === "thinking") {
-          setLive((previous) => {
-            if (previous && previous.turnId !== event.turnId) return previous;
-            const base = previous ?? { turnId: event.turnId, messageId: undefined, text: "", reasoning: "", status: "streaming", blocks: [] };
-            return { ...base, blocks: [...(base.blocks ?? []), { kind: "thinking", text: "" }] };
-          });
-        }
-        return;
-      }
-      if (event.type === "chat-tool") {
-        setLive((previous) => {
-          if (previous && previous.turnId !== event.turnId) return previous;
-          const base = previous ?? { turnId: event.turnId, messageId: undefined, text: "", reasoning: "", status: "streaming", blocks: [] };
-          return {
-            ...base,
-            tool: { tool: event.tool, query: event.query, provider: event.provider ?? "", status: event.status, hits: event.hits ?? 0 },
-            blocks: mergeLiveTool(base.blocks, event),
-          };
-        });
-        return;
-      }
       if (event.type === "chat-sources") {
         setLive((previous) => {
           if (previous && previous.turnId !== event.turnId) return previous;
-          const base = previous ?? { turnId: event.turnId, messageId: undefined, text: "", reasoning: "", status: "streaming" };
+          const base = previous ?? { turnId: event.turnId, messageId: undefined, parts: [], text: "", reasoning: "", status: "streaming" };
           return { ...base, sources: event.sources };
         });
         return;
@@ -563,30 +461,19 @@ export function ChatPage() {
         void loadSessions(assistantIdRef.current);
         return;
       }
-      if (event.type === "chat-reasoning") {
+      if (event.type === "chat-parts") {
         if (finishedTurns.current.has(event.turnId)) return;
         setLive((previous) => {
           if (previous && previous.turnId !== event.turnId) return previous;
-          const base = previous ?? { turnId: event.turnId, messageId: undefined, text: "", reasoning: "", status: "streaming", blocks: [] };
-          const blocks = [...(base.blocks ?? [])];
-          let index = blocks.length - 1;
-          while (index >= 0 && blocks[index].kind !== "thinking") index--;
-          if (index >= 0) {
-            const thinking = blocks[index] as Extract<LiveBlock, { kind: "thinking" }>;
-            blocks[index] = { ...thinking, text: thinking.text + event.text };
-          } else {
-            blocks.push({ kind: "thinking", text: event.text });
-          }
-          return { ...base, reasoning: base.reasoning + event.text, blocks };
-        });
-        return;
-      }
-      if (event.type === "chat-delta") {
-        if (finishedTurns.current.has(event.turnId)) return;
-        setLive((previous) => {
-          if (previous && previous.turnId !== event.turnId) return previous;
-          const base = previous ?? { turnId: event.turnId, messageId: undefined, text: "", reasoning: "", status: "streaming", blocks: [] };
-          return { ...base, text: base.text + event.text };
+          return {
+            turnId: event.turnId,
+            messageId: previous?.messageId ?? event.messageId,
+            parts: event.parts ?? [],
+            text: event.text ?? "",
+            reasoning: event.reasoning ?? "",
+            status: "streaming",
+            sources: previous?.sources,
+          };
         });
         return;
       }
@@ -720,7 +607,7 @@ export function ChatPage() {
     }
     setLive((previous) => previous && previous.turnId === outcome.turnId
       ? { ...previous, messageId }
-      : { turnId: outcome.turnId, messageId, text: "", reasoning: "", status: "streaming" });
+      : { turnId: outcome.turnId, messageId, parts: [], text: "", reasoning: "", status: "streaming" });
   };
 
   const reportError = (error: unknown, prefix: string) => {
@@ -1437,10 +1324,7 @@ export function ChatPage() {
                       node={node}
                       assistant={currentAssistant ?? FALLBACK_ASSISTANT}
                       streaming={isLive}
-                      liveContent={isLive ? live?.text : undefined}
-                      liveReasoning={isLive ? live?.reasoning : undefined}
-                      liveTool={isLive ? live?.tool : undefined}
-                      liveBlocks={isLive ? live?.blocks : undefined}
+                      liveParts={isLive ? live?.parts : undefined}
                       onRegenerate={(nodeId, mode) => setConfirmRegenerate({ nodeId, mode })}
                       onEdit={(nodeId, text) => startEdit(nodeId, text)}
                       onDelete={(nodeId) => setDeleteNodeTarget(nodeId)}
@@ -1454,7 +1338,7 @@ export function ChatPage() {
               });
             })()}
             {live && !liveAttached && (
-              <LiveBubble assistant={currentAssistant} text={live.text} reasoning={live.reasoning} tool={live.tool} sources={live.sources} blocks={live.blocks} />
+              <LiveBubble assistant={currentAssistant} parts={live.parts} sources={live.sources} />
             )}
             </div>
             {preview && (

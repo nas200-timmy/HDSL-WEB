@@ -192,4 +192,38 @@ class DeveloperGuardFilterTest {
         assertTrue(AgentScopes.forbidden("POST", "/api/rescue/sessions/abc/messages"));
         assertTrue(AgentScopes.forbidden("POST", "/api/rescue/"));
     }
+
+    @Test
+    void minimaxWorkbenchIsPolicedAtEveryGuardScope() {
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/minimax/abc", "GET"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/api/minimax/abc/start", "POST"));
+
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/minimax/abc", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/minimax/abc/status", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/minimax/abc/start", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY,
+                "/api/minimax/abc/http/minimax-desktop/api/v1/session/x/message", "POST"));
+
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE,
+                "/api/minimax/abc/http/minimax-desktop/api/v1/models/select", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE,
+                "/api/minimax/abc/status", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/minimax/abc", "GET"));
+
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.ALL, "/api/minimax/abc/status", "GET"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/minimax/abc", "GET"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/start", "POST"));
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/status", "GET"));
+        // The servlet lets POST stop through while the rest of the workbench is
+        // frozen; the filter must not turn that answer into a 503 first.
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/stop", "POST"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/minimax/abc/restart", "POST"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency(
+                "/api/minimax/abc/http/mavis/api/permission/batch-reply", "POST"));
+        assertFalse(DeveloperGuardFilter.isMiniMaxStop("/api/minimax/abc/stop/", "POST"));
+        assertFalse(DeveloperGuardFilter.isMiniMaxStop("/api/minimax/abc/stop", "GET"));
+
+        assertTrue(AgentScopes.forbidden("GET", "/api/minimax/abc/status"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/minimax/abc/start"));
+    }
 }

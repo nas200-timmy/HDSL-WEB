@@ -12,6 +12,7 @@ const BRANDS: { id: BrandId | "zcode"; title: string; description: string }[] = 
   { id: "octop", title: I18N["dsh.brand.octop"], description: "腾讯云 Octop：多用户 AI 助手面板，自带 Python 运行时。" },
   { id: "hermes", title: I18N["dsh.brand.hermes"], description: "Hermes Agent：带 OpenAI 兼容网关的网页仪表盘。" },
   { id: "pi-web", title: I18N["dsh.brand.pi-web"], description: "Pi Coding Agent 原生工作台：多会话、文件预览、MCP 与技能管理（pi-desktop 内核）。" },
+  { id: "codex", title: I18N["dsh.brand.codex"], description: "OpenAI Codex：可选网页工作台（多会话、审批、文件预览）或纯终端 TUI，登录状态留在实例里。" },
   { id: "qwen", title: I18N["dsh.brand.qwen"], description: "Qwen Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
   { id: "mimo", title: I18N["dsh.brand.mimo"], description: "MiMo Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
   { id: "minimax", title: I18N["dsh.brand.minimax"], description: "MiniMax Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
@@ -30,10 +31,12 @@ const BRAND_CATEGORY_ORDER: BrandCategory[] = BRAND_CATEGORY_GROUPS.map((group) 
 const CATEGORY_TITLE: Record<BrandCategory, string> = {
   brand: I18N["dsh.brand.page.title"],
   tui: I18N["dsh.brand.tui.section"],
+  workbench: I18N["dsh.brand.workbench.section"],
   "media-art": I18N["dsh.brand.media.section"],
 };
 
 const CATEGORY_DESCRIPTION: Partial<Record<BrandCategory, string>> = {
+  workbench: I18N["dsh.brand.workbench.description"],
   "media-art": I18N["dsh.brand.media.description"],
 };
 

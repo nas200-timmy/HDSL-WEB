@@ -6,9 +6,12 @@
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
 import type { SshCardInfo } from "./SshHostCards";
+import { MaskedMarkdown, maskPlainText } from "./SecretChip";
+import { redactToMaskString } from "./secretPatterns";
 const SshHostCards = lazy(() => import("./SshHostCards").then((m) => ({ default: m.SshHostCards })));
 const SubagentModelPolicyDialog = lazy(() => import("./SubagentModelPolicyDialog").then((m) => ({ default: m.SubagentModelPolicyDialog })));
 import {lazy, Suspense,  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -36,7 +39,7 @@ import { TranscodeQueuePanel, useTranscodeQueue } from "./TranscodeQueuePanel";
 import { AccountsManager } from "../components/AccountsManager";
 import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
-import { Markdown, StreamingMarkdown } from "../pages/chat/Markdown";
+import { Markdown } from "../pages/chat/Markdown";
 import { ContextMeter } from "../pages/chat/ContextMeter";
 import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
 import { ThinkingPicker, thinkingLabel } from "../pages/chat/ThinkingPicker";
@@ -57,6 +60,7 @@ import {
   presentedFromToolResult,
 } from "./ArtifactDelivery";
 const RescueAppearancePanel = lazy(() => import("./RescueAppearancePanel").then((m) => ({ default: m.RescueAppearancePanel })));
+const RescueExternalPanel = lazy(() => import("./RescueExternalPanel").then((m) => ({ default: m.RescueExternalPanel })));
 import { PermissionRulesPanel } from "./PermissionRulesPanel";
 import { ContextArchiveDialog } from "./ContextArchiveDialog";
 import {
@@ -109,7 +113,7 @@ type AssistantItem = {
   userTurnOrdinal?: number;
 };
 type ChatItem =
-  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[]; turnOrdinal?: number }
+  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[]; origin?: string; turnOrdinal?: number }
   | AssistantItem
   | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
@@ -399,6 +403,16 @@ function pinScrollToBottom(el: HTMLDivElement): void {
   el.style.scrollBehavior = prev;
 }
 
+/// External Rescue messages carry a server-injected source envelope as the
+/// prefix of the user message. Only the server-authored `origin` marker makes
+/// it render as a separate envelope block; a human typing the same text in a
+/// session is just a normal user bubble and cannot spoof the server banner.
+function splitServerEnvelope(text: string): { envelope: string; prompt: string } {
+  const sep = text.indexOf("\n---\n");
+  if (sep < 0) return { envelope: text, prompt: "" };
+  return { envelope: text.slice(0, sep), prompt: text.slice(sep + 5) };
+}
+
 export function RescueWorkbench() {
   const [status, setStatus] = useState<RescueStatus | null>(null);
   const [bootstrap, setBootstrap] = useState<RescueBootstrap | null>(null);
@@ -518,6 +532,7 @@ export function RescueWorkbench() {
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [sessionMenuId, setSessionMenuId] = useState<string | null>(null);
+  const [sessionMenuPos, setSessionMenuPos] = useState<{ top: number; right: number } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [todoOpen, setTodoOpen] = useState(false);
@@ -535,7 +550,7 @@ export function RescueWorkbench() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [archiveCount, setArchiveCount] = useState(0);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance" | "ssh">("models");
+  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance" | "ssh" | "external">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
@@ -854,10 +869,28 @@ export function RescueWorkbench() {
           if (typeof event.running === "boolean") {
             setCurrent((c) => (c ? { ...c, running: event.running! } : c));
             timelineFoldRef.current = { ...timelineFoldRef.current, running: event.running };
+            if (!event.running) {
+              clearStopTimer();
+              stoppingRef.current = false;
+              setStopping(false);
+            }
           }
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
           if (event.tasks) setTasks(event.tasks);
+          break;
+        case "heartbeat":
+          // 服务端心跳携带会话 running；连接活着但漏掉最终 turn_end 时，
+          // 下一拍也能把“正在处理…”和停止状态收敛掉。
+          if (typeof event.running === "boolean") {
+            setCurrent((c) => (c ? { ...c, running: event.running! } : c));
+            timelineFoldRef.current = { ...timelineFoldRef.current, running: event.running };
+            if (!event.running) {
+              clearStopTimer();
+              stoppingRef.current = false;
+              setStopping(false);
+            }
+          }
           break;
         case "title_changed":
         case "title":
@@ -1120,7 +1153,9 @@ export function RescueWorkbench() {
       try {
         const session = await rescueApi.openSession(id);
         applySession(session);
-        if (runningRef.current) await ensureStream(id);
+        // 服务端说这个会话仍在跑就必须挂流，不能只依赖全局 status 的渲染时机：
+        // 首次加载自动选中会话时 runningRef 可能还是旧值，漏流会让页面停在转圈。
+        if (runningRef.current || session.running) await ensureStream(id);
         followRef.current = true;
         setDoneNotice(false);
         setTimeout(scrollBottom, 60);
@@ -1267,7 +1302,9 @@ export function RescueWorkbench() {
     setSettingsOpen(true);
     if (tab === "settings") {
       void api.agentPassword().then((st) => {
-        const scopes = st.scopes ?? [];
+        // 这里只给当前 Rescue 会话换“面板 API”权限；rescue-* 是外部票专用
+        // 能力，不走这个会话级入口，也不应出现在这张勾选表里。
+        const scopes = (st.scopes ?? []).filter((s) => s in AGENT_SCOPE_LABEL);
         setAgentPwStatus({ set: !!st.set, applicable: !!st.applicable, scopes });
         setAgentScopes((prev) => (prev.length ? prev.filter((s) => scopes.includes(s)) : scopes));
       }).catch(() => setAgentPwStatus(null));
@@ -1394,6 +1431,18 @@ export function RescueWorkbench() {
   };
 
   const send = async (delivery: "queue" | "steer" = "queue", textOverride?: string) => {
+    // 输入框为空时点「注入」/ Ctrl+S：若预备队列里已有排队项，直接全部立即注入当前回合
+    if (delivery === "steer" && !(textOverride ?? "").trim() && attachments.length === 0
+        && current?.running && stagedQueue.some((it) => it.kind === "queue")) {
+      try {
+        const res = await rescueApi.injectQueued(current.id);
+        if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+        if (res?.injected) toast("success", `已将 ${res.injected} 条排队消息立即注入当前回合`);
+      } catch (e) {
+        toast("error", "注入失败：" + (e instanceof Error ? e.message : ""));
+      }
+      return;
+    }
     const text = (textOverride ?? "").trim();
     if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
     if (text.startsWith("/") && attachments.length === 0 && !current?.running) {
@@ -1719,7 +1768,7 @@ export function RescueWorkbench() {
     setSettingsTab("settings");
     setSettingsOpen(true);
     void api.agentPassword().then((st) => {
-      const scopes = st.scopes ?? [];
+      const scopes = (st.scopes ?? []).filter((s) => s in AGENT_SCOPE_LABEL);
       setAgentPwStatus({ set: !!st.set, applicable: !!st.applicable, scopes });
       setAgentScopes(scopes);
     }).catch(() => setAgentPwStatus(null));
@@ -2089,15 +2138,24 @@ export function RescueWorkbench() {
   const renderChatItem = (item: ChatItem): ReactNode => {
 
                 if (item.role === "user") {
+                  const isExternal = item.origin === "external_headless";
+                  const serverEnvelope = isExternal ? splitServerEnvelope(item.text) : null;
+                  const promptText = serverEnvelope ? serverEnvelope.prompt : item.text;
                   return (
                     <div key={item.key} className="chat-msg user">
                       {/* 与写作台一致：头部行（名字 + 头像）在气泡上方整行右对齐，
                           气泡与操作行在 body 里靠右，用户消息因此自动贴右，助手消息贴左。 */}
                       <div className="chat-msg-user-head">
-                        <span className="chat-msg-name">你</span>
-                        <span className="studio-avatar">你</span>
+                        <span className="chat-msg-name">{isExternal ? "外部无头调用" : "你"}</span>
+                        <span className="studio-avatar">{isExternal ? "外" : "你"}</span>
                       </div>
                       <div className="chat-msg-body">
+                        {serverEnvelope && (
+                          <div className="rw-server-envelope" role="note" aria-label="服务端注入的不可信来源信封">
+                            <div className="rw-server-envelope-title">服务端注入 · 外部无头调用 · 不可信来源信封</div>
+                            <pre className="rw-server-envelope-body">{serverEnvelope.envelope}</pre>
+                          </div>
+                        )}
                         <div className="chat-bubble">
                           {item.attachments && item.attachments.length > 0 ? (
                             <div className="rescue-user-attachments">
@@ -2140,7 +2198,7 @@ export function RescueWorkbench() {
                               </div>
                             )
                           )}
-                          {item.text && <UserPromptText text={item.text} />}
+                          {promptText && <UserPromptText text={promptText} />}
                         </div>
                         <div className="chat-msg-actions studio-user-actions">
                           <button
@@ -2429,38 +2487,64 @@ export function RescueWorkbench() {
                           aria-label="会话操作"
                           onClick={(e) => {
                             e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            // 挂在 document.body 下的 fixed 弹层：不再被 .chat-session-list 的 overflow 滚动区裁掉下半截菜单。
+                            const estHeight = 266;
+                            const spaceBelow = window.innerHeight - rect.bottom - 8;
+                            const top = spaceBelow >= estHeight || spaceBelow >= (rect.top - estHeight)
+                              ? Math.min(rect.bottom + 4, window.innerHeight - estHeight - 8)
+                              : Math.max(8, rect.top - estHeight - 4);
+                            setSessionMenuPos({ top: Math.max(8, top), right: Math.max(8, window.innerWidth - rect.right) });
                             setSessionMenuId((id) => (id === s.id ? null : s.id));
                           }}
                         >
                           ⋯
                         </button>
-                        {sessionMenuId === s.id && (
-                          <div
-                            className="rw-menu rw-session-row-menu"
-                            onClick={(e) => e.stopPropagation()}
-                            onMouseLeave={() => setSessionMenuId(null)}
-                          >
-                            <button onClick={() => {
-                              setRenameTarget({ id: s.id, title: s.title });
-                              setRenameValue(s.title);
-                              setRenameOpen(true);
-                              setSessionMenuId(null);
-                            }}>重命名</button>
-                            <button onClick={() => handleForkSession(s.id)}>分叉</button>
-                            <button onClick={() => handleTogglePin(s)}>
-                              {s.pinned ? "取消置顶" : "置顶"}
-                            </button>
-                            <button onClick={() => handleToggleArchive(s)}>
-                              {s.archived ? "取消归档" : "归档"}
-                            </button>
-                            <button onClick={() => handleExportSessionById(s.id, s.title)}>导出 Markdown</button>
-                            <button onClick={() => handleCopySessionId(s.id)}>复制会话 ID</button>
-                            <button className="danger" onClick={() => {
-                              setDeleteTarget({ id: s.id, title: s.title });
-                              setDeleteOpen(true);
-                              setSessionMenuId(null);
-                            }}>删除</button>
-                          </div>
+                        {sessionMenuId === s.id && sessionMenuPos && createPortal(
+                          <>
+                            <div
+                              className="rw-session-menu-backdrop"
+                              style={{ position: "fixed", inset: 0, zIndex: 900, background: "transparent" }}
+                              onClick={() => setSessionMenuId(null)}
+                              onContextMenu={(e) => { e.preventDefault(); setSessionMenuId(null); }}
+                            />
+                            <div
+                              className="rw-menu rw-session-row-menu"
+                              style={{
+                                position: "fixed",
+                                top: sessionMenuPos.top,
+                                right: sessionMenuPos.right,
+                                left: "auto",
+                                bottom: "auto",
+                                zIndex: 901,
+                                minWidth: 148,
+                                maxHeight: "calc(100vh - 16px)",
+                                overflowY: "auto",
+                              }}
+                            >
+                              <button type="button" onClick={() => {
+                                setRenameTarget({ id: s.id, title: s.title });
+                                setRenameValue(s.title);
+                                setRenameOpen(true);
+                                setSessionMenuId(null);
+                              }}>重命名</button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleForkSession(s.id); }}>分叉</button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleTogglePin(s); }}>
+                                {s.pinned ? "取消置顶" : "置顶"}
+                              </button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleToggleArchive(s); }}>
+                                {s.archived ? "取消归档" : "归档"}
+                              </button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleExportSessionById(s.id, s.title); }}>导出 Markdown</button>
+                              <button type="button" onClick={() => { setSessionMenuId(null); handleCopySessionId(s.id); }}>复制会话 ID</button>
+                              <button type="button" className="danger" onClick={() => {
+                                setDeleteTarget({ id: s.id, title: s.title });
+                                setDeleteOpen(true);
+                                setSessionMenuId(null);
+                              }}>删除会话</button>
+                            </div>
+                          </>,
+                          document.body,
                         )}
                       </div>
                     ))}
@@ -2706,13 +2790,46 @@ export function RescueWorkbench() {
               <div className="rw-staged-box" aria-label="待发送预备队列">
                 <div className="rw-staged-head">
                   <span>预备队列（{stagedQueue.length} 条等待处理）</span>
-                  <span className="rw-staged-hint">被模型读取后自动转入正式对话，未读前可撤回</span>
+                  {stagedQueue.some((it) => it.kind === "queue") && (
+                    <button
+                      type="button"
+                      className="btn btn-raised btn-sm rw-staged-inject-all"
+                      disabled={!current?.running}
+                      title="把预备队列里的全部排队消息一次性注入当前回合，模型在下一个工具步边界一起读取"
+                      onClick={() => {
+                        if (!current) return;
+                        void rescueApi.injectQueued(current.id).then((res) => {
+                          if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+                          if (res?.injected) toast("success", `已将 ${res.injected} 条排队消息注入当前回合`);
+                        }).catch((e) => toast("error", "注入失败：" + (e instanceof Error ? e.message : "")));
+                      }}
+                    >
+                      ⚡ 全部立即注入
+                    </button>
+                  )}
+                  <span className="rw-staged-hint">被模型读取后自动转入正式对话，未读前可撤回或立即注入</span>
                 </div>
                 {stagedQueue.map((it) => (
                   <div key={it.id} className="rw-staged-item">
                     <span className="rw-staged-badge">{it.kind === "steer" ? "回合注入" : "排队下轮"}</span>
                     <span className="rw-staged-text" title={it.text}>{it.text}</span>
                     <span className="rw-staged-status">待读取</span>
+                    {it.kind === "queue" && (
+                      <button
+                        type="button"
+                        className="btn btn-text rw-staged-inject-one"
+                        disabled={!current?.running}
+                        title="不等当前回合结束，立即把这条消息插入当前回合"
+                        onClick={() => {
+                          if (!current) return;
+                          void rescueApi.injectQueued(current.id, [it.id]).then((res) => {
+                            if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+                          }).catch((e) => toast("error", "注入失败：" + (e instanceof Error ? e.message : "")));
+                        }}
+                      >
+                        立即注入
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-text rw-staged-cancel"
@@ -2824,6 +2941,7 @@ export function RescueWorkbench() {
               {dragOver && <div className="chat-drop-hint">松开上传附件</div>}
               <RescueComposer
                 ref={composerRef}
+                hasQueuedStaged={stagedQueue.some((it) => it.kind === "queue")}
                 disabled={!status?.running}
                 running={!!current?.running}
                 sending={sending}
@@ -3419,10 +3537,10 @@ export function RescueWorkbench() {
 
       <RwModal
         open={settingsOpen}
-        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : settingsTab === "ssh" ? "设置 · SSH 连接" : "设置 · 授权与权限"}
+        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : settingsTab === "ssh" ? "设置 · SSH 连接" : settingsTab === "external" ? "外部接入 · 回环调用通道" : "设置 · 授权与权限"}
         onClose={closeSettings}
         wide
-        className={settingsTab === "settings" ? "rw-modal-settings rw-modal-auth" : "rw-modal-settings"}
+        className={settingsTab === "settings" ? "rw-modal-settings rw-modal-auth" : settingsTab === "external" ? "rw-modal-settings rw-modal-external" : "rw-modal-settings"}
       >
         <div className="rescue-settings">
           <div className="rescue-settings-tabs">
@@ -3442,6 +3560,10 @@ export function RescueWorkbench() {
               className={`btn ${settingsTab === "settings" ? "btn-raised" : "btn-text"}`}
               onClick={() => openAuthModal()}
             >授权与设置</button>
+            <button
+              className={`btn ${settingsTab === "external" ? "btn-raised" : "btn-text"}`}
+              onClick={() => setSettingsTab("external")}
+            >外部接入</button>
             <span className="studio-composer-spacer" />
             {settingsTab === "models" && (
               <button className="btn btn-text" onClick={() => void loadBootstrap()}>
@@ -3468,6 +3590,8 @@ export function RescueWorkbench() {
             </Suspense>
           ) : settingsTab === "appearance" ? (
             <Suspense fallback={<div className="rw-loading">加载中…</div>}><RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} /></Suspense>
+          ) : settingsTab === "external" ? (
+            <Suspense fallback={<div className="rw-loading">加载中…</div>}><RescueExternalPanel /></Suspense>
           ) : (
             <div className="rw-settings">
             <div className="rw-auth-dialog">
@@ -3830,7 +3954,7 @@ export function RescueWorkbench() {
                     {it.attachments?.length ? ` · 含 ${it.attachments.length} 个附件` : ""}
                   </span>
                   <span className="rw-undo-choice-text">
-                    {(it.text || "（仅图片/附件）").replace(/\s+/g, " ").trim().slice(0, 80) || "（空消息）"}
+                    {redactToMaskString((it.text || "（仅图片/附件）").replace(/\s+/g, " ").trim().slice(0, 80)) || "（空消息）"}
                   </span>
                 </button>
               ))}
@@ -3855,9 +3979,11 @@ const UserPromptText = memo(function UserPromptText({ text }: { text: string }) 
         </div>
       )}
       {raw ? (
-        <span style={{ whiteSpace: "pre-wrap" }}>{text}</span>
+        <span style={{ whiteSpace: "pre-wrap" }}>{maskPlainText(text, "raw")}</span>
       ) : (
-        <StreamingMarkdown content={text} breaks className="md-user-md" />
+        <div className="chat-markdown md-preserve-breaks md-user-md">
+          <MaskedMarkdown text={text} breaks />
+        </div>
       )}
     </div>
   );

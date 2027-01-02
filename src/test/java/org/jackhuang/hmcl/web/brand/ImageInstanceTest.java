@@ -62,10 +62,18 @@ class ImageInstanceTest {
         // every ordinary web brand stays BRAND.
         assertEquals(Brand.Category.TUI, Brand.QWEN.category());
         assertEquals(Brand.Category.TUI, Brand.MIMO.category());
-        assertEquals(Brand.Category.TUI, Brand.MINIMAX.category());
+        assertEquals(Brand.Category.TUI, Brand.GROK.category());
+
+        assertEquals(Brand.Category.WORKBENCH, Brand.MINIMAX.category());
+        assertEquals("workbench", Brand.MINIMAX.category().id());
+        assertEquals("Workbench", Brand.Category.WORKBENCH.label());
         for (Brand brand : new Brand[]{
-                Brand.KIMI, Brand.OPENCODE, Brand.CLAUDE_WEB, Brand.OCTOP,
-                Brand.HERMES, Brand.PI_WEB}) {
+                Brand.CODEX, Brand.MINIMAX, Brand.PI_WEB}) {
+            assertEquals(Brand.Category.WORKBENCH, brand.category(), brand.id());
+        }
+
+        for (Brand brand : new Brand[]{
+                Brand.KIMI, Brand.OPENCODE, Brand.CLAUDE_WEB, Brand.OCTOP, Brand.HERMES}) {
             assertEquals(Brand.Category.BRAND, brand.category(), brand.id());
         }
     }

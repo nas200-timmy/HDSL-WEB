@@ -182,6 +182,31 @@ it backs the PTY glue of the web terminal, and nothing else.
       project's GitHub Releases; it bundles CPython (PSF License) and the
       Python packages listed in Octop's own distribution metadata.
 
+  Codex WebUI Lite (hipldz/codex-webui-lite)
+      The built-in Codex Web workbench (`brands/codex-webui/`, bundled in the jar under
+      `codex-web/host/`) is derived from hipldz/codex-webui-lite (upstream commit 832de096),
+      Copyright (c) 2026 codex-webui-lite contributors, distributed under the MIT License.
+      The MIT license text ships alongside the bundle as `codex-web/host/LICENSE`, and the
+      local patch list is recorded in `brands/codex-webui/UPSTREAM.md`.
+      https://github.com/hipldz/codex-webui-lite
+
+  MiniMax Code WebUI (mcode-webui/minimax-code)
+      The MiniMax workbench stylesheet (`web/src/minimax/minimax.css`), the
+      scoped design tokens (`web/src/minimax/webuiTokens.css`), and the aligned
+      shell styles (`web/src/minimax/upstreamWebui.css`,
+      `web/src/minimax/webuiAlign.css`) plus the homepage pixel-wordmark
+      projection (`web/src/minimax/pixelWordmark.ts`) and brand illustrations
+      (`web/src/minimax/assets/*.png`) adapt code, styles, and visual layout
+      conventions from mcode-webui/minimax-code, whose first-party code and
+      assets are Copyright (c) 2026 MiniMax Code and distributed under the MIT
+      License. The MIT license text is included alongside the stylesheets as
+      `web/src/minimax/LICENSE.mcode-webui`.
+      https://github.com/mcode-webui/minimax-code
+
+      The brand wordmark font (`web/src/minimax/assets/Nunito-latin.woff2`) is
+      Nunito, licensed under the SIL Open Font License 1.1; the license text is
+      included at `web/src/minimax/assets/OFL-Nunito.txt`.
+
   Eclipse Jetty (jetty-server, jetty-http, jetty-io, jetty-util, jetty-client,
   jetty-security, jetty-session, jetty-alpn-client, jetty-xml, jetty-jndi,
   jetty-plus, jetty-ee, the org.eclipse.jetty.ee10 / .ee10.websocket servlet

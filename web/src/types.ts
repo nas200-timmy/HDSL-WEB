@@ -281,6 +281,7 @@ export interface Account {
   /** The catalogue the last pull returned; the first id is the launch default. */
   models?: string[];
   endpoint: string | null;
+  protocol?: string;
   maskedKey: string;
   skinSet?: boolean;
 }
@@ -820,11 +821,8 @@ export type WsEvent =
   | { type: "acp-finished"; instance: string; session: string; stopReason?: string }
   // 面板聊天（docs/chat.md §11）：只推事件，命令走 REST。
   | { type: "chat-turn-started"; sessionId: string; turnId: string; messageId: string; nodeId: string; attemptNo: number }
-  | { type: "chat-delta"; sessionId: string; turnId: string; seq: number; text: string }
-  | { type: "chat-reasoning"; sessionId: string; turnId: string; seq: number; text: string }
-  | { type: "chat-block"; sessionId: string; turnId: string; phase: "start" | "end"; blockType: string; seq: number }
+  | { type: "chat-parts"; sessionId: string; turnId: string; messageId?: string; seq: number; parts: ChatPart[]; text: string; reasoning: string }
   | { type: "chat-usage"; sessionId: string; turnId: string; input: number; output: number; context?: ChatContextUsage }
-  | { type: "chat-tool"; sessionId: string; turnId: string; tool?: "search" | "scrape" | "read_link" | "deepseek_web_search" | string; query: string; status: "running" | "done" | "failed" | string; provider?: string; hits?: number; sources?: ChatSearchResult }
   | { type: "chat-sources"; sessionId: string; turnId: string; sources: ChatSearchHit[] }
   | { type: "chat-title"; sessionId: string; turnId: string; title: string }
   | { type: "chat-turn-finished"; sessionId: string; turnId: string; messageId: string; status: string; finishReason: string; input?: number; output?: number }
@@ -847,7 +845,8 @@ export type BrandId =
   | "qwen"
   | "mimo"
   | "minimax"
-  | "grok";
+  | "grok"
+  | "codex";
 
 /// 品牌实例的形态：网页进程 / 纯 TUI / 两者可选（PI WEB）。
 export type BrandKind = "web" | "tui" | "hybrid";
@@ -855,7 +854,7 @@ export type BrandKind = "web" | "tui" | "hybrid";
 /// 品牌分类（后端 `Brand.Category` 的 id）。实例列表、新建实例页与品牌页签
 /// 都按它归组；Studio / ComfyUI 是 `media-art`，不再算普通品牌实例。
 /// `dsh` 实例与 MC 服务器实例不属于品牌分类，由实例列表页单独分组。
-export type BrandCategory = "brand" | "tui" | "media-art";
+export type BrandCategory = "brand" | "tui" | "workbench" | "media-art";
 
 /// 终端内核（只有 Claude Web 有不止一个：社区引擎 claude-web-engine 或官方
 /// Claude Code 二进制）。`available` 为假时 `detail` 说明缺什么。
@@ -981,6 +980,7 @@ export interface BrandInjection {
     | "needs_model"
     | "pending_start"
     | "pending_restart"
+    | "unsupported_protocol"
     | "applied";
   mechanism?: "env" | "file";
   target?: string;
@@ -1003,6 +1003,22 @@ export interface BrandCapabilities {
     /** 账户注入能力；缺省按不支持处理（旧后端） */
     accountInjection?: { supported: boolean; mechanism?: "env" | "file" };
   }[];
+}
+
+/// `GET /api/brands/codex/instances/<id>/login` 的结构：实例的 Codex 登录
+/// 状态（凭据在实例 CODEX_HOME/auth.json，TUI 与 Web 工作台共享），以及
+/// 进行中的设备码流程（授权 URL / 用户码 / CLI 输出尾巴）。
+export interface CodexLoginStatus {
+  loggedIn: boolean;
+  device?: {
+    running: boolean;
+    url?: string;
+    code?: string;
+    output?: string;
+  };
+  /** api-key 模式的结果：子进程退出码（超时为 null） */
+  exitCode?: number | null;
+  output?: string;
 }
 
 /// 品牌实例自己的管理员凭据（目前只有 Octop 有）。
@@ -1052,7 +1068,7 @@ export interface BrandInstance {
   disabled?: boolean;
   /** state = running 时的反代地址（/i/<id>/） */
   url?: string;
-  /** 仅 pi-web：面板原生 Pi 页面（/pi/<id>），不要求 pi-web 网关在运行 */
+  /** 面板原生页面（pi-web 为 /pi/<id>，minimax 为 /minimax/<id>），不要求外部网关进程 */
   nativeUrl?: string;
   /** 仅 pi-web：当前 release 是否带 Pi SDK 的 CLI */
   nativeAvailable?: boolean;
@@ -1205,6 +1221,7 @@ export interface ExternalInstance {
     | "mimo"
     | "minimax"
     | "grok"
+    | "codex"
     | "studio"
     | "zcode";
   id: string;
@@ -1213,7 +1230,7 @@ export interface ExternalInstance {
   /** web / tui / hybrid；缺省按 web 处理，兼容旧后端 */
   kind?: BrandKind;
   url?: string;
-  /** 面板原生的 Pi 页面（`/pi/<id>`）；不需要 pi-web 网关在运行 */
+  /** 面板原生页面（pi-web 为 `/pi/<id>`，minimax 为 `/minimax/<id>`）；不依赖外部网关进程 */
   nativeUrl?: string;
   /** 这个 release 是否带 Pi SDK 的 CLI（原生页面能否打开） */
   nativeAvailable?: boolean;
@@ -1664,9 +1681,13 @@ export interface ChatBlock {
 
 /** 一轮里 thinking / tool_calls / tool 的时间线；普通协议用它分段渲染。 */
 export interface ChatPart {
-  type: "thinking" | "text" | "tool_calls" | "tool" | string;
+  type: "thinking" | "text" | "tool_calls" | "tool" | "notice" | string;
   text?: string;
   id?: string;
+  name?: string;
+  arguments?: string;
+  status?: string;
+  kind?: string;
   content?: string;
   startedAt?: number;
   endedAt?: number;

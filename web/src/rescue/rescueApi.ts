@@ -40,6 +40,8 @@ export interface RescueHistoryMessage {
   attachments?: import("../types").ChatAttachment[];
   runtimeContext?: boolean;
   injectedContext?: boolean;
+  /** 服务端写入的用户消息来源；外部无头调用为 external_headless。 */
+  origin?: string;
   toolCalls?: { id: string; name: string; arguments: string }[];
   toolCallId?: string;
   name?: string;
@@ -258,6 +260,8 @@ export interface RescueEvent {
   type: string;
   running?: boolean;
   text?: string;
+  /** 外部无头调用注入的用户消息事件带服务端来源标记。 */
+  origin?: string;
   name?: string;
   id?: string;
   arguments?: string;
@@ -422,6 +426,10 @@ export const rescueApi = {
     request<{ removed: boolean; stagedQueue: import("./rescueApi").StagedQueueItem[] }>(
       `/api/rescue/sessions/${encodeURIComponent(sessionId)}/staged/${encodeURIComponent(itemId)}`,
       { method: "DELETE" }),
+  injectQueued: (sessionId: string, itemIds?: string[]) =>
+    request<{ injected: number; running: boolean; startedTurn?: boolean; stagedQueue: StagedQueueItem[] }>(
+      `/api/rescue/sessions/${encodeURIComponent(sessionId)}/inject-staged`,
+      jsonInit("POST", itemIds && itemIds.length > 0 ? { itemIds } : {})),
   sshStopCard: (id: string) =>
     request<import("./SshHostCards").SshCardInfo>(`/api/rescue/ssh/cards/${encodeURIComponent(id)}/stop`, jsonInit("POST", {})),
   sshBrowse: (path: string) =>
@@ -603,12 +611,12 @@ export interface RescueStreamHandle {
    * the connection failed / timed out waiting for it.
    */
   ready: Promise<void>;
-  /** Timestamp (ms) of the last bytes received — keepalive comments included. */
+  /** Timestamp (ms) of the last bytes received — heartbeat events included. */
   lastActivity: () => number;
 }
 
-/// 服务端每 15 秒发一次 `: keepalive` 注释；超过这个时间连注释都没收到，
-/// 说明连接已经半开（手机切网、休眠唤醒后常见），主动断开让上层重连。
+/// 服务端每 15 秒发一次 heartbeat 事件（带会话 running，兼作保活）；超过这个时间
+/// 连心跳都没收到，说明连接已经半开（手机切网、休眠唤醒后常见），主动断开让上层重连。
 const STREAM_IDLE_TIMEOUT_MS = 45_000;
 /// 兼容不发送初始 snapshot 的旧服务端：等待首个事件的上限。
 const STREAM_READY_FALLBACK_MS = 8_000;
@@ -619,7 +627,7 @@ const STREAM_READY_FALLBACK_MS = 8_000;
 /// 让调用方在发送第一条消息前确认：监听已挂上且当前状态已应用——否则
 /// 「断线重连后立刻发送」可能被快照覆盖刚加的乐观气泡，或在监听建立前丢事件。
 ///
-/// 连接被服务端关闭、网络错误或 45 秒收不到任何字节（包括 keepalive）时
+/// 连接被服务端关闭、网络错误或 45 秒收不到任何字节（包括 heartbeat）时
 /// 触发 `onClosed`（只会触发一次；调用 `stop()` 主动停止时不会触发），
 /// 上层据此自动重连并重新拿到快照。旧实现没有重连，手机切网/锁屏后连接
 /// 悄悄死掉，界面就一直停在「正在处理…」，直到刷新页面。

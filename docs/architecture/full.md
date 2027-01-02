@@ -30,7 +30,7 @@ flowchart LR
 
   subgraph apilayer["API 层"]
     direction TB
-    api["System · Auth · Instances · Versions<br/>Tasks · Node · Bootstrap · Plugins · Dsh<br/>Packs · Exports · Doctor · Accounts<br/>Vendors · Models · ZCode · Brands<br/>Developer · Settings · Network<br/>Wallpapers · MC · Transcode/Media · Chat<br/>Pi 原生 · Comfy · Studio 内部"]
+    api["System · Auth · Instances · Versions<br/>Tasks · Node · Bootstrap · Plugins · Dsh<br/>Packs · Exports · Doctor · Accounts<br/>Vendors · Models · ZCode · Brands<br/>Developer · Settings · Network<br/>Wallpapers · MC · Transcode/Media · Chat<br/>Pi 原生 · MiniMax 工作台 · Rescue 外部调用 · Comfy · Studio 内部"]
   end
 
   subgraph services["控制面服务"]
@@ -42,6 +42,7 @@ flowchart LR
     chat["ChatModule<br/>Store · TurnManager · Attachments<br/>EndpointResolver · Backup"]
     pi["PiNativeManager / PiHostProcess / PiRpcProcess<br/>原生 Host + 经典 RPC · 会话/模型/key · 账户注入"]
     rescue["RescueService + :rescue AgentLoop<br/>权限门 · 归档/运行时/转码工具 · 子 Agent · 压缩 · 检查点"]
+    minimax["MiniMaxAppServerManager<br/>MiniMaxServerProcess · 空闲回收 · E-Stop"]
     pluginmig["DshPluginPatch / DshPluginMigration<br/>cordis.patch.yml 启停 · 版本锁 · 迁移回滚"]
     media["MediaLibrary / MediaPlayback<br/>媒体库 · 播放缓存"]
     comfy["ComfyManifest / ComfyPlan<br/>组件树 · 硬件探测"]
@@ -73,6 +74,7 @@ flowchart LR
     dshp["dsh web"]
     brandp["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · 旧 pi-web 网页 · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · Grok"]
     pihost["Pi Agent Host（Node）/ pi --mode rpc<br/>复用实例 SDK · 无监听端口"]
+    minimaxp["mcode app-server --stdio<br/>MiniMax 工作台（agent uid · 无监听端口）"]
     rescuep["救援 Bash / 文件 helper / 子 Agent 子进程<br/>uid 1000（root 工具另走面板 root）"]
     mcp["Minecraft Java + RCON"]
     zcodep["ZCode 构建 / 运行进程"]
@@ -141,6 +143,7 @@ flowchart LR
   api --> chat
   api --> pi
   api --> rescue
+  api --> minimax
   api --> pluginmig
   piws --> pigate
   pigate --> pi
@@ -208,9 +211,11 @@ flowchart LR
   dshrt --> hdsl
   brandrt --> brandsd
   pi --> pihost
+  minimax --> minimaxp
   pihost --> brandsd
   pi --> brandsd
   rescue --> rescued
+  minimax --> brandsd
   rescue --> rescuep
   rescue --> chatd
   pluginmig --> pluginstate
@@ -261,7 +266,9 @@ flowchart LR
 | `/api/packs/*`、`/api/exports/*` | `PacksApiServlet`、`ExportsApiServlet` | 整合包与实例导出 |
 | `/api/doctor`、`/api/accounts/*`、`/api/vendors`、`/api/models/*` | 对应 Servlet | 自检、账户、供应商、模型目录 |
 | `/api/zcode/*` | `ZcodeApiServlet` | ZCode 实验性构建与运行 |
-| `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口（版本锁 `versionLocked`、Pi SDK 升级、内联设置） |
+| `/api/minimax/*` | `MiniMaxWebApiServlet` | MiniMax 网页工作台桥：实例状态/启停/重启/日志/账号控制、面板账号脱敏列表 `panel-accounts` 与供应商同步 `link-panel-account`（明文 key 仅后端流转），以及把 `/minimax-desktop`、`/mavis`、`/archon` 的 HTTP 与 SSE 经 `desktopService/transport` 帧隧道转给 `mcode app-server --stdio` 子进程；机器票硬封闭（`AgentScopes.forbidden`），仅浏览器会话 + 开发者提权 PROXY，紧急停机冻结（`POST .../stop` 例外） |
+| `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口（版本锁 `versionLocked`、Pi SDK 升级、内联设置；Codex 另含 `/instances/{id}/login` 设备码/API key 登录子进程管理） |
+| `/api/rescue-ext/*` | `RescueExtApiServlet` | Rescue 外部回环调用通道：`submit` / `GET tasks/{id}` / `tasks/{id}/cancel`（仅直连回环、禁转发头 + 独立内存 `rescue-ext-` Bearer 票，`diagnose`/`execute` 档位与预算互斥）；`/admin/*` 与 `GET /tasks` 强制人类会话 + 开发者提权，支持吊销熔断 |
 | `/api/pi-native/*` | `PiNativeApiServlet` | 原生 Pi 工作台：info、默认 `agegr` 的流式反代子路径 `/agegr/api/*`（含 SSE/上传下载）、启停/重启、默认模型、key/provider、工作区；`legacy` 经典版用 bootstrap、`command` 与 SSE `/events`，另有兼容 `/ws/pi-native/{id}` |
 | `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/`archive` 归档/`pin` 置顶/`undo` 撤回/`fork` 分叉/消息/审批/问答/计划/授权、`present` 交付清单与 `/artifact-file` 下载、`/artifact-preview` 预览、附件与 SSE `stream`、Web Shell 终端票据 |
 | `/api/developer/*` | `DeveloperApiServlet` | 开发者提权、Agent 票据、E-Stop |
@@ -287,6 +294,7 @@ flowchart LR
 | `25565` / `25575` | MC | 对玩家开放的游戏端口 / RCON，每个实例可单独配置 |
 | `/i/{id}/` | 反代 | 只代理 dsh、品牌、ZCode；MC 不走这里 |
 | `/ws/terminal/{ticket}` | 终端 | 一次性 ticket 换取 PTY 连接 |
+| — | MiniMax 工作台 | 不监听端口：面板按实例拉起 `mcode app-server --stdio`（agent uid），经 stdin/stdout JSON-RPC `desktopService/transport` 帧隧道通信；与实例 PTY 互斥，空闲 30 分钟回收，紧急停机执行 `stopAllRunning` |
 | `/pi/{id}`（内部 `/api/pi-native/<id>/agegr/*`） | 原生 Pi | 面板页路径；agegr Host 只监听 127.0.0.1 随机回环端口（不经 `/i/`），legacy 走 `/api/pi-native/{id}/command` + SSE `/events` |
 | — | 转码 | 不监听端口：队列在面板 JVM 内，由它拉起 `ffmpeg` / `ffprobe` 子进程 |
 | — | 自举 / 源码构建 | 不监听端口：安装与编译都是 `TaskService` 里的任务，产物落 `/data/toolchains/` 与 `/data/transcode/tools/` |
@@ -313,7 +321,7 @@ flowchart LR
   hdsl --> catalog["catalog/"]
   data --> brands["brands/<brand>/"]
   brands --> releases["releases/<version>/"]
-  brands --> binst["instances/<id>/<br/>home · workspace · logs"]
+  brands --> binst["instances/<id>/<br/>home · workspace · logs · minimax-web-region"]
   data --> minecraft["minecraft/"]
   minecraft --> cores["cores/<core>/<version>/"]
   minecraft --> java["java/<feature>/"]
@@ -353,7 +361,8 @@ flowchart LR
 - `tx` 是自成一体的模块：队列、预设、质量评测、ffmpeg 运行时目录都挂在同一个 `TranscodeModule` 下，**不依赖** `dsh` / `brand` / `minecraft` 的运行时；`ffrt` 负责目录、选择、安装、回滚与源码构建，`txrt` 负责定位与硬件探测，队列派发 `ffmpegp`。
 - `boot` 是自举层：钉扎全部在 `/bootstrap/bootstrap.json`（schema 2），`HDSL_BOOTSTRAP_CATALOG` 可整体覆盖（必须钉全，否则回落内置并记日志）；产物装进 `/data/toolchains/` 后由 `Privileges` 清组写位、封父目录，agent 不能改。它只为 dsh / 品牌 / 转码源码构建提供运行时，不接管系统包。
 - `ffmpegp` 是面板拉起的外部进程，不是受管实例：读写 `media`，日志写 `<data>/transcode/logs/`，输出先落 `.part` 再原子改名；硬件失败走 `flows/transcode.md` 里的决策与降级链。
-- `chat` 是面板自己的功能，不绑定实例：纯 Java H2 在 `<data>/chat/`（v0.7.30 起弃用 SQLite），附件按 sha256 去重；token 流走既有 `/ws` 的 `chat:<sessionId>`，命令走 REST。它只依赖账户记录里的 key/base/model，不改主界面账户页；设置/备份/probe 要求开发者提权。见 `flows/chat.md`。
+- `chat` 是面板自己的功能，不绑定实例：纯 Java H2 在 `<data>/chat/`（v0.7.30 起弃用 SQLite），附件按 sha256 去重；内容统一以 `chat-parts` 快照帧走既有 `/ws` 的 `chat:<sessionId>`，命令走 REST。它只依赖账户记录里的 key/base/model，不改主界面账户页；设置/备份/probe 要求开发者提权。见 `flows/chat.md`。
+- MiniMax 工作台（`/minimax/:instanceId`）是面板自己的 SPA 路由，不是 `/i/` 反代：`MiniMaxAppServerManager` 按实例拉起 `mcode app-server --stdio`（agent uid，无监听端口），浏览器只跟 `/api/minimax/*` 说话；后端与实例 PTY 共用 `<home>/.minimax` 而互斥，空闲 30 分钟回收，E-Stop 走 `onEngage`。
 - `sysm` 的 GPU 数据来自 `/sys/class/drm` 与 `nvidia-smi`，读不到就返回空列表——图上的 `gpu` 是宿主驱动，不是网络依赖。
 - `/ws/terminal/{ticket}` 在 `AuthFilter` 里是一条公开路径，但它自己就是门：握手时校验一次性 ticket **且** 校验签发票据的会话 Cookie 或 Agent 授权（见 `flows/auth.md`）。
 - `/data` 是面板的持久化边界（含 `transcode/`、`toolchains/` 与 `instance-id`）；媒体根与 MC 存档根都可能不在 `/data` 下——前者看 `HDSL_MEDIA_ROOT` / `transcode.media_root`，后者看 `mc.dir` / `HDSL_MC_DIR`（后者优先）/ `$HOME/mc`。

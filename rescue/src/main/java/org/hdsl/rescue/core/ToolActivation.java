@@ -40,7 +40,7 @@ public final class ToolActivation {
     /// small parameter schemas). `LoadTools` itself is always included.
     private static final Set<String> CORE_TOOLS = Set.of(
             "Read", "Write", "Edit", "Glob", "Grep", "Bash", "Git",
-            "TodoList", "AskUserQuestion", "ExitPlanMode", "Agent", "SubagentModels",
+            "TodoList", "AskUserQuestion", "ExitPlanMode", "Agent", "AgentControl", "SubagentModels",
             "TaskList", "TaskOutput", "TaskStop", "TaskInput", "WaitFor", "Checkpoint",
             "FetchURL", "WebSearch", "CompactContext", "RecallContext", "present", "BashPreview",
             "panel_status", "panel_logs", "panel_diagnose_instance",
@@ -55,7 +55,7 @@ public final class ToolActivation {
             "panel_instance_action", "panel_config_show", "panel_audit_log",
             "panel_accounts_list", "panel_models_list", "panel_transcode_status",
             "panel_transcode_action", "panel_node_status", "panel_mc_status",
-            "panel_mc_action", "panel_disk_cleanup", "panel_runtime_manage",
+            "panel_mc_action", "panel_mc_console", "panel_disk_cleanup", "panel_runtime_manage",
             "transcode_inspect", "transcode_manage", "inspect_database");
 
     private final Map<String, Tool> deferred = new LinkedHashMap<>();

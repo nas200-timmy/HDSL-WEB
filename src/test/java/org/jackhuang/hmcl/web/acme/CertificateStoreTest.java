@@ -116,4 +116,43 @@ class CertificateStoreTest {
         assertNotNull(CertificateService.validateDomains("example.com", List.of("*.*.example.com")));
         assertNull(CertificateService.validateDomains("example.com", List.of("a.b.example.com")));
     }
+
+    @Test
+    void activeForHostPicksTheApexDefaultCoveringTheHost() throws Exception {
+        CertificateStore store = CertificateStore.open(dataDir);
+
+        CertificateStore.Entry web = store.create("hdsl-web.top", List.of("hdsl-web.top"));
+        store.update(web.id, target -> {
+            target.source = CertificateStore.Source.ACME;
+            target.issuedDomains = List.of("hdsl-web.top");
+        });
+        store.setActive(web.id);
+
+        CertificateStore.Entry digi = store.create("nas200.top", List.of("nas200.top", "www.nas200.top"));
+        store.update(digi.id, target -> {
+            target.source = CertificateStore.Source.UPLOAD;
+            target.issuedDomains = List.of("nas200.top", "www.nas200.top");
+        });
+        store.setActive(digi.id);
+        // A fallback for the same apex must not shadow the active identity.
+        store.create("nas200.top", List.of("nas200.top"));
+
+        assertEquals(digi.id, store.activeForHost("nas200.top").id);
+        assertEquals(digi.id, store.activeForHost("WWW.NAS200.TOP.").id);
+        assertEquals(web.id, store.activeForHost("hdsl-web.top").id);
+        assertNull(store.activeForHost("unknown.example"));
+        assertNull(store.activeForHost(" "));
+    }
+
+    @Test
+    void activeForHostOnlyMatchesOneWildcardLabel() throws Exception {
+        CertificateStore store = CertificateStore.open(dataDir);
+        CertificateStore.Entry wildcard = store.create("example.com", List.of("*.example.com"));
+        store.update(wildcard.id, target -> target.issuedDomains = List.of("*.example.com"));
+        store.setActive(wildcard.id);
+
+        assertEquals(wildcard.id, store.activeForHost("api.example.com").id);
+        assertNull(store.activeForHost("example.com"));
+        assertNull(store.activeForHost("a.b.example.com"));
+    }
 }

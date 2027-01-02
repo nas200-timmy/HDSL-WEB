@@ -2664,10 +2664,10 @@
 .chat-provider-group-head {
   position: sticky;
   top: 0;
-  z-index: 1;
-  padding: 4px 2px 2px;
-  /* 与对话框同色：sticky 时下面的卡片不会从标题底下透出来。 */
-  background: var(--monet-surface-container-high);
+  z-index: 5;
+  padding: 6px 4px;
+  /* 与对话框同色且完全不透明：sticky 时下面的卡片不会从标题底下透出来。 */
+  background-color: var(--monet-surface-container-high);
   color: var(--monet-on-surface-variant);
   font-size: 11px;
 }
@@ -4222,4 +4222,27 @@
   .chat-header .context-meter {
     padding-right: 5px;
   }
+}
+
+.chat-part-notice {
+  margin: 4px 0 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.08);
+  color: var(--monet-on-surface-variant, #666);
+  font-size: 12px;
+  line-height: 1.5;
+  width: fit-content;
+}
+.chat-tool-output {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.08);
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }

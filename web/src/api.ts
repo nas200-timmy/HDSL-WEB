@@ -58,6 +58,7 @@ import type {
   BrandId,
   BrandInstallStatus,
   BrandInstance,
+  CodexLoginStatus,
   BrandVersions,
   ComfyInstallResult,
   ComfyManifest,
@@ -954,6 +955,18 @@ export const api = {
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}/endpoint`,
     ),
 
+  /** 仅 codex：实例登录状态（auth.json 是否存在 + 进行中的设备码流程） */
+  codexLoginStatus: (id: string) =>
+    request<CodexLoginStatus>(`/api/brands/codex/instances/${encodeURIComponent(id)}/login`),
+
+  /** 仅 codex：发起登录（设备码 / API key），返回同 codexLoginStatus 的结构 */
+  codexLoginStart: (id: string, body: { mode: "device" } | { mode: "api-key"; key: string }) =>
+    request<CodexLoginStatus>(`/api/brands/codex/instances/${encodeURIComponent(id)}/login`, jsonInit("POST", body)),
+
+  /** 仅 codex：取消进行中的设备码登录 */
+  codexLoginCancel: (id: string) =>
+    request<CodexLoginStatus>(`/api/brands/codex/instances/${encodeURIComponent(id)}/login`, { method: "DELETE" }),
+
   /** version 缺省用已装最新；一个版本没装 → 400 */
   createBrandInstance: (brand: BrandId, body: { name: string; version?: string; webEnabled?: boolean }) =>
     request<{ instance: BrandInstance }>(`/api/brands/${brand}/instances`, jsonInit("POST", body)),
@@ -966,7 +979,7 @@ export const api = {
       jsonInit("PATCH", body),
     ),
 
-  /** 仅 studio：升级到面板 jar 内嵌的版本；实例数据（studio.db/assets/keys）原地保留 */
+  /** 仅 studio：升级到面板 jar 内嵌的版本；实例数据（studio.mv.db/assets/keys）原地保留 */
   upgradeBrandInstance: (brand: BrandId, id: string) =>
     request<{
       instance: BrandInstance;

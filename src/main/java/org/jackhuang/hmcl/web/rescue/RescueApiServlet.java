@@ -405,6 +405,15 @@ public final class RescueApiServlet extends HttpServlet {
                         out.addProperty("started", started);
                         send(resp, out);
                     }
+                    case "inject-staged" -> {
+                        List<String> itemIds = new ArrayList<>();
+                        if (body.has("itemIds") && body.get("itemIds").isJsonArray()) {
+                            for (var el : body.getAsJsonArray("itemIds")) {
+                                if (el.isJsonPrimitive()) itemIds.add(el.getAsString());
+                            }
+                        }
+                        send(resp, service.injectQueuedItems(id, itemIds));
+                    }
                     case "cancel" -> {
                         service.cancel(id);
                         send(resp, ok());
@@ -859,10 +868,13 @@ public final class RescueApiServlet extends HttpServlet {
                     if (event != null) {
                         writer.write("data: " + GSON.toJson(event) + "\n\n");
                     } else {
-                        // Periodic heartbeat: lets the browser tell a live
-                        // connection from a half-open one and resets proxies'
-                        // idle timers.
-                        writer.write(": keepalive\n\n");
+                        // 心跳不只是保活：一并带上会话的 running，让客户端即使
+                        // 漏掉一次 turn_end 也能在下一拍把“正在处理…”收敛掉。
+                        // 纯 `: keepalive` 注释只能骗过空闲检测，不能纠正状态。
+                        JsonObject heartbeat = new JsonObject();
+                        heartbeat.addProperty("type", "heartbeat");
+                        heartbeat.addProperty("running", service.isSessionRunning(sessionId));
+                        writer.write("data: " + GSON.toJson(heartbeat) + "\n\n");
                     }
                     writer.flush();
                     if (writer.checkError()) {

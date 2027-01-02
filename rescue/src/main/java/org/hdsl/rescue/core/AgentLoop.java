@@ -92,7 +92,7 @@ public final class AgentLoop {
     /// every call looks read-only. (Read-only Bash, Read/Grep/Glob, FetchURL,
     /// WebSearch, panel queries and Agent all qualify for parallel execution.)
     private static final Set<String> SERIAL_ONLY_TOOLS = Set.of(
-            "TodoList", "AskUserQuestion", "ExitPlanMode", "CompactContext", "TaskStop");
+            "TodoList", "AskUserQuestion", "ExitPlanMode", "CompactContext", "TaskStop", "AgentControl");
     /// Cap on one parallel batch: a model that asks for 20 reads at once still
     /// gets them, just in waves, so a single step cannot spawn unbounded
     /// processes or connections.
@@ -142,6 +142,9 @@ public final class AgentLoop {
     }
 
     private final Set<Future<?>> activeTools = ConcurrentHashMap.newKeySet();
+    /// Approval ids requested by THIS loop instance (not sibling sub-agents
+    /// sharing the same ApprovalBroker). Cleared when answered.
+    private final Set<String> ownApprovalIds = ConcurrentHashMap.newKeySet();
     private volatile @Nullable ModelClient activeClient;
 
     private void cancelOngoing() {
@@ -151,6 +154,12 @@ public final class AgentLoop {
         }
         for (Future<?> future : activeTools) {
             future.cancel(true);
+        }
+        if (rearmApprovals) {
+            approvals.cancelAll();
+            if (context.runtime() != null) context.runtime().questions().cancelAll();
+        } else {
+            releaseInteractions();
         }
     }
 
@@ -702,10 +711,18 @@ public final class AgentLoop {
     /// Completes every pending approval and question of this session so a turn
     /// that dies mid-call cannot leave a blocked tool thread behind.
     private void releaseInteractions() {
-        approvals.cancelAll();
+        if (rearmApprovals) {
+            approvals.cancelAll();
+            SessionRuntime rt = context.runtime();
+            if (rt != null) rt.questions().cancelAll();
+            ownApprovalIds.clear();
+            return;
+        }
+        approvals.cancelIds(ownApprovalIds);
+        ownApprovalIds.clear();
         SessionRuntime rt = context.runtime();
-        if (rt != null) {
-            rt.questions().cancelAll();
+        if (rt != null && rt.subagentOwnerId() != null) {
+            rt.questions().dropByOwner(rt.subagentOwnerId());
         }
     }
 
@@ -904,8 +921,8 @@ public final class AgentLoop {
 
         SessionRuntime runtime = context.runtime();
         if (runtime != null && runtime.planMode()) {
-            if ("TaskStop".equals(tool.name())) {
-                events.toolRejected(call.id(), call.name(), "Plan 模式下不能停止后台任务");
+            if ("TaskStop".equals(tool.name()) || "AgentControl".equals(tool.name())) {
+                events.toolRejected(call.id(), call.name(), "Plan 模式下不能停止后台任务或子代理");
                 return Message.toolResult(call.id(), call.name(),
                         "{\"error\":\"plan_mode\",\"message\":\"blocked in plan mode\"}", true);
             }
@@ -1072,12 +1089,19 @@ public final class AgentLoop {
                     redactToolCall(call), previewOf(tool, redactToolCall(call)), riskOf(tool, args), scopeOf(tool, args), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
+            ownApprovalIds.add(approval.approvalId());
             events.approvalRequested(approval);
             ApprovalBroker.Answer answer;
             try {
                 answer = future.get();
+            } catch (InterruptedException e) {
+                approvals.cancelIds(java.util.List.of(approval.approvalId()));
+                Thread.currentThread().interrupt();
+                throw e;
             } catch (java.util.concurrent.ExecutionException e) {
                 answer = ApprovalBroker.Answer.reject("approval failed");
+            } finally {
+                ownApprovalIds.remove(approval.approvalId());
             }
             if (answer == null || answer.choice() == Approval.Choice.REJECT
                     || answer.choice() == Approval.Choice.REJECT_WITH_REASON) {

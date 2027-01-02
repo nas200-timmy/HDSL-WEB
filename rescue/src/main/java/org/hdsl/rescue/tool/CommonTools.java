@@ -38,6 +38,7 @@ public final class CommonTools {
                 .register(new RuntimeTools.AskUserQuestionTool())
                 .register(new RuntimeTools.ExitPlanModeTool())
                 .register(new RuntimeTools.AgentTool())
+                .register(new RuntimeTools.AgentControlTool())
                 .register(new RuntimeTools.SubagentModelsTool())
                 .register(new RuntimeTools.TaskListTool())
                 .register(new RuntimeTools.TaskOutputTool())

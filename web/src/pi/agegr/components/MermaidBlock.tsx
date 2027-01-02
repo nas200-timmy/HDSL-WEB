@@ -1,19 +1,18 @@
 // @ts-nocheck -- vendored agegr/pi-web React 19 sources compiled by Vite under panel React 18.
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
-import { vs } from "react-syntax-highlighter/dist/cjs/styles/prism";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/cjs/styles/prism";
+import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
+import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
+import { useBackToClose } from "../hooks/useBackToClose";
 import { useTheme } from "../hooks/useTheme";
 import { useFoldInPlace } from "../hooks/useFoldInPlace";
 import { useI18n } from "../hooks/useI18n";
-import { usePrismLanguage } from "../hooks/usePrismLanguages";
+import { useHighlightTurn } from "../hooks/usePrismLanguages";
 import { copyText } from "../lib/clipboard";
-import { takeHighlightBudget, waitForHighlight } from "../lib/highlight-queue";
-import { prismLanguageReady } from "../lib/prism-languages";
 
 interface MermaidBlockProps {
   code: string;
@@ -305,6 +304,7 @@ export function DiagramZoomDialog({ title, label, onClose, children }: {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [zoom, setZoom] = useState(1);
+  useBackToClose(true, onClose);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -440,7 +440,8 @@ function renderCodeLines({ rows, stylesheet, useInlineStyles }: CodeLinesProps) 
       children: number ? children.slice(1) : children,
     };
     return (
-      <span key={index} className="markdown-code-line">
+      // New when its tokens change in number, as the Source view's rows (FileViewer.tsx).
+      <span key={`${index}-${text.children.length}`} className="markdown-code-line">
         {number && (
           <span
             className="markdown-code-line-number"
@@ -454,6 +455,29 @@ function renderCodeLines({ rows, stylesheet, useInlineStyles }: CodeLinesProps) 
     );
   });
 }
+
+/** Lines a folded block still shows, the last ones fading out. */
+const FOLDED_LINES = 3;
+/** Code of so few lines folds only past this length, where they wrap to more rows than that. */
+const FOLD_MIN_CHARS = 400;
+/** What a folded block tokenizes, enough to close most comments that open in its lines. */
+const FOLDED_CHARS = 2_000;
+
+/** Whether folding hides any of the code. */
+function isFoldable(code: string): boolean {
+  return code.length > FOLD_MIN_CHARS || code.split("\n", FOLDED_LINES + 1).length > FOLDED_LINES;
+}
+
+function renderFoldedCodeLines({ rows, ...props }: CodeLinesProps) {
+  return renderCodeLines({ ...props, rows: rows.slice(0, FOLDED_LINES) });
+}
+
+/** The folded <pre>: its top padding and FOLDED_LINES rows, so a wrapped line is cut there too. */
+const FOLDED_CODE_STYLE: CSSProperties = {
+  maxHeight: `calc(11px + ${FOLDED_LINES} * 1.62em)`,
+  overflow: "clip",
+  maskImage: "linear-gradient(#000 35%, transparent)",
+};
 
 /** Lines per piece of a streaming fence. */
 const STREAM_CHUNK_LINES = 64;
@@ -493,7 +517,7 @@ function StreamingCodeChunks({ code }: { code: string }) {
 }
 
 /**
- * Syntax-highlighted code block with copy button, folded to its header by its language.
+ * Syntax-highlighted code block with copy button, folded to its first lines by its language.
  * Used as the "source" view for mermaid blocks and for all non-mermaid code fences.
  *
  * Memoized: parent markdown re-renders (e.g. streaming updates elsewhere in
@@ -513,18 +537,13 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
   // Folding waits for the reply to end: its blocks mount anew then, and one folded
   // before would open again under the reader.
   const [open, setOpen] = useState(true);
+  const foldable = !isStreaming && isFoldable(code);
+  // An edited file's preview can leave a folded block with nothing to fold.
+  const folded = foldable && !open;
   const { ref: headerRef, holdPlace } = useFoldInPlace<HTMLDivElement>(open);
   // The block's language loads as it mounts, streaming or not, so a streamed
   // reply usually finds it ready when it ends.
-  const languageReady = usePrismLanguage(lang);
-  const [highlighted, setHighlighted] = useState(
-    () => !isStreaming && prismLanguageReady(lang) && takeHighlightBudget(code.length),
-  );
-
-  useEffect(() => {
-    if (isStreaming || highlighted || !languageReady) return;
-    return waitForHighlight(() => setHighlighted(true));
-  }, [isStreaming, highlighted, languageReady]);
+  const highlighted = useHighlightTurn(lang, code.length, !isStreaming);
 
   const copy = () => {
     // A refused copy is silent: no "Copied", and the rejection is handled
@@ -537,8 +556,8 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
 
   return (
     <div className="markdown-code-block" dir="ltr">
-      <div ref={headerRef} className={`markdown-code-header${open ? "" : " is-folded"}`}>
-        {isStreaming ? <span className="markdown-code-lang">{lang || "text"}</span> : (
+      <div ref={headerRef} className="markdown-code-header">
+        {!foldable ? <span className="markdown-code-lang">{lang || "text"}</span> : (
           <button
             type="button"
             className="markdown-code-lang markdown-code-fold"
@@ -565,7 +584,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
           </button>
         </div>
       </div>
-      {!open ? null : isStreaming ? (
+      {isStreaming ? (
         <pre
           style={{
             margin: 0,
@@ -584,8 +603,14 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
           language={highlighted ? lang || "text" : "text"}
           style={isDark ? codeBlockDarkTheme : vs}
           showLineNumbers
-          lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal", flexShrink: 0 }}
-          renderer={renderCodeLines}
+          lineNumberStyle={{
+            color: "var(--text-dim)",
+            fontStyle: "normal",
+            flexShrink: 0,
+            // The highlighter's own width for the whole code, so folding does not move the text.
+            minWidth: `${String(code.split("\n").length).length}.25em`,
+          }}
+          renderer={folded ? renderFoldedCodeLines : renderCodeLines}
           customStyle={{
             margin: 0,
             padding: "11px 13px",
@@ -597,10 +622,11 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
             border: "none",
             borderRadius: 0,
             backgroundColor: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
+            ...(folded ? FOLDED_CODE_STYLE : null),
           }}
           codeTagProps={{ style: { fontFamily: "var(--font-mono)", fontWeight: "var(--font-mono-weight)" } }}
         >
-          {code}
+          {folded ? code.slice(0, FOLDED_CHARS) : code}
         </SyntaxHighlighter>
       )}
     </div>

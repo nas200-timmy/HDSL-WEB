@@ -184,6 +184,14 @@ class ApiGuardFilterTest {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[announced]))
                     .build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(200, chatImportRaw.statusCode(), "a raw session import must reach the handler");
+
+            // MiniMax 附件暂存也是 base64 JSON 正文，超过 1 MiB 的图片/文件必须先经过暂存接口落盘。
+            HttpResponse<String> mmStage = HttpClient.newHttpClient().send(HttpRequest.newBuilder(
+                            URI.create("http://127.0.0.1:" + port + "/api/minimax/abc123/stage-attachment"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[announced]))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, mmStage.statusCode(), "a 2 MiB MiniMax staged attachment must reach the handler");
         } finally {
             server.stop();
         }
@@ -269,6 +277,8 @@ class ApiGuardFilterTest {
         assertTrue(ApiGuardFilter.streamed("/api/rescue/attachments"));
         assertTrue(ApiGuardFilter.streamed("/api/rescue/attachments?sessionId=abc"));
         assertTrue(ApiGuardFilter.streamed("/api/chat/avatars"));
+        assertTrue(ApiGuardFilter.streamed("/api/minimax/abc123/stage-attachment"));
+        assertTrue(ApiGuardFilter.streamed("/panel/api/minimax/abc123/stage-attachment"));
     }
 
     @Test
@@ -282,6 +292,8 @@ class ApiGuardFilterTest {
         assertFalse(ApiGuardFilter.streamed("/api/instances"));
         assertFalse(ApiGuardFilter.streamed("/api/wallpapers-backup"));
         assertFalse(ApiGuardFilter.streamed("/api/chat/sessions/abc/messages"));
+        assertFalse(ApiGuardFilter.streamed("/api/minimax/abc123/http/minimax-desktop/api/v1/session/abc/message"));
+        assertFalse(ApiGuardFilter.streamed("/api/minimax/abc123/stage-attachment/extra"));
     }
 
     @Test

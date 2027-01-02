@@ -196,6 +196,7 @@ public final class RunCommandTool implements Tool {
                 startedCommand = inner;
             }
             var task = ctx.runtime().tasks().start(startedCommand, workDir, backgroundTimeout, ctx);
+            task.ownerAgentId = ctx.runtime().subagentOwnerId();
             JsonObject started = new JsonObject();
             started.addProperty("background", true);
             started.addProperty("taskId", task.id);
@@ -213,29 +214,7 @@ public final class RunCommandTool implements Tool {
         builder.directory(workDir.toFile());
         builder.redirectErrorStream(true);
         Map<String, String> env = builder.environment();
-        env.clear();
-        String path = org.hdsl.rescue.core.HostPlatform.defaultPath();
-        env.put("PATH", path);
-        env.put("HOME", ctx.workspace().toString());
-        env.put("LANG", "C.UTF-8");
-        env.put("HDSL_DATA", ctx.workspace().toString());
-        // Non-sensitive runtime variables that minimal containers / panel
-        // toolchains inject; dropping them breaks curl/git/npm/node with CA or
-        // shared-library errors.
-        for (String key : List.of(
-                "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
-                "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "LD_LIBRARY_PATH",
-                "LOCPATH", "TERMINFO_DIRS", "TERM", "TMPDIR",
-                "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
-                "npm_config_cache", "NPM_CONFIG_CACHE", "COREPACK_HOME", "PNPM_STORE_DIR")) {
-            copyEnv(env, key);
-        }
-        if (isWindows()) {
-            for (String key : List.of("SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "TEMP", "TMP")) {
-                copyEnv(env, key);
-            }
-            env.putIfAbsent("USERPROFILE", ctx.workspace().toString());
-        }
+        applyShellEnvironment(env, workDir.toString(), ctx.workspace().toString());
         ctx.prepareChildEnvironment(env);
 
         Process process;
@@ -444,16 +423,19 @@ public final class RunCommandTool implements Tool {
         return buildArgv(runtime, command);
     }
 
+    private static final String PS_UTF8_PREFIX =
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; ";
+
     private static List<String> buildArgv(Runtime runtime, String command) {
         if (runtime != null) {
             List<String> argv = new ArrayList<>();
             if ("powershell".equals(runtime.name()) || "pwsh".equals(runtime.name())) {
-                // 去掉末尾的 -Command，改用 -EncodedCommand 传原始脚本文本
+                // 去掉末尾的 -Command，改用 -EncodedCommand 传原始脚本文本（附 UTF-8 输出编码与静默进度条，避免 CLIXML 噪音和中文乱码）
                 for (String s : runtime.prefix()) {
                     if (!"-Command".equalsIgnoreCase(s)) argv.add(s);
                 }
                 argv.add("-EncodedCommand");
-                argv.add(powerShellEncodedCommand(command));
+                argv.add(powerShellEncodedCommand(PS_UTF8_PREFIX + command));
             } else {
                 argv.addAll(runtime.prefix());
                 argv.add(command);
@@ -469,6 +451,36 @@ public final class RunCommandTool implements Tool {
         return argv;
     }
 
+    /// Shared command-to-argv wrapper for foreground Bash and background tasks so Windows
+    /// (PowerShell `-EncodedCommand` / cmd `/c`) behaves identically in both paths.
+    public static List<String> shellCommandArgv(String command) {
+        return buildArgv(detectRuntime(), command);
+    }
+
+    /// Shared minimal child environment for foreground Bash and background tasks
+    /// (includes Windows `SystemRoot`/`TEMP`/`COMSPEC` and POSIX CA/library variables).
+    public static void applyShellEnvironment(Map<String, String> env, String cwd, String workspace) {
+        env.clear();
+        env.put("PATH", org.hdsl.rescue.core.HostPlatform.defaultPath());
+        env.put("HOME", cwd);
+        env.put("LANG", "C.UTF-8");
+        env.put("HDSL_DATA", workspace);
+        for (String key : List.of(
+                "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+                "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "LD_LIBRARY_PATH",
+                "LOCPATH", "TERMINFO_DIRS", "TERM", "TMPDIR",
+                "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                "npm_config_cache", "NPM_CONFIG_CACHE", "COREPACK_HOME", "PNPM_STORE_DIR")) {
+            copyEnv(env, key);
+        }
+        if (isWindows()) {
+            for (String key : List.of("SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "TEMP", "TMP")) {
+                copyEnv(env, key);
+            }
+            env.putIfAbsent("USERPROFILE", workspace);
+        }
+    }
+
     private static Runtime detectRuntime() {
         Runtime cached = cachedRuntime;
         if (cached != null) {
@@ -482,6 +494,19 @@ public final class RunCommandTool implements Tool {
         }
         cachedRuntime = runtime;
         return runtime;
+    }
+
+    /// Human-readable POSIX shell path that Bash will ACTUALLY use (same resolution
+    /// order as detectPosixRuntime: bash → sh → busybox sh; never claims zsh).
+    public static String describeResolvedPosixShell() {
+        if (isWindows()) return describeExpectedWindowsShell();
+        for (String candidate : List.of("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")) {
+            if (Files.isExecutable(Path.of(candidate))) return candidate;
+        }
+        for (String candidate : List.of("/bin/busybox", "/usr/bin/busybox")) {
+            if (Files.isExecutable(Path.of(candidate))) return candidate + " (sh)";
+        }
+        return null;
     }
 
     private static Runtime detectPosixRuntime() {

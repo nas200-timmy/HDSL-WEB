@@ -68,6 +68,19 @@ class SessionStoreTest {
     }
 
     @Test
+    void serverAttributedOriginSurvivesTheRoundTripAndNormalMessagesStayUnmarked() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        store.appendMessage(id, Message.user("[外部无头调用]\n正文", null, null, "external_headless"));
+        store.appendMessage(id, Message.user("普通用户消息"));
+
+        List<Message> history = store.load(id);
+        assertEquals(2, history.size());
+        assertEquals("external_headless", history.get(0).origin());
+        assertNull(history.get(1).origin());
+    }
+
+    @Test
     void toolCallsSurviveTheRoundTrip() throws Exception {
         SessionStore store = new SessionStore(dir);
         String id = store.create("t", "m", "ask");

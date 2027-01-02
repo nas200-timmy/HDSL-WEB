@@ -39,6 +39,7 @@ import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.eclipse.jetty.websocket.client.WebSocketClient;
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler;
+import org.hdsl.rescue.core.ToolRegistry;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.util.logging.Logger;
 import org.jackhuang.hmcl.web.acp.AcpSessionManager;
@@ -147,6 +148,8 @@ public final class HdslServer {
     /// gateway or session daemon is involved.
     private final org.jackhuang.hmcl.web.pi.PiNativeManager piNative;
     private final org.jackhuang.hmcl.web.rescue.RescueService rescueService;
+    private final org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation;
+    private final org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore;
     /// Closed on [stop] so no renderer worker writes into the data directory
     /// after Jetty has drained.
     private final org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr;
@@ -180,6 +183,8 @@ public final class HdslServer {
                        @Nullable ChatModule chat,
                        org.jackhuang.hmcl.web.pi.PiNativeManager piNative,
                        org.jackhuang.hmcl.web.rescue.RescueService rescueService,
+                       org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation,
+                       org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore,
                        org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr,
                        @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore,
                        Logger logger, AtomicLong startedAtMillis) {
@@ -196,6 +201,8 @@ public final class HdslServer {
         this.chat = chat;
         this.piNative = piNative;
         this.rescueService = rescueService;
+        this.developerElevation = developerElevation;
+        this.externalTokenStore = externalTokenStore;
         this.plainSsr = plainSsr;
         this.certificateStore = certificateStore;
         this.logger = logger;
@@ -297,12 +304,28 @@ public final class HdslServer {
                 instanceId, config.port);
         org.jackhuang.hmcl.web.auth.SessionCookies.bind(sessionCookieName);
         logger.info("Panel instance " + instanceId + " (session cookie " + sessionCookieName + ")");
+        // The rescue-ext token store is created before the session gate: the
+        // gate recognises a verified rescue-ext bearer as a machine credential,
+        // so the developer guard (which asks people for a password) lets it
+        // through. The external servlet still enforces loopback, tier and
+        // budgets afterwards.
+        org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore =
+                new org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore(
+                        config.dataDir, developerElevation);
+        // External Rescue tickets used to be a durable API-key file. They are
+        // now in-memory grants tied to the human elevation window; remove the
+        // old hash file so nothing can be mistaken for a still-valid ticket.
+        try {
+            java.nio.file.Files.deleteIfExists(
+                    config.dataDir.resolve("rescue").resolve("external-tokens.json"));
+        } catch (java.io.IOException ignored) {
+        }
         AuthFilter authFilter = new AuthFilter(authService, config.auth.disabled,
                 request -> request.isSecure()
                         || org.jackhuang.hmcl.web.http.RequestSecurity.forwardedHttps(request, config),
                 ttlSeconds, config.basePath, developerElevation, peerIdentity,
                 config.agent.remoteNeedsSession, config.agent.loopbackOnly,
-                () -> config.network.trustedProxies, sessionCookieName);
+                () -> config.network.trustedProxies, sessionCookieName, externalTokenStore);
         PasswordCrypto passwordCrypto = new PasswordCrypto();
         ChatCryptoService chatCrypto = new ChatCryptoService();
 
@@ -436,6 +459,8 @@ public final class HdslServer {
         context.addFilter(new FilterHolder(guardFilter), "/rescue/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(guardFilter), "/pi", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(guardFilter), "/pi/*", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/minimax", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/minimax/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(new ChatCryptoFilter(chatCrypto)),
                 "/api/chat/*", EnumSet.of(DispatcherType.REQUEST));
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.system.SystemApiServlet(
@@ -502,9 +527,25 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new ModelsApiServlet()), "/api/models/*");
         context.addServlet(new ServletHolder(new ZcodeApiServlet(config, terminals, terminalTickets,
                 authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/zcode/*");
-        context.addServlet(new ServletHolder(new BrandApiServlet(
+        BrandApiServlet brandApiServlet = new BrandApiServlet(
                 config, taskService, terminals, terminalTickets,
-                authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/brands/*");
+                authService, developerAuth, developerElevation, tlsActive, emergencyStop);
+        context.addServlet(new ServletHolder(brandApiServlet), "/api/brands/*");
+        // MiniMax Code 网页工作台：前端在面板 SPA（web/src/minimax/），后端桥接
+        // 到实例内 `mcode app-server --stdio` 子进程；不占用独立 Web 端口。
+        org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager minimaxWebManager =
+                new org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager(
+                        config, emergencyStop, brandApiServlet::closeInstanceTerminal);
+        brandApiServlet.setMiniMaxWeb(minimaxWebManager);
+        context.addServlet(new ServletHolder(
+                new org.jackhuang.hmcl.web.minimax.MiniMaxWebApiServlet(minimaxWebManager, emergencyStop)),
+                "/api/minimax/*");
+        context.addEventListener(new jakarta.servlet.ServletContextListener() {
+            @Override
+            public void contextDestroyed(jakarta.servlet.ServletContextEvent event) {
+                minimaxWebManager.closeAll();
+            }
+        });
         // ComfyUI 安装时的树形组件清单（docs/image-instance.md）：清单来自
         // src/main/resources/comfy/components.json，plan 只解析、install 写回实例 home。
         context.addServlet(new ServletHolder(
@@ -528,10 +569,14 @@ public final class HdslServer {
         // The built-in last-resort agent (Rescue): one in-process service, single
         // instance, lifecycle bound to the panel. The panel-side diagnosis and
         // instance-management tools are merged into every session's tool set.
+        // MC tools are rebound to the live McRuntime further down once it exists.
+        org.jackhuang.hmcl.web.rescue.RescuePanelTools rescuePanelTools =
+                new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir,
+                        chat == null ? null : chat.store(), runtime, terminals, config, taskService);
+        ToolRegistry rescueToolRegistry = rescuePanelTools.registry();
         org.jackhuang.hmcl.web.rescue.RescueService rescueService =
                 new org.jackhuang.hmcl.web.rescue.RescueService(config,
-                        new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir,
-                                chat == null ? null : chat.store(), runtime, terminals, config, taskService).registry(),
+                        rescueToolRegistry,
                         chat == null ? null : chat.store(),
                         developerElevation, mainConnector::getLocalPort, tlsActive);
         ServletHolder rescueHolder = new ServletHolder(
@@ -544,10 +589,21 @@ public final class HdslServer {
                 new jakarta.servlet.MultipartConfigElement(
                         uploadStaging.toString(), 60L * 1024 * 1024, 65L * 1024 * 1024, 1024 * 1024));
         context.addServlet(rescueHolder, "/api/rescue/*");
+        // Rescue 外部回环调用通道：仅直连回环 + 独立 rescue-ext Bearer token（管理端点另需开发者提权）。
+        // AuthFilter 把合法 token 识别为机器凭证（不进入面板 AgentScopes），随后 servlet
+        // 仍自行完成回环、档位、限速与预算校验；管理/监视端点不在该识别集合内。
+        context.addServlet(new ServletHolder(
+                new org.jackhuang.hmcl.web.rescue.ext.RescueExtApiServlet(
+                        externalTokenStore,
+                        new org.jackhuang.hmcl.web.rescue.ext.ExternalTaskScheduler(
+                                rescueService, externalTokenStore,
+                                org.jackhuang.hmcl.web.rescue.RescueConnections::defaultConnectionId),
+                        developerElevation, authService, config, tlsActive)),
+                "/api/rescue-ext/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,
-                passwordCrypto, taskService)),
+                passwordCrypto, taskService, externalTokenStore)),
                 "/api/developer/*");
         // Registered before the `/api/settings/*` holder below and matched by its longer prefix:
         // the download source is a launcher setting, and TLS is the other thing this path serves.
@@ -683,11 +739,18 @@ public final class HdslServer {
                 new org.jackhuang.hmcl.web.minecraft.McRuntime(
                         mcInstances, terminals, mcFeature, mcJava, mcVersionsRoot, mcJavaRoot,
                         config.mc.allowBundledJava);
+        // Bind Rescue MC tools to the exact runtime/manager used by the web console
+        // (overwrites only panel_mc_status / panel_mc_action / panel_mc_console).
+        for (org.hdsl.rescue.core.Tool tool : org.jackhuang.hmcl.web.rescue.McPanelTools
+                .registry(config.dataDir, config, terminals, mcRuntime).all()) {
+            rescueToolRegistry.register(tool);
+        }
         // E-Stop kills dsh processes in DeveloperApiServlet; these hooks extend
         // that brake to every other runtime and to in-process agent work. Each
         // hook runs independently on first engage only (PiNativeManager.stopAll
         // deliberately does not shut down its reaper, so Pi can restart later).
         emergencyStop.onEngage(piNative::stopAll);
+        emergencyStop.onEngage(minimaxWebManager::stopAllRunning);
         emergencyStop.onEngage(() -> {
             try {
                 rescueService.stopService();
@@ -806,7 +869,8 @@ public final class HdslServer {
 
         HdslServer built = new HdslServer(server, httpConfig, mainConnector, redirectConnector, ssl,
                 proxyWebSocketClient, acpSessions, terminals, mcRuntime, systemMetrics, chat,
-                piNative, rescueService, plainSsr, certificateStore, logger, startedAtMillis);
+                piNative, rescueService, developerElevation, externalTokenStore,
+                plainSsr, certificateStore, logger, startedAtMillis);
         self.set(built);
         return built;
     }
@@ -1048,6 +1112,14 @@ public final class HdslServer {
     /// entries they own before they delete or take over an instance. Exposed
     /// so the lifecycle tests can watch an instance's terminal the way the
     /// route leaves it, without a PTY in the picture.
+    public org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation() {
+        return developerElevation;
+    }
+
+    public org.jackhuang.hmcl.web.rescue.ext.ExternalTokenStore externalTokenStore() {
+        return externalTokenStore;
+    }
+
     public org.jackhuang.hmcl.web.terminal.TerminalManager terminals() {
         return terminals;
     }

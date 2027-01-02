@@ -24,6 +24,13 @@ function redirectToPanelLogin(): void {
 
 /** Installs same-origin API routing + panel session guard for the agegr bundle. */
 export function installAgegrBridge(instanceId: string): void {
+  // Keep upstream SSE consumers on main-thread EventSource (rewritten below) rather than
+  // a cross-instance SharedWorker whose root /api/streams fetches cannot be bridged.
+  try {
+    Object.defineProperty(window, "SharedWorker", { configurable: true, writable: true, value: undefined });
+  } catch {
+    // Ignore environments that disallow redefining SharedWorker.
+  }
   const apiPrefix = withBase(`/api/pi-native/${encodeURIComponent(instanceId)}/agegr/api/`);
   (window as unknown as { __PI_AGEGR_API_PREFIX__: string }).__PI_AGEGR_API_PREFIX__ = apiPrefix;
 

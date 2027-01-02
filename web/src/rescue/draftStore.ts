@@ -9,8 +9,12 @@
  *   的草稿迁移到真实会话 key 下，避免首发成功后草稿残留或丢失。
  */
 
+import { hasSecret } from "./secretPatterns.ts";
+
 export const NEW_SESSION_DRAFT_SCOPE = "__new__";
 export const DRAFT_KEY_PREFIX = "rescue.draft.";
+/** 含密钥/私钥的草稿只驻留在本页面内存 Map（刷新即清），绝不落 localStorage 明文。 */
+const sensitiveDraftMemory = new Map<string, string>();
 
 export interface DraftStorageLike {
   getItem(key: string): string | null;
@@ -35,9 +39,11 @@ function defaultStorage(): DraftStorageLike | null {
 }
 
 export function loadDraft(sessionId?: string | null, storage: DraftStorageLike | null = defaultStorage()): string {
+  const key = draftStorageKey(sessionId);
+  if (sensitiveDraftMemory.has(key)) return sensitiveDraftMemory.get(key) ?? "";
   if (!storage) return "";
   try {
-    return storage.getItem(draftStorageKey(sessionId)) ?? "";
+    return storage.getItem(key) ?? "";
   } catch {
     return "";
   }
@@ -48,9 +54,17 @@ export function saveDraft(
   value: string,
   storage: DraftStorageLike | null = defaultStorage(),
 ): void {
+  const key = draftStorageKey(sessionId);
+  if (value && hasSecret(value)) {
+    sensitiveDraftMemory.set(key, value);
+    if (storage) {
+      try { storage.removeItem(key); } catch { /* ignore */ }
+    }
+    return;
+  }
+  sensitiveDraftMemory.delete(key);
   if (!storage) return;
   try {
-    const key = draftStorageKey(sessionId);
     if (value) storage.setItem(key, value);
     else storage.removeItem(key);
   } catch {

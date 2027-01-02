@@ -36,6 +36,11 @@ import java.util.regex.Pattern;
 /// @param model       for assistant messages, the model id that produced it
 ///                    (e.g. `deepseek-flash`, `k3.2-flash`), so a conversation
 ///                    spanning model switches never confuses authorship
+/// @param origin      server-attributed user-message origin (for example
+///                    `external_headless`). It is set only by server-side
+///                    callers and is what makes the injected envelope visible
+///                    as server-authored in the session UI; ordinary messages
+///                    leave it null.
 public record Message(Role role,
                       String content,
                       @Nullable List<ToolCall> toolCalls,
@@ -45,7 +50,8 @@ public record Message(Role role,
                       @Nullable java.util.List<String> images,
                       @Nullable java.util.List<Attachment> attachments,
                       @Nullable String thinking,
-                      @Nullable String model) {
+                      @Nullable String model,
+                      @Nullable String origin) {
 
     public enum Role {SYSTEM, USER, ASSISTANT, TOOL}
 
@@ -68,6 +74,16 @@ public record Message(Role role,
         public Attachment withText(@Nullable String text) {
             return new Attachment(id, name, mime, kind, size, text);
         }
+    }
+
+    /// The ten-argument form kept for existing callers; origin is null.
+    public Message(Role role, String content, @Nullable List<ToolCall> toolCalls,
+                   @Nullable String toolCallId, @Nullable String name, boolean isError,
+                   @Nullable java.util.List<String> images,
+                   @Nullable java.util.List<Attachment> attachments,
+                   @Nullable String thinking,
+                   @Nullable String model) {
+        this(role, content, toolCalls, toolCallId, name, isError, images, attachments, thinking, model, null);
     }
 
     /// The seven-argument form: a message without attachments.
@@ -113,10 +129,19 @@ public record Message(Role role,
 
     public static Message user(String text, @Nullable java.util.List<String> images,
                                @Nullable java.util.List<Attachment> attachments) {
+        return user(text, images, attachments, null);
+    }
+
+    /// A user message with a server-attributed origin. The envelope itself is
+    /// in [content] for the model and the reader; [origin] is the non-spoofable
+    /// marker the UI uses to render it as server-injected.
+    public static Message user(String text, @Nullable java.util.List<String> images,
+                               @Nullable java.util.List<Attachment> attachments,
+                               @Nullable String origin) {
         return new Message(Role.USER, text, null, null, null, false,
                 images == null || images.isEmpty() ? null : java.util.List.copyOf(images),
                 attachments == null || attachments.isEmpty() ? null : java.util.List.copyOf(attachments),
-                null, null);
+                null, null, origin);
     }
 
     public static Message assistant(String text, @Nullable List<ToolCall> calls) {

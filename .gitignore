@@ -29,6 +29,12 @@ web/dist-ssr/
 /brands/pi-web/out/
 /brands/pi-agegr/out/
 
+# 构建产物：Codex Web 工作台 host（brands/codex-webui/out/host → jar）
+/src/main/resources/codex-web/
+/brands/codex-webui/out/
+/brands/codex-webui/dist/
+/brands/codex-webui/dist-server/
+
 
 # Gradle home (local cache, not source)
 .ghome/
