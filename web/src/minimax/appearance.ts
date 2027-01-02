@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 /**
  * MiniMax 工作台独立外观偏好（localStorage key: minimax.appearance.v1）。
  *
- * 与 Rescue / 面板 Monet 主题完全解耦：默认采用官方 MiniMax Code 设计 token
+ * 与 Rescue / 面板 Monet 主题完全解耦：默认采用浅色产品风设计 token
  * （浅色白底灰侧栏 + 近黑主按钮 + #0094fc 强调蓝；暗色 #171717 + 白主按钮）。
  * 壁纸、模糊、表面透明度与强调色作为本工作台自己的特色设置保留。
  */
@@ -21,7 +21,7 @@ export interface MinimaxAppearance {
 }
 
 export const DEFAULT_MINIMAX_APPEARANCE: MinimaxAppearance = {
-  mode: "system",
+  mode: "light",
   accent: "#0094FC",
   wallpaper: false,
   wallpaperOpacity: 36,
@@ -44,7 +44,7 @@ function clampInt(v: unknown, min: number, max: number, fallback: number): numbe
 
 export function normalizeMinimaxAppearance(raw: unknown): MinimaxAppearance {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const mode = o.mode === "light" || o.mode === "dark" ? o.mode : "system";
+  const mode = o.mode === "light" || o.mode === "dark" || o.mode === "system" ? o.mode : "light";
   const accentRaw = typeof o.accent === "string" ? o.accent.trim() : "";
   const accent = /^#[0-9a-fA-F]{6}$/.test(accentRaw) ? accentRaw.toUpperCase() : DEFAULT_MINIMAX_APPEARANCE.accent;
   return {

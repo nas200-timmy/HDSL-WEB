@@ -30,7 +30,7 @@ export function MinimaxAppearancePanel({ isDark }: { isDark: boolean }) {
   return (
     <div className="mm-appr-panel">
       <p className="mm-panel-hint">
-        外观偏好只保存在当前浏览器，与 Rescue 和面板主主题互不影响。默认是 MiniMax Code 官方中性配色；壁纸与磨砂是可选特色。
+        外观偏好只保存在当前浏览器，与 Rescue 和面板主主题互不影响。默认是浅色产品风配色；壁纸与毛玻璃效果是可选特色。
       </p>
 
       <div className="mm-appr-section">
@@ -44,7 +44,7 @@ export function MinimaxAppearancePanel({ isDark }: { isDark: boolean }) {
           ]}
           onChange={(mode) => updateMinimaxAppearance({ mode })}
         />
-        <div className="mm-muted-text" style={{ marginTop: 6 }}>当前实际生效：{isDark ? "深色" : "浅色"}（官方明暗色板）</div>
+        <div className="mm-muted-text" style={{ marginTop: 6 }}>当前实际生效：{isDark ? "深色" : "浅色"}（产品色板）</div>
       </div>
 
       <div className="mm-appr-section">
@@ -129,7 +129,7 @@ export function MinimaxAppearancePanel({ isDark }: { isDark: boolean }) {
 
       <div className="mm-appr-footer">
         <button type="button" className="mm-btn mm-btn-ghost" onClick={() => resetMinimaxAppearance()}>
-          恢复官方默认外观
+          恢复默认浅色外观
         </button>
       </div>
     </div>

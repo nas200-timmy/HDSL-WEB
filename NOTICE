@@ -182,6 +182,15 @@ it backs the PTY glue of the web terminal, and nothing else.
       project's GitHub Releases; it bundles CPython (PSF License) and the
       Python packages listed in Octop's own distribution metadata.
 
+  MiniMax Code WebUI (mcode-webui/minimax-code)
+      The MiniMax workbench stylesheet (`web/src/minimax/minimax.css`) and the
+      scoped design tokens (`web/src/minimax/webuiTokens.css`) adapt the design
+      tokens and visual layout conventions of mcode-webui/minimax-code, whose
+      code is Copyright (c) 2026 MiniMax Code and distributed under the MIT
+      License. The MIT license text is included alongside the stylesheet as
+      `web/src/minimax/LICENSE.mcode-webui`.
+      https://github.com/mcode-webui/minimax-code
+
   Eclipse Jetty (jetty-server, jetty-http, jetty-io, jetty-util, jetty-client,
   jetty-security, jetty-session, jetty-alpn-client, jetty-xml, jetty-jndi,
   jetty-plus, jetty-ee, the org.eclipse.jetty.ee10 / .ee10.websocket servlet

@@ -37,7 +37,7 @@ export function useMinimaxTheme(): MinimaxThemeStyle {
       isDark: tokens.isDark,
       appearance,
       wallpaperActive: tokens.wallpaperActive,
-      classes: ["mm-root", tokens.wallpaperActive ? "mm-wallpaper-on" : ""].filter(Boolean).join(" "),
+      classes: ["mm-root", tokens.isDark ? "mm-dark" : "mm-light", tokens.wallpaperActive ? "mm-wallpaper-on" : ""].filter(Boolean).join(" "),
     };
   }, [appearance, panelThemeMode, panelWallpaperUrl]);
 }

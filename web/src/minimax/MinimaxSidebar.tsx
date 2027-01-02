@@ -330,7 +330,8 @@ export function MinimaxSidebar(props: Props) {
         <>
           <div className="mm-side-head">
             <button type="button" className="mm-brand-icon-btn" title={`MiniMax Code · ${props.instanceName}（回到新任务首页）`} onClick={() => props.onNewTask()}>
-              <MmLogoIcon size={19} className="mm-brand-mark" />
+              <MmLogoIcon size={20} className="mm-brand-mark" />
+              <span className="mm-side-brand-name">MiniMax Code</span>
             </button>
             <div className="mm-side-head-actions">
               <button type="button" className="mm-head-icon" title="搜索会话（Ctrl/⌘+K）" onClick={() => setSearchOpen(true)}>

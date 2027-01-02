@@ -7,11 +7,11 @@ import {
   normalizeMinimaxAppearance,
 } from "../src/minimax/appearance.ts";
 
-test("默认外观是官方中性蓝与纯表面（壁纸默认关闭）", () => {
+test("默认外观是浅色产品风与纯表面（壁纸默认关闭）", () => {
   const a = normalizeMinimaxAppearance(null);
   assert.equal(a.accent, "#0094FC");
   assert.equal(a.wallpaper, false);
-  assert.equal(a.mode, "system");
+  assert.equal(a.mode, "light");
   assert.equal(a.surfaceOpacity, DEFAULT_MINIMAX_APPEARANCE.surfaceOpacity);
 
   const light = buildMinimaxTokens(a, false, "https://example.test/w.jpg");
@@ -52,6 +52,6 @@ test("外观数值归一化收敛越界值与非法色值", () => {
   assert.equal(n.surfaceOpacity, 100);
   assert.equal(n.wallpaperBlur, 0);
   assert.equal(n.wallpaperOpacity, 80);
-  assert.equal(n.mode, "system");
+  assert.equal(n.mode, "light");
   assert.equal(hexToRgba("#0094FC", 0.5), "rgba(0,148,252,0.500)");
 });
