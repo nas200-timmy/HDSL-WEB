@@ -49,8 +49,7 @@ public final class EnvProfile {
                 default -> "未找到可用 shell（Bash 工具不可用，改用纯 Java 工具）";
             };
         } else {
-            sh = firstExisting("/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh",
-                    "/bin/sh", "/usr/bin/sh", "/bin/busybox");
+            sh = RunCommandTool.describeResolvedPosixShell();
         }
         sb.append("；shell=").append(sh != null ? sh : "未找到可用 shell（Bash 工具不可用，改用纯 Java 工具）");
         org.hdsl.rescue.core.HostPlatform.Kind hostKind = org.hdsl.rescue.core.HostPlatform.current();
@@ -60,14 +59,17 @@ public final class EnvProfile {
         } else if (org.hdsl.rescue.core.HostPlatform.isBsd()) {
             sb.append("（BSD：包管理用 pkg（FreeBSD）或 pkg_add（OpenBSD），无 systemd/util-linux setpriv，脚本优先 POSIX sh）");
         }
-        for (String tool : List.of("git", "python3", "python", "node", "jq", "tar", "lsof")) {
-            String p = findOnPath(tool + (windows ? ".exe" : ""));
-            if (p != null) present.add(tool);
+        for (String tool : List.of("git", "python3", "python", "node", "npm", "pnpm", "jq", "tar", "lsof")) {
+            String matched = findToolOnEffectivePath(tool, windows, org.hdsl.rescue.core.HostPlatform.defaultPath());
+            if (matched != null) present.add(matched);
         }
-        sb.append("；Bash 子进程 PATH 可用工具: ").append(present.isEmpty() ? "无 git/python/node/jq 等外部工具（Windows 下只保留父进程 PATH 中的目录）" : String.join(",", present));
+        String defaultShellName = windows ? "pwsh/powershell/cmd" : "bash/sh";
+        sb.append("；Bash 子进程 PATH 可用工具（与运行时实际 PATH 一致）: ").append(
+                present.isEmpty() ? "无 git/python/node/jq 等外部工具（请使用纯 Java 兜底工具）" : String.join(",", present));
         sb.append("。纯 Java 兜底：无系统 git 用 Git(JGit)；改单字段 JSON 用 JsonEdit；解压/打包用 Archive；");
-        sb.append("查端口与进程用 NetInfo；打多段补丁用 Patch；备目录用 CopyDir；文件读写优先 Read/Edit/Write。");
-        sb.append("注意：面板进程以 root 运行，降权身份无法 jstack/ptrace 它（Operation not permitted）；");
+        sb.append("查端口与进程用 NetInfo；打多段补丁用 Patch；备目录用 CopyDir；文件读写优先 Read/Edit/Write。命令通过 ")
+          .append(defaultShellName).append(" 执行。");
+        sb.append(identityAndWindowsNote(windows, org.hdsl.rescue.core.HostPlatform.effectiveUid()));
         sb.append("线程级诊断请用 panel_logs / 审计日志 / 隔离探针，不要反复尝试 jstack。");
 
         // 只读磁盘与剩余空间
@@ -94,26 +96,54 @@ public final class EnvProfile {
         return Files.isExecutable(b) && !Files.exists(Path.of("/bin/bash"));
     }
 
-    private static String firstExisting(String... candidates) {
-        for (String c : candidates) {
-            if (Files.isExecutable(Path.of(c))) return c;
-        }
-        return null;
-    }
-
-    private static String findOnPath(String name) {
-        String pathEnv = System.getenv("PATH");
+    /// Finds a tool on the EXACT PATH Bash children will receive (HostPlatform.defaultPath).
+    /// On Windows checks .exe and .cmd shims (e.g. npm.cmd) and filters out WindowsApps
+    /// zero-byte Store stubs purely via filesystem metadata — never executes them.
+    static String findToolOnEffectivePath(String tool, boolean windows, String pathEnv) {
         if (pathEnv == null) return null;
+        String[] exts = windows ? new String[]{".exe", ".cmd"} : new String[]{""};
         for (String dir : pathEnv.split(java.io.File.pathSeparator)) {
             if (dir == null || dir.isBlank()) continue;
-            try {
-                Path p = Path.of(dir, name);
-                if (Files.isExecutable(p) && !Files.isDirectory(p)) return p.toString();
-            } catch (Exception ignored) {
+            for (String ext : exts) {
+                try {
+                    Path p = Path.of(dir, tool + ext);
+                    if (!Files.exists(p) || Files.isDirectory(p) || !Files.isExecutable(p)) continue;
+                    if (windows && isWindowsStoreStub(p)) continue;
+                    return tool + ext;
+                } catch (Exception ignored) {
+                }
             }
         }
         return null;
     }
+
+    private static boolean isWindowsStoreStub(Path p) {
+        String norm = p.toString().toLowerCase(Locale.ROOT).replace('\\', '/');
+        if (norm.contains("/windowsapps/")) return true;
+        try {
+            // Store execution aliases are reparse points or 0-byte placeholders
+            if (Files.size(p) == 0) return true;
+        } catch (IOException ignored) {
+        }
+        return false;
+    }
+
+
+    static String identityAndWindowsNote(boolean windows, long euid) {
+        StringBuilder sb = new StringBuilder();
+        if (windows) {
+            sb.append("Windows 提示：不要在 cmd 里直接敲 python3（若无真实 Python 且存在商店占位 stub，可能弹微软商店）；请运行本画像列出的真实解释器名称（如 python 或完整路径）。");
+            sb.append("注意：面板 JVM 与降权子进程的运行身份不同时，跨权限 jstack 可能被拒绝；");
+        } else {
+            if (euid == 0) {
+                sb.append("注意：面板进程以 root 运行，降权身份无法 jstack/ptrace 它（Operation not permitted）；");
+            } else if (euid > 0) {
+                sb.append("注意：面板进程以非 root 用户运行（uid=").append(euid).append("）；root_file/pkg 等需 root 工具不可用，jstack 非面板属主进程可能被拒绝；");
+            }
+        }
+        return sb.toString();
+    }
+
 
     private static String detectSecuritySoftware(boolean windows) {
         if (!windows) return null;

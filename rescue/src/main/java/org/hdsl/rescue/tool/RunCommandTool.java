@@ -496,6 +496,19 @@ public final class RunCommandTool implements Tool {
         return runtime;
     }
 
+    /// Human-readable POSIX shell path that Bash will ACTUALLY use (same resolution
+    /// order as detectPosixRuntime: bash → sh → busybox sh; never claims zsh).
+    public static String describeResolvedPosixShell() {
+        if (isWindows()) return describeExpectedWindowsShell();
+        for (String candidate : List.of("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")) {
+            if (Files.isExecutable(Path.of(candidate))) return candidate;
+        }
+        for (String candidate : List.of("/bin/busybox", "/usr/bin/busybox")) {
+            if (Files.isExecutable(Path.of(candidate))) return candidate + " (sh)";
+        }
+        return null;
+    }
+
     private static Runtime detectPosixRuntime() {
         for (String candidate : List.of("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")) {
             if (Files.isExecutable(Path.of(candidate))) {
