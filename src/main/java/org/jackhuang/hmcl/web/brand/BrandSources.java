@@ -58,12 +58,20 @@ public final class BrandSources {
     /// metacharacters and userinfo (`user:pass@host`) are all shapes nobody meant to type.
     private static final String REFUSED = "\"'`\\#$;|&@";
 
-    /// Where PyPI packages come from when nothing else says.
-    public static final String PYPI_DEFAULT = "https://pypi.org/simple";
+    /// Official upstream PyPI index (a selectable preset, not the default).
+    public static final String PYPI_OFFICIAL = "https://pypi.org/simple";
 
-    /// Where the CPython build comes from when nothing else says.
-    public static final String PYTHON_DEFAULT =
+    /// Where PyPI packages come from when neither a setting nor an environment variable says:
+    /// a domestic mirror measured around 4 MB/s here, against ~40 KB/s on official PyPI.
+    public static final String PYPI_DEFAULT = "https://pypi.tuna.tsinghua.edu.cn/simple";
+
+    /// Official upstream python-build-standalone release base.
+    public static final String PYTHON_OFFICIAL =
             "https://github.com/astral-sh/python-build-standalone/releases/download";
+
+    /// Where CPython builds come from when neither a setting nor an environment variable says.
+    public static final String PYTHON_DEFAULT =
+            "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone";
 
     /// Where version source archives come from when nothing else says: GitHub's codeload, which
     /// serves a tag's zip directly and does not need the git transport.
@@ -87,24 +95,24 @@ public final class BrandSources {
     }
 
     private static final List<Preset> PYPI_PRESETS = List.of(
-            new Preset(ENVIRONMENT, "跟随部署环境（默认）", "",
-                    "用 UV_DEFAULT_INDEX / PIP_INDEX_URL，都没有就用官方 PyPI"),
-            new Preset("official", "PyPI 官方", PYPI_DEFAULT,
-                    "海外源；本机实测约 40 KB/s"),
+            new Preset(ENVIRONMENT, "跟随部署环境", "",
+                    "用 UV_DEFAULT_INDEX / PIP_INDEX_URL，未设置时用默认清华 TUNA"),
+            new Preset("tuna", "清华 TUNA（默认）", PYPI_DEFAULT,
+                    "与 wheel 同源，实测约 4 MB/s"),
             new Preset("aliyun", "阿里云", "https://mirrors.aliyun.com/pypi/simple",
-                    "本机实测约 6.6 MB/s"),
-            new Preset("tuna", "清华 TUNA", "https://pypi.tuna.tsinghua.edu.cn/simple",
-                    "教育网常用；JSON API 与 simple 索引都通"),
+                    "国内备选，实测约 4 MB/s"),
             new Preset("ustc", "中科大 USTC", "https://mirrors.ustc.edu.cn/pypi/simple",
-                    "教育网常用"));
+                    "教育网备选，实测约 3.4 MB/s"),
+            new Preset("official", "PyPI 官方", PYPI_OFFICIAL,
+                    "海外源；实测约 40 KB/s 甚至超时"));
 
     private static final List<Preset> PYTHON_PRESETS = List.of(
-            new Preset(ENVIRONMENT, "跟随部署环境（默认）", "",
-                    "用 UV_PYTHON_INSTALL_MIRROR，没有就用 GitHub 官方"),
-            new Preset("github", "GitHub 官方", PYTHON_DEFAULT,
-                    "本机实测不可用（连接超时）"),
-            new Preset("nju", "南京大学", "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone",
-                    "本机实测约 6.45 MB/s；含 2025 年以来各 tag"));
+            new Preset(ENVIRONMENT, "跟随部署环境", "",
+                    "用 UV_PYTHON_INSTALL_MIRROR，未设置时默认南京大学镜像"),
+            new Preset("nju", "南京大学（默认）", PYTHON_DEFAULT,
+                    "默认国内源；实测 musl 预编译包约 8.6 MB/s，SHA-256 与官方一致"),
+            new Preset("github", "GitHub 官方", PYTHON_OFFICIAL,
+                    "海外源；实测很慢或超时"));
 
     /// Version source archives: `codeload` serves `<base>/<slug>/zip/refs/tags/<tag>` directly, so a
     /// mirror only has to proxy one host — no git transport, no API.

@@ -167,13 +167,9 @@ public final class DshDoctor {
         boolean linux = org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
                 == org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX;
         if (linux && PythonRuntimeManager.isMusl()) {
-            java.util.List<String> missingMusl = BootstrapRuntimeManager.muslNodeLibrariesAvailable()
-                    ? java.util.List.of() : BootstrapRuntimeManager.missingHostMuslNodeLibraries();
-            out.println("  runtime closure: " + (missingMusl.isEmpty()
-                    ? "musl libstdc++/libgcc provided"
-                            + (BootstrapRuntimeManager.muslBundleHasNodeLibraries()
-                            ? " (pinned musl bundle)" : " (host)")
-                    : "missing musl " + String.join(", ", missingMusl)));
+            out.println("  runtime closure: " + formatMuslClosure(
+                    BootstrapRuntimeManager.muslNodeLibrariesAvailable(),
+                    BootstrapRuntimeManager.muslBundleHasNodeLibraries()));
         } else {
             out.println("  runtime closure: " + (linux
                     ? formatClosure(closure, BootstrapRuntimeManager.missingNodeLibraries(), true)
@@ -245,6 +241,19 @@ public final class DshDoctor {
         out.println(runtimeOk ? "Result: ready to install DeepSeek Harness versions."
                 : "Result: the JavaScript toolchain is incomplete.");
         return runtimeOk ? 0 : 1;
+    }
+
+    /// The musl closure row: either the host provides the libraries, the panel's
+    /// pinned musl bundle supplies them (injected via LD_LIBRARY_PATH when spawning),
+    /// or neither does — in which case it is a real shortage and shouts `MISSING`.
+    static String formatMuslClosure(boolean hostOk, boolean bundleOk) {
+        if (hostOk) {
+            return "musl libstdc++/libgcc provided (host)";
+        }
+        if (bundleOk) {
+            return "musl libstdc++/libgcc provided (pinned musl bundle, injected via LD_LIBRARY_PATH)";
+        }
+        return "MISSING musl libstdc++.so.6, libgcc_s.so.1 [a Node.js binary would not start]";
     }
 
     /// Runs a row that may depend on a catalogue section an operator left out.

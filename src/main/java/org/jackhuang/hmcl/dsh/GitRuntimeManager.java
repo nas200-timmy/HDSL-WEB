@@ -116,6 +116,9 @@ public final class GitRuntimeManager {
 
     /// The version directory name for this host.
     public static String versionForHost() {
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX && PythonRuntimeManager.isMusl()) {
+            return "git-musl-" + hostArch();
+        }
         BootstrapCatalog.Git git = BootstrapCatalog.current().git();
         if (git == null) {
             return "git-unavailable";
@@ -137,8 +140,10 @@ public final class GitRuntimeManager {
             return git.windows() != null && Architecture.CURRENT_ARCH == Architecture.X86_64;
         }
         if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
-            return !PythonRuntimeManager.isMusl()
-                    && git.linux() != null && !git.linux().artifacts(hostArch()).isEmpty();
+            if (PythonRuntimeManager.isMusl()) {
+                return muslGitSupported();
+            }
+            return git.linux() != null && !git.linux().artifacts(hostArch()).isEmpty();
         }
         return false;
     }
@@ -208,6 +213,13 @@ public final class GitRuntimeManager {
                     BootstrapArchive.extractAll(download, "zip", staging);
                     Files.deleteIfExists(download);
                     records.add(record("mingit", windows.url(), windows.sha256(), 0, "zip"));
+                } else if (PythonRuntimeManager.isMusl()) {
+                    try {
+                        installMusl(staging, progress, records);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("bootstrap_git_interrupted", e);
+                    }
                 } else {
                     List<BootstrapCatalog.ToolchainArtifact> artifacts =
                             git.linux().artifacts(hostArch());
@@ -286,6 +298,137 @@ public final class GitRuntimeManager {
     /// Whether the host's `PATH` already provides `git`.
     public static boolean hostHasGit(@Nullable String path) {
         return Executables.resolve("git", path).isPresent();
+    }
+
+    static boolean muslGitSupported() {
+        return OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
+                && (Architecture.CURRENT_ARCH == Architecture.X86_64
+                || Architecture.CURRENT_ARCH == Architecture.ARM64);
+    }
+
+    private void installMusl(Path staging, BootstrapRuntimeManager.Progress progress,
+                             List<BootstrapRuntimeManager.ArtifactRecord> records)
+            throws IOException, InterruptedException {
+        String archDir = Architecture.CURRENT_ARCH == Architecture.ARM64 ? "aarch64" : "x86_64";
+        Path downloads = staging.resolve(".downloads");
+        Files.createDirectories(downloads);
+        progress.stage("下载 musl Alpine 软件包索引", 0.08);
+        Path indexTar = downloads.resolve("APKINDEX.tar.gz");
+        String indexMirror = fetchFromMirrors(mirrorUrlsFor(MuslGitPackages.BRANCH, archDir, "APKINDEX.tar.gz"),
+                indexTar, 0.1);
+        MuslGitPackages.Index index = readApkIndex(indexTar);
+        List<String> packages = MuslGitPackages.resolveGitSet(index);
+        List<String> apkNames = MuslGitPackages.apkNames(index, packages);
+        List<String> mirrors = new ArrayList<>();
+        mirrors.add(indexMirror);
+        for (String m : MuslGitPackages.MIRRORS) {
+            if (!m.equals(indexMirror)) {
+                mirrors.add(m);
+            }
+        }
+        for (int i = 0; i < packages.size(); i++) {
+            String pkg = packages.get(i);
+            String apk = apkNames.get(i);
+            MuslGitPackages.Pkg meta = index.pkgs.get(pkg);
+            Path file = downloads.resolve(apk);
+            progress.stage("下载 musl git 依赖包 " + pkg + "（" + (i + 1) + "/" + packages.size() + "）",
+                    0.15 + 0.55 * (i + 1) / packages.size());
+            fetchWithRetry(mirrors, MuslGitPackages.BRANCH, archDir, apk, file, meta.size());
+            records.add(record(apk, indexMirror + "/" + MuslGitPackages.BRANCH
+                    + "/main/" + archDir + "/" + apk, "", meta.size(), "apk"));
+        }
+        progress.stage("组装 musl git 与依赖库", 0.76);
+        for (int i = 0; i < packages.size(); i++) {
+            Path file = downloads.resolve(apkNames.get(i));
+            MuslGitPackages.unpackApk(file, packages.get(i).equals("git"), staging);
+        }
+        BootstrapRuntimeManager.deleteTree(downloads);
+        writeMuslWrapper(staging);
+        progress.stage("校验 musl git 可执行", 0.88);
+    }
+
+    private String fetchFromMirrors(List<String> urls, Path target, double fraction)
+            throws IOException, InterruptedException {
+        IOException failure = null;
+        for (String url : urls) {
+            Files.deleteIfExists(target);
+            try {
+                source.fetch(url, target);
+                return url.substring(0, url.indexOf("/" + MuslGitPackages.BRANCH + "/"));
+            } catch (IOException e) {
+                failure = e;
+            }
+        }
+        throw new IOException("bootstrap_git_index_failed: "
+                + (failure == null ? "no mirror answered" : failure.getMessage()), failure);
+    }
+
+    private void fetchWithRetry(List<String> mirrors, String branch, String archDir,
+                                String apk, Path target, long expectedSize)
+            throws IOException, InterruptedException {
+        IOException failure = null;
+        for (String mirror : mirrors) {
+            Files.deleteIfExists(target);
+            String url = mirror + "/" + branch + "/main/" + archDir + "/" + apk;
+            try {
+                source.fetch(url, target);
+                if (expectedSize > 0 && Files.size(target) != expectedSize) {
+                    throw new IOException("size mismatch: expected " + expectedSize
+                            + " got " + Files.size(target));
+                }
+                return;
+            } catch (IOException e) {
+                failure = e;
+            }
+        }
+        throw new IOException("bootstrap_git_download_failed for " + apk + ": "
+                + (failure == null ? "all mirrors failed" : failure.getMessage()), failure);
+    }
+
+    private static List<String> mirrorUrlsFor(String branch, String archDir, String file) {
+        List<String> urls = new ArrayList<>();
+        for (String mirror : MuslGitPackages.MIRRORS) {
+            urls.add(mirror + "/" + branch + "/main/" + archDir + "/" + file);
+        }
+        return urls;
+    }
+
+    private static MuslGitPackages.Index readApkIndex(Path archive) throws IOException {
+        try (java.io.InputStream file = new java.io.BufferedInputStream(Files.newInputStream(archive));
+             java.util.zip.GZIPInputStream data = new java.util.zip.GZIPInputStream(file);
+             kala.compress.archivers.tar.TarArchiveInputStream tar =
+                     new kala.compress.archivers.tar.TarArchiveInputStream(data)) {
+            kala.compress.archivers.tar.TarArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                if ("APKINDEX".equals(entry.getName())) {
+                    String text = new String(tar.readNBytes((int) entry.getSize()),
+                            StandardCharsets.UTF_8);
+                    return MuslGitPackages.parseIndex(text);
+                }
+            }
+        }
+        throw new IOException("APKINDEX.tar.gz has no APKINDEX entry");
+    }
+
+    private static void writeMuslWrapper(Path staging) throws IOException {
+        Path bin = staging.resolve("bin");
+        Files.createDirectories(bin);
+        Path core = staging.resolve("libexec/git-core/git");
+        if (!Files.isRegularFile(core)) {
+            throw new IOException("bootstrap_git_failed: musl git binary was not unpacked");
+        }
+        String script = "#!/bin/sh\n"
+                + "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
+                + "root=$(CDPATH= cd -- \"$here/..\" && pwd)\n"
+                + "LD_LIBRARY_PATH=\"$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\" \\\n"
+                + "GIT_EXEC_PATH=\"$root/libexec/git-core\" \\\n"
+                + "GIT_TEMPLATE_DIR=\"$root/share/git-core/templates\" \\\n"
+                + "exec \"$root/libexec/git-core/git\" \"$@\"\n";
+        Path wrapper = bin.resolve("git");
+        Files.deleteIfExists(wrapper);
+        Files.writeString(wrapper, script, StandardCharsets.UTF_8);
+        wrapper.toFile().setExecutable(true, false);
+        core.toFile().setExecutable(true, false);
     }
 
     private static void writeLinuxWrapper(Path staging) throws IOException {

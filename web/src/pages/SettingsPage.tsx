@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, isNotImplemented, type NetworkTrust } from "../api";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { BrandManagementPanel } from "../components/BrandManagementPanel";
+import { PackageSourcesCard } from "../components/PackageSourcesCard";
 import { LegalCard } from "../components/LegalCard";
 import { McAboutCard } from "../components/McAboutCard";
 import { LogsCard } from "../components/LogsCard";
@@ -1642,6 +1643,8 @@ function DownloadSourceTab() {
           </>
         ) : null}
       </div>
+
+      <PackageSourcesCard />
 
       <OutboundTlsCard />
     </>
@@ -5363,8 +5366,9 @@ function RuntimeTab() {
   }, []);
 
   const checks = report?.checks ?? [];
-  const failCount = checks.filter((c) => statusOf(c.status) === "fail").length;
-  const warnCount = checks.filter((c) => statusOf(c.status) === "warn").length;
+  const sectionChecks = checks.filter((c) => c.id !== "overall");
+  const failCount = sectionChecks.filter((c) => statusOf(c.status) === "fail").length;
+  const warnCount = sectionChecks.filter((c) => statusOf(c.status) === "warn").length;
 
   return (
     <>

@@ -1,4 +1,5 @@
 import { domToCanvas } from "modern-screenshot";
+import { formatDateTime } from "./utils";
 
 /*
  * 长截图：把当前页面内容区（以及它内部所有 overflow 滚动容器）临时展开，
@@ -246,7 +247,7 @@ export async function capturePageScreenshot(
     );
     context.textAlign = "right";
     context.fillText(
-      new Date().toLocaleString("zh-CN", { hour12: false }),
+      formatDateTime(Date.now()),
       outer.width - OUTER_PADDING * scale,
       footerCenterY,
     );

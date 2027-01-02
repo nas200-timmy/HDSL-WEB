@@ -52,6 +52,22 @@ class DoctorStatusTest {
     /// `ok` left the panel claiming a healthy environment it could not run in.
     /// These are the exact rows `DshDoctor.formatClosure`/`formatToolchain` emit.
     @Test
+    void pythonOptionalAbsenceIsAWarningWhileMissingMuslIsAFailure() {
+        assertEquals("warn", DoctorApiServlet.statusForSection("Python",
+                "  interpreter: none (no usable python3)\n  managed:     not installed"));
+        assertEquals("ok", DoctorApiServlet.statusForSection("Python",
+                "  interpreter: /usr/bin/python3  [system]"));
+        assertEquals("fail", DoctorApiServlet.statusOf(
+                DshDoctorHelper.missingMuslSample()));
+    }
+
+    private static final class DshDoctorHelper {
+        static String missingMuslSample() {
+            return "  runtime closure: MISSING musl libstdc++.so.6, libgcc_s.so.1 [a Node.js binary would not start]";
+        }
+    }
+
+    @Test
     void theBootstrapShortageIsAFailureNotAnAllClear() {
         assertEquals("fail", DoctorApiServlet.statusOf(
                 "  node libraries:  MISSING libstdc++.so.6, libatomic.so.1"

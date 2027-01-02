@@ -65,7 +65,7 @@ public final class DoctorApiServlet extends HttpServlet {
             JsonObject check = new JsonObject();
             check.addProperty("id", slug(section.title()));
             check.addProperty("name", section.title());
-            check.addProperty("status", statusOf(section.body()));
+            check.addProperty("status", statusForSection(section.title(), section.body()));
             if (!section.body().isBlank()) {
                 check.addProperty("detail", section.body());
             }
@@ -137,6 +137,20 @@ public final class DoctorApiServlet extends HttpServlet {
     ///
     /// @param body the section's body
     /// @return `fail`, `warn` or `ok`
+    /// Per-section status: delegates to the shared marker rules, then treats an
+    /// on-demand Python that is not installed yet as a warning (Python is optional
+    /// until a brand asks for it, so it is neither a green pass nor a hard failure).
+    static String statusForSection(String title, String body) {
+        String base = statusOf(body);
+        if (!"ok".equals(base)) {
+            return base;
+        }
+        if ("Python".equals(title) && body.contains("interpreter: none")) {
+            return "warn";
+        }
+        return "ok";
+    }
+
     static String statusOf(String body) {
         String lower = body.toLowerCase(Locale.ROOT);
         // `MISSING` is matched case-sensitively: it is the bootstrap report's own

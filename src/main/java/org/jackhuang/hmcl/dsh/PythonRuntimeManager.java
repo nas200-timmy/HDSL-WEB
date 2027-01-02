@@ -192,10 +192,6 @@ public final class PythonRuntimeManager {
                             PythonRecord record, boolean current) {
     }
 
-    /// The mirror the deployment named, resolved once: an invalid value would
-    /// otherwise be re-read and re-warned on every child process.
-    private static final @Nullable String MIRROR_BASE = mirrorBase();
-
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
             .connectTimeout(Duration.ofSeconds(20))
@@ -257,7 +253,9 @@ public final class PythonRuntimeManager {
         if (canonical == null) {
             return null;
         }
-        return MIRROR_BASE == null ? canonical : relocated(canonical, MIRROR_BASE);
+        String base = mirrorBase();
+        return base == null || base.equals(python().releaseBase())
+                ? canonical : relocated(canonical, base);
     }
 
     /// Whether this host is a musl Linux (Alpine and relatives).
@@ -327,33 +325,30 @@ public final class PythonRuntimeManager {
         return build.matches("\\d{8}") ? build : "";
     }
 
-    /// `UV_PYTHON_INSTALL_MIRROR` (the deployment's existing knob) or
-    /// `HDSL_PYTHON_MIRROR`, when either is a usable https base.
+    /// The base in force from settings / environment / domestic default
+    /// (`BrandSources.python()`), accepted only when it is a pinned https base.
     static @Nullable String mirrorBase() {
-        for (String name : List.of("UV_PYTHON_INSTALL_MIRROR", "HDSL_PYTHON_MIRROR")) {
-            String value = System.getenv(name);
-            if (value == null || value.isBlank()) {
-                continue;
-            }
-            String normalized = value.trim();
-            while (normalized.endsWith("/")) {
-                normalized = normalized.substring(0, normalized.length() - 1);
-            }
-            try {
-                URI uri = URI.create(normalized);
-                if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
-                        || uri.getUserInfo() != null || uri.getQuery() != null
-                        || uri.getFragment() != null
-                        || normalized.toLowerCase(Locale.ROOT).contains("latest")) {
-                    throw new IllegalArgumentException("not a pinned https base");
-                }
-                return normalized;
-            } catch (RuntimeException e) {
-                LOG.warning(name + " is not usable as a Python mirror (" + e.getMessage()
-                        + "); using the canonical address");
-            }
+        String candidate = org.jackhuang.hmcl.web.brand.BrandSources.python().url();
+        if (candidate == null || candidate.isBlank()) {
+            return null;
         }
-        return null;
+        String normalized = candidate.trim().replaceAll("/+$", "");
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        try {
+            URI uri = URI.create(normalized);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+                    || uri.getUserInfo() != null || uri.getQuery() != null
+                    || uri.getFragment() != null || lower.contains("latest")) {
+                LOG.warning("Python mirror " + normalized
+                        + " is not a pinned https base; using the canonical address");
+                return null;
+            }
+            return normalized;
+        } catch (RuntimeException e) {
+            LOG.warning("Python mirror is not usable (" + e.getMessage()
+                    + "); using the canonical address");
+            return null;
+        }
     }
 
     private static String platformTag() {

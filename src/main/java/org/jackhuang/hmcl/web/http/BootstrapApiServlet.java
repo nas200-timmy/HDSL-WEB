@@ -303,11 +303,16 @@ public final class BootstrapApiServlet extends HttpServlet {
     }
 
     static JsonObject toolchain() {
-        boolean windows = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS;
-        String label = windows ? "构建工具链（w64devkit，可选）" : "构建工具链（Zig，可选）";
         String why = "只在源码构建需要时安装：ffmpeg 源码/全编码构建、品牌源码安装。"
                 + "系统已有完整的 cc / c++ / make（Windows 还需要 POSIX sh）时不需要它；"
                 + "选择「系统工具链」也不会下载。";
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            return bundle("toolchain", "构建工具链（自动选择）", "not-applicable",
+                    "musl 平台的编译工具链统一由下方「静态 musl GCC 工具链」卡片安装与显示，此处不重复列出",
+                    why, null, null, null, false);
+        }
+        boolean windows = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS;
+        String label = windows ? "构建工具链（w64devkit，可选）" : "构建工具链（自动选择）";
         BuildToolchainManager.Toolchain toolchain = BuildToolchainManager.defaultManager().detect();
         if (toolchain.usable()) {
             String detail = toolchain.portable() && toolchain.directory() != null
@@ -316,18 +321,6 @@ public final class BootstrapApiServlet extends HttpServlet {
                     : "宿主提供（cc=" + String.valueOf(toolchain.pathOf("cc")) + "）";
             return bundle("toolchain", label, "ready", detail, why, null, null,
                     toolchain.directory(), false);
-        }
-        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
-            if (!BuildToolchainManager.muslAvailable()) {
-                return bundle("toolchain", "构建工具链（静态 musl GCC）", "not-applicable",
-                        "此 musl 平台未固定工具链；请用系统包安装（Alpine: apk add build-base）",
-                        why, null, null, null, false);
-            }
-            return bundle("toolchain", "构建工具链（静态 musl GCC）", "missing",
-                    "未安装；点击下载 " + BuildToolchainManager.muslVersion()
-                            + "（Alpine GCC 14.2 + binutils + make + pkgconf + musl sysroot，"
-                            + "SHA-256 校验）",
-                    why, null, null, null, true);
         }
         return bundle("toolchain", label, "missing",
                 toolchain.missing().isEmpty() ? "没有可用的编译器"
@@ -436,6 +429,13 @@ static JsonObject portableToolchain() {
                     reason, why, null, null, null, false);
         }
         boolean hostGit = GitRuntimeManager.hostHasGit(System.getenv("PATH"));
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            return bundle("git", "原生 Git 运行时（musl，可选）",
+                    hostGit ? "ready" : "missing",
+                    hostGit ? "宿主已提供 git（可不安装）"
+                            : "未安装（点击下载 musl 原生 git，含 libcurl 等依赖闭包，不污染系统包库）",
+                    why, null, null, null, !hostGit);
+        }
         BootstrapCatalog.Git pinned = BootstrapCatalog.current().git();
         String url = null;
         String sha = null;

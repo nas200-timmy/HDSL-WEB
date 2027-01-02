@@ -113,9 +113,16 @@ class BrandSourcesTest {
     }
 
     @Test
-    void theDefaultsAreTheUpstreams() {
-        assertTrue(BrandSources.PYPI_DEFAULT.startsWith("https://pypi.org"), BrandSources.PYPI_DEFAULT);
-        assertTrue(BrandSources.PYTHON_DEFAULT.contains("python-build-standalone"), BrandSources.PYTHON_DEFAULT);
+    void theDefaultsAreDomesticMirrorsWhileUpstreamsStaySelectable() {
+        assertEquals("https://pypi.tuna.tsinghua.edu.cn/simple", BrandSources.PYPI_DEFAULT);
+        assertEquals("https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone",
+                BrandSources.PYTHON_DEFAULT);
+        assertEquals("https://pypi.org/simple", BrandSources.PYPI_OFFICIAL);
+        assertTrue(BrandSources.PYTHON_OFFICIAL.startsWith("https://github.com/"));
+        assertNotNull(BrandSources.preset(BrandSources.pypiPresets(), "tuna"));
+        assertNotNull(BrandSources.preset(BrandSources.pypiPresets(), "official"));
+        assertNotNull(BrandSources.preset(BrandSources.pythonPresets(), "nju"));
+        assertNotNull(BrandSources.preset(BrandSources.pythonPresets(), "github"));
         assertEquals("https://codeload.github.com", BrandSources.ARCHIVE_DEFAULT);
     }
 

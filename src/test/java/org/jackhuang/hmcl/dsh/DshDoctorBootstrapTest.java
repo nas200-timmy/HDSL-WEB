@@ -68,6 +68,24 @@ public class DshDoctorBootstrapTest {
     }
 
     @Test
+    public void muslClosureProvidedOnlyByBundleSaysSoWithoutMissing() {
+        String line = DshDoctor.formatMuslClosure(false, true);
+        assertTrue(line.contains("pinned musl bundle"), line);
+        assertTrue(!line.contains("MISSING"), line);
+    }
+
+    @Test
+    public void muslClosureMissingEverywhereShoutsMissing() {
+        String line = DshDoctor.formatMuslClosure(false, false);
+        assertTrue(line.startsWith("MISSING musl "), line);
+    }
+
+    @Test
+    public void muslClosureOnHostNamesHost() {
+        assertTrue(DshDoctor.formatMuslClosure(true, false).contains("(host)"));
+    }
+
+    @Test
     public void noToolchainIsNamed() {
         assertTrue(DshDoctor.formatToolchain(null).startsWith("none"), "");
     }
