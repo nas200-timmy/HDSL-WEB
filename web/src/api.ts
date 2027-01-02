@@ -1065,6 +1065,9 @@ export const api = {
   /** 全局默认选择。 */
   nodeDefault: (selection: string) =>
     request<{ ok: boolean; default: string }>("/api/node/default", jsonInit("POST", { selection })),
+  /** 持久化 Node 发行包下载源（official / mirror / unofficial-mirror / unofficial） */
+  nodeSetSource: (source: string) =>
+    request<{ ok: boolean; source: string }>("/api/node/source", jsonInit("POST", { source })),
   /** 禁用/启用一个精确版本（只影响自动解析，不杀进程）。 */
   nodeDisable: (version: string, disabled: boolean) =>
     request<{ ok: boolean; version: string; disabled: boolean }>(
@@ -2614,6 +2617,8 @@ export interface NodeStatus {
   requirement: string;
   /** 全局默认选择：auto / 大版本 / 精确版本 */
   default: string;
+  /** Node 发行包默认下载源（official / mirror / unofficial-mirror / unofficial） */
+  source?: string;
   /** 每个已安装大版本一张卡 */
   channels: NodeChannel[];
   /** 每个已安装的精确版本 */

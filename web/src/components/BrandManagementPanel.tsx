@@ -1,54 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import { isElevationRequired, requestDeveloperPassword } from "../elevation";
 import { toast } from "../store";
 import type {
-  BrandId,
   BrandPolicyEntry,
   BrandSettings,
-  BrandSourceChoice,
-  BrandSourceProbe,
-  BrandSourceState,
   DeveloperStatus,
   GitHubTokenStatus,
 } from "../types";
 import { errMsg } from "../utils";
 import { McFeatureCard } from "./McFeatureCard";
+import { PackageSourcesCard } from "./PackageSourcesCard";
 import { TranscodeFeatureCard } from "./TranscodeFeatureCard";
 
 /** 四个源在接口里的名字。 */
-type Kind = "pypi" | "python" | "archive" | "release";
 
-/// 一个源在页面上的草稿：选中的 preset 与手填地址。
-interface Draft {
-  preset: string;
-  url: string;
-}
 
-/// 页面上一行源：全局两类 + 每个走 GitHub Releases 的品牌各一行。
-interface Row {
-  /// 稳定 key，也是探测结果按行分组的键：`pypi` / `python` / `release:octop`
-  key: string;
-  kind: Kind;
-  brand?: BrandId;
-  title: string;
-  hint: string;
-  state: BrandSourceState;
-}
-
-const SOURCE_LABEL: Record<string, string> = {
-  setting: "面板设置",
-  environment: "环境变量",
-  default: "上游默认",
-};
-
-const KIND_HINT: Record<Kind, string> = {
-  pypi: "uv 本体与 Python 依赖都从这里取；换成本地镜像，源码编译的下载时间通常从几十分钟降到几分钟。",
-  python: "uv 下载 CPython 3.12 的镜像（UV_PYTHON_INSTALL_MIRROR）；实例已有 3.12 时不会下载。",
-  archive: "版本源码归档（codeload 形态：`<base>/<repo>/zip/refs/tags/<tag>`）。GitHub 的 git 传输容易被切断，"
-    + "而这份 zip 通常很快；换成加速前缀时注意它是第三方，只用来取公开源码。",
-  release: "品牌安装的预编译包从这里取。portable 包没有官方国内镜像，自建一份填在「自定义」里。",
-};
 
 /// 策略卡里的实例状态与主实例列表同一套文案：运行中 / 已停止 / 启动中 / 错误。
 const INSTANCE_STATE_LABEL: Record<string, string> = {
@@ -74,10 +41,6 @@ export function BrandManagementPanel() {
   const [status, setStatus] = useState<DeveloperStatus | null>(null);
   const [node, setNode] = useState<import("../api").NodeStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const [probes, setProbes] = useState<Record<string, Record<string, BrandSourceProbe>>>({});
-  const [probing, setProbing] = useState<Record<string, boolean>>({});
-  const [saving, setSaving] = useState(false);
 
   const load = async () => {
     setLoadError(null);
@@ -90,15 +53,6 @@ export function BrandManagementPanel() {
       setSettings(next);
       setStatus(developer);
       setNode(nodeStatus);
-      const initial: Record<string, Draft> = {
-        pypi: { preset: next.sources.pypi.preset, url: next.sources.pypi.url },
-        python: { preset: next.sources.python.preset, url: next.sources.python.url },
-        archive: { preset: next.sources.archive.preset, url: next.sources.archive.url },
-      };
-      for (const [brand, state] of Object.entries(next.sources.release)) {
-        initial[`release:${brand}`] = { preset: state.preset, url: state.url };
-      }
-      setDrafts(initial);
     } catch (e) {
       setLoadError(errMsg(e));
     }
@@ -107,44 +61,6 @@ export function BrandManagementPanel() {
   useEffect(() => {
     void load();
   }, []);
-
-  const rows = useMemo<Row[]>(() => {
-    if (!settings) return [];
-    const list: Row[] = [
-      {
-        key: "pypi",
-        kind: "pypi",
-        title: "PyPI 索引",
-        hint: KIND_HINT.pypi,
-        state: settings.sources.pypi,
-      },
-      {
-        key: "python",
-        kind: "python",
-        title: "CPython 运行时",
-        hint: KIND_HINT.python,
-        state: settings.sources.python,
-      },
-      {
-        key: "archive",
-        kind: "archive",
-        title: "源码归档（codeload）",
-        hint: KIND_HINT.archive,
-        state: settings.sources.archive,
-      },
-    ];
-    for (const [brand, state] of Object.entries(settings.sources.release)) {
-      list.push({
-        key: `release:${brand}`,
-        kind: "release",
-        brand: brand as BrandId,
-        title: `${brand} 的 Release 源`,
-        hint: KIND_HINT.release,
-        state,
-      });
-    }
-    return list;
-  }, [settings]);
 
   if (loadError) {
     return (
@@ -175,7 +91,6 @@ export function BrandManagementPanel() {
 
   const editable = status.https && status.elevated;
 
-  /** 写操作的统一入口：缺提权就弹一次密码框，成功后重试一次。 */
   const withElevation = async <T,>(action: () => Promise<T>): Promise<T> => {
     try {
       return await action();
@@ -185,82 +100,6 @@ export function BrandManagementPanel() {
       await load();
       return await action();
     }
-  };
-
-  const setDraft = (key: string, patch: Partial<Draft>) => {
-    setDrafts((current) => ({ ...current, [key]: { ...(current[key] ?? { preset: "", url: "" }), ...patch } }));
-  };
-
-  const save = async () => {
-    if (!editable) return;
-    const pypi = drafts.pypi ?? { preset: settings.sources.pypi.preset, url: settings.sources.pypi.url };
-    const python = drafts.python ?? { preset: settings.sources.python.preset, url: settings.sources.python.url };
-    const archive = drafts.archive ?? { preset: settings.sources.archive.preset, url: settings.sources.archive.url };
-    const release: Record<string, BrandSourceChoice> = {};
-    for (const [brand, state] of Object.entries(settings.sources.release)) {
-      const draft = drafts[`release:${brand}`] ?? { preset: state.preset, url: state.url };
-      release[brand] = { preset: draft.preset, url: draft.url };
-    }
-    setSaving(true);
-    try {
-      const next = await withElevation(() =>
-        api.setBrandSources({ pypi, python, archive, release }),
-      );
-      setSettings(next);
-      toast("success", "下载源已保存");
-      await load();
-    } catch (e) {
-      toast("error", `保存失败：${errMsg(e)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const probeRow = async (row: Row) => {
-    if (!editable) return;
-    setProbing((current) => ({ ...current, [row.key]: true }));
-    try {
-      // 每个 preset 各测一次；“跟随部署环境”没有自己的地址，测的就是当前生效的那个。
-      const targets = row.state.presets.map((preset) => ({
-        id: preset.id,
-        url: preset.url || row.state.effective,
-      }));
-      const measured: Record<string, BrandSourceProbe> = {};
-      const results = await withElevation(() =>
-        Promise.all(
-          targets.map(async (target) => {
-            if (!target.url) return null;
-            try {
-              return { id: target.id, probe: await api.probeBrandSource(row.kind, row.brand, target.url) };
-            } catch (e) {
-              return null;
-            }
-          }),
-        ),
-      );
-      for (const result of results) {
-        if (result) measured[result.id] = result.probe;
-      }
-      setProbes((current) => ({ ...current, [row.key]: measured }));
-      if (Object.keys(measured).length === 0) {
-        toast("error", "没有可测的地址：先选一个预设或填一个自定义地址");
-      }
-    } finally {
-      setProbing((current) => ({ ...current, [row.key]: false }));
-    }
-  };
-
-  const fastest = (row: Row): string | null => {
-    const measured = probes[row.key];
-    if (!measured) return null;
-    let best: { id: string; millis: number } | null = null;
-    for (const [id, probe] of Object.entries(measured)) {
-      if (!probe.ok) continue;
-      if (!best || probe.millis < best.millis) best = { id, millis: probe.millis };
-    }
-    if (!best) return null;
-    const preset = row.state.presets.find((one) => one.id === best!.id);
-    return `${preset?.label ?? best.id}（${best.millis} ms）`;
   };
 
   return (
@@ -280,115 +119,12 @@ export function BrandManagementPanel() {
         </div>
         <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
           {status.https
-            ? status.elevated
-              ? "下载源与策略都可修改；改动立即生效于下一次安装。"
-              : "现在只能查看：点保存或测速时会要求输入开发者密码（与打开终端用的是同一个）。"
-            : "面板没有启用 HTTPS，开发者模式不可用：下载源与策略只能查看。装证书在「设置 → HTTPS 证书」。"}
+            ? "下载源与品牌安装策略集中在下方维护，点保存或测速时会要求输入开发者密码（与打开终端用的是同一个）。"
+            : "面板没有启用 HTTPS，开发者模式不可用：源与策略只能查看。装证书在「设置 → HTTPS 证书」。"}
         </p>
       </div>
 
-      <div className="card">
-        <div className="comp-row">
-          <span className="comp-label">下载源</span>
-          <span className="comp-value" style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
-            npm 不在这里（见「设置 → 下载源」）
-          </span>
-        </div>
-        <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
-          品牌安装的下载全部走这三类源。点「测速」会从面板这台机器实测每个候选，
-          最快的那个标「推荐」——但只有你点「保存」才会改。
-        </p>
-      </div>
-
-      {rows.map((row) => {
-        const draft = drafts[row.key] ?? { preset: row.state.preset, url: row.state.url };
-        const measured = probes[row.key] ?? {};
-        const recommended = fastest(row);
-        const custom = draft.preset === "custom";
-        return (
-          <div className="card" key={row.key}>
-            <div className="comp-row">
-              <span className="comp-label">{row.title}</span>
-              <span className="comp-value">
-                <span className="tag plain">{SOURCE_LABEL[row.state.source] ?? row.state.source}</span>
-              </span>
-            </div>
-            <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
-              {row.hint}
-            </p>
-            <div className="comp-row">
-              <span className="comp-label">当前生效</span>
-              <span className="comp-value mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
-                {row.state.effective || "—"}
-              </span>
-            </div>
-            <div className="comp-row">
-              <span className="comp-label">选择</span>
-              <span className="comp-value">
-                <select
-                  className="input"
-                  value={draft.preset}
-                  disabled={!editable}
-                  onChange={(e) => setDraft(row.key, { preset: e.target.value })}
-                >
-                  {row.state.presets.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.label}
-                      {measured[preset.id] ? ` · ${measured[preset.id].millis} ms` : ""}
-                    </option>
-                  ))}
-                  <option value="custom">自定义地址</option>
-                </select>
-              </span>
-            </div>
-            {custom && (
-              <div className="comp-row">
-                <span className="comp-label">地址</span>
-                <span className="comp-value">
-                  <input
-                    className="input"
-                    placeholder="https://…"
-                    value={draft.url}
-                    disabled={!editable}
-                    onChange={(e) => setDraft(row.key, { url: e.target.value })}
-                  />
-                </span>
-              </div>
-            )}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", paddingTop: 8 }}>
-              <button
-                className="btn btn-outline ripple-host"
-                disabled={!editable || probing[row.key]}
-                title={editable ? "从面板这台机器实测每个候选" : "需要开发者密码"}
-                onClick={() => void probeRow(row)}
-              >
-                {probing[row.key] ? "测速中…" : "测速"}
-              </button>
-              {recommended && <span className="tag running">推荐：{recommended}</span>}
-              {Object.entries(measured).map(([id, probe]) => (
-                <span key={id} className="tag plain" title={probe.error ?? ""}>
-                  {row.state.presets.find((one) => one.id === id)?.label ?? id}
-                  ：{probe.ok ? `${probe.millis} ms` : "不可用"}
-                </span>
-              ))}
-            </div>
-          </div>
-        );
-      })}
-
-      <div style={{ display: "flex", gap: 8, alignItems: "center", padding: "0 4px" }}>
-        <button
-          className="btn btn-raised ripple-host"
-          disabled={!editable || saving}
-          title={editable ? "" : "需要开发者密码"}
-          onClick={() => void save()}
-        >
-          {saving ? "保存中…" : "保存下载源"}
-        </button>
-        <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
-          安装进行中也可以改，但从下一次安装开始生效。
-        </span>
-      </div>
+      <PackageSourcesCard showNpmLink />
 
       <GitHubTokenCard editable={editable} withElevation={withElevation} />
 

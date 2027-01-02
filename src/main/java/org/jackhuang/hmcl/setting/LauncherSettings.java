@@ -207,7 +207,7 @@ public final class LauncherSettings {
     private final Map<String, String> selectedInstance = new LinkedHashMap<>();
 
     /// Where Node.js distributions are fetched from.
-    private NodeSource nodeSource = NodeSource.OFFICIAL;
+    private NodeSource nodeSource = NodeSource.MIRROR;
 
     /// Whether the browser is opened automatically once an instance is ready.
     private boolean openBrowserOnLaunch = true;
@@ -747,7 +747,7 @@ public final class LauncherSettings {
     }
 
     public NodeSource nodeSource() {
-        return nodeSource == null ? NodeSource.OFFICIAL : nodeSource;
+        return nodeSource == null ? NodeSource.MIRROR : nodeSource;
     }
 
     public void setNodeSource(NodeSource nodeSource) {

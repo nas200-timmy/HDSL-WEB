@@ -87,6 +87,40 @@ class NodeApiTest {
     }
 
     @Test
+    void nodeSourceDefaultsToDomesticMirrorAndPersistsSelection() throws Exception {
+        org.jackhuang.hmcl.dsh.NodeSource before = org.jackhuang.hmcl.setting.SettingsManager.settings().nodeSource();
+        try (TestSupport.RunningServer server = TestSupport.start(dataDir, Map.of(), config -> {
+            config.bindHost = "127.0.0.1";
+            config.auth.disabled = true;
+        })) {
+            org.jackhuang.hmcl.setting.SettingsManager.settings().setNodeSource(org.jackhuang.hmcl.dsh.NodeSource.MIRROR);
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+            HttpResponse<String> initial = client.send(HttpRequest.newBuilder(URI.create(server.baseUrl() + "/api/node"))
+                    .timeout(Duration.ofSeconds(20)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, initial.statusCode(), initial.body());
+            assertEquals("mirror", JsonParser.parseString(initial.body()).getAsJsonObject().get("source").getAsString(), initial.body());
+
+            HttpResponse<String> bad = client.send(HttpRequest.newBuilder(URI.create(server.baseUrl() + "/api/node/source"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"source\":\"not-a-source\"}"))
+                    .timeout(Duration.ofSeconds(10)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, bad.statusCode(), bad.body());
+
+            HttpResponse<String> ok = client.send(HttpRequest.newBuilder(URI.create(server.baseUrl() + "/api/node/source"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"source\":\"official\"}"))
+                    .timeout(Duration.ofSeconds(10)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, ok.statusCode(), ok.body());
+            HttpResponse<String> after = client.send(HttpRequest.newBuilder(URI.create(server.baseUrl() + "/api/node"))
+                    .timeout(Duration.ofSeconds(20)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals("official", JsonParser.parseString(after.body()).getAsJsonObject().get("source").getAsString(), after.body());
+        } finally {
+            org.jackhuang.hmcl.setting.SettingsManager.settings().setNodeSource(before);
+            org.jackhuang.hmcl.setting.SettingsManager.save();
+        }
+    }
+
+    @Test
     void resolveAnswersWithTheResolverThePageUses() throws Exception {
         try (TestSupport.RunningServer server = TestSupport.start(dataDir, Map.of(), config -> {
             config.bindHost = "127.0.0.1";

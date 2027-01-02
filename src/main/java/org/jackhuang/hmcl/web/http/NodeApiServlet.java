@@ -85,6 +85,7 @@ public final class NodeApiServlet extends HttpServlet {
         body.add("runtimes", view.get("runtimes"));
         body.add("consumers", view.get("consumers"));
         body.add("bun", bunStatus());
+        body.addProperty("source", SettingsManager.settings().nodeSource().id());
         Json.writePreservingNulls(response, body);
     }
 
@@ -101,6 +102,10 @@ public final class NodeApiServlet extends HttpServlet {
         }
         if (path.equals("/default")) {
             setDefault(request, response);
+            return;
+        }
+        if (path.equals("/source")) {
+            setSource(request, response);
             return;
         }
         if (path.equals("/disable")) {
@@ -213,6 +218,31 @@ public final class NodeApiServlet extends HttpServlet {
     /// Moves a channel (`22`, `26`, `lts`, `current`) to the newest published
     /// release on its line. The pointer is recorded only after the version is
     /// installed and health-checked; an already-installed version just moves it.
+    /// Sets the launcher-wide default Node.js download source so every later install and
+    /// channel update that does not pass an explicit `source` uses it (default `mirror`).
+    private void setSource(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        JsonObject body = parseBody(request);
+        String raw = stringField(body, "source");
+        NodeSource chosen = null;
+        if (raw != null) {
+            for (NodeSource candidate : NodeSource.values()) {
+                if (candidate.id().equals(raw.trim())) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+        }
+        if (chosen == null) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "unknown Node.js source: " + raw);
+            return;
+        }
+        SettingsManager.settings().setNodeSource(chosen);
+        SettingsManager.save();
+        AuditLog.log(AuditLog.Channel.WEB, "node.source", chosen.id(), "success",
+                actorOf(request), request.getRemoteAddr());
+        Json.write(response, Map.of("ok", true, "source", chosen.id()));
+    }
+
     private void updateChannel(HttpServletRequest request, HttpServletResponse response) throws IOException {
         JsonObject body = parseBody(request);
         String raw = stringField(body, "name");
@@ -227,7 +257,7 @@ public final class NodeApiServlet extends HttpServlet {
         }
         NodeSource source = body != null && body.has("source")
                 ? NodeSource.of(stringField(body, "source"))
-                : NodeSource.MIRROR;
+                : SettingsManager.settings().nodeSource();
 
         String picked;
         try {
@@ -411,7 +441,7 @@ public final class NodeApiServlet extends HttpServlet {
         // 面板用户群主要在国内：默认 npmmirror，官方源可作退路（索引查询本身双源互备）。
         NodeSource source = body != null && body.has("source")
                 ? NodeSource.of(stringField(body, "source"))
-                : NodeSource.MIRROR;
+                : SettingsManager.settings().nodeSource();
 
         // 进度回调里要用任务句柄：TaskWork 把本任务直接交给任务体，句柄在
         // 第一行进度到达时就一定存在（老的一格 holder 要在 submit 返回后才填上，
