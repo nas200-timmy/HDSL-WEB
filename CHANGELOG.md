@@ -57,6 +57,9 @@
 
 - **Git 工具属主交接容错**：`GitTool.handOver` 遍历 `.git` 时若撞上 JGit 或后台 `git gc` 瞬时增删的锁文件（如 `gc.log.lock`），`Files.walk` 抛出的 `UncheckedIOException` 不再逃逸导致整条 git 动作失败；交接本就是尽力而为，现已连同 `IOException` 一起安全忽略（附并发增删锁文件回归测试）。停机时 `RescueService.shutdown` 有界等待 worker 线程退出（最多 5 秒），避免后台回合在进程收尾阶段继续写盘。
 
+- **修复 Rescue 会话菜单/弹窗被遮挡、点了没反应与重命名保存旧标题**：顶栏「会话」菜单与侧栏 `⋯` 菜单原先受 `.portal` 或卡片 `overflow:hidden` / 层叠上下文影响；所有菜单与 `RwModal` 弹窗统一 `createPortal` 到 `document.body` 并包一层 `body > .rw-root` 作用域（不铺满视口拦点击），菜单层级提升到遮罩之上并计算锚点位置；重命名弹窗改为提交 `renameValue`（原先误把打开时的旧 `renameTarget.title` 当新标题发送），失败时保留输入内容并提示，支持 Enter 保存 / Esc 取消及保存中防重复。后端 `renameSession` 对不在内存 `sessions` 里的未打开会话也允许重命名（先校验磁盘 `meta` 存在），落盘 `title` 事件带 `manual:true` 标记并向当前会话广播带 `id` 的 `title_changed` 事件（前端只更新匹配会话，不串台）；重新加载会话时凭 `manual` 标记保留用户改名，即使改回默认名「新会话」也不会被自动标题覆盖。附 `RescueRenameSessionTest` 回归测试。
+- **收敛 Rescue 工具/思考展开衬底的磨砂存在感**：工具行胶囊与展开思考体底色透明度从 84%/78% 降到 40%/36%，模糊调到 12–14px，正文与展开工具组标题保持原底色/透明处理，壁纸下更清晰不抢字。
+
 ### TLS 与证书
 
 - **修复多主域名 SNI 下证书「当前状态」把 ACME 标签贴到上传证书**：`GET /api/settings/tls` 原先把 `CertificateManager` 的全局 source（多证书 active 集合安装后固定成 ACME）与 keystore 第一张证书拼成一组，导致 `nas200.top` 实际生效的上传 DigiCert 证书被标成 ACME，从另一个主域名访问时还可能展示别的域名的证书。现按请求 Host 在证书注册表里找覆盖该域名的 active 条目（精确 SAN 优先于 `*.apex` 单层通配），返回它自己的来源和 subject/issuer/SAN/到期/指纹；没有匹配时回退旧的单证书路径。补 `CertificateStore.activeForHost` 与 `CertificateManager.infoOfPem` 测试。
