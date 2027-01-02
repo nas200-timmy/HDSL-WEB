@@ -15,7 +15,7 @@ export interface BrandCategoryGroup {
   brands: readonly BrandKey[];
 }
 
-/// 分类顺序即界面上的分组顺序（品牌实例 → TUI 实例 → 工作台实例 → 媒体 / 艺术实例）。
+/// 分类顺序即界面上的分组顺序（品牌实例 → 工作台实例 → TUI 品牌实例 → 媒体 / 艺术实例）。
 export const BRAND_CATEGORY_GROUPS: readonly BrandCategoryGroup[] = [
   {
     id: "brand",
@@ -23,14 +23,14 @@ export const BRAND_CATEGORY_GROUPS: readonly BrandCategoryGroup[] = [
     brands: ["zcode", "kimi", "opencode", "claude-web", "octop", "hermes"],
   },
   {
-    id: "tui",
-    en: "TUI",
-    brands: ["qwen", "mimo", "grok"],
-  },
-  {
     id: "workbench",
     en: "Workbench",
     brands: ["codex", "minimax", "pi-web"],
+  },
+  {
+    id: "tui",
+    en: "TUI",
+    brands: ["qwen", "mimo", "grok"],
   },
   {
     // 媒体 / 艺术实例：组内顺序 HDSL Studio → ComfyUI → Infinite Canvas → MoeKoe Music。
@@ -46,16 +46,16 @@ export const BRAND_CATEGORY_EN: Record<BrandCategory, string> = Object.fromEntri
 ) as Record<BrandCategory, string>;
 
 /// 常规「品牌实例」栏：上游自带网页的品牌（含 ZCode），不含工作台与媒体品牌。
-export const BRAND_KEYS: BrandKey[] = [...BRAND_CATEGORY_GROUPS[0].brands];
+export const BRAND_KEYS: BrandKey[] = [...brandsOfCategory("brand")];
 
 /// 「TUI 实例」栏：纯终端品牌，独立导航项、独立视图。
-export const TUI_BRAND_KEYS: BrandId[] = [...BRAND_CATEGORY_GROUPS[1].brands] as BrandId[];
+export const TUI_BRAND_KEYS: BrandId[] = [...brandsOfCategory("tui")] as BrandId[];
 
 /// 「工作台实例」栏：由面板或社区提供网页工作台的编码品牌（含双形态品牌）。
-export const WORKBENCH_BRAND_KEYS: BrandId[] = [...BRAND_CATEGORY_GROUPS[2].brands] as BrandId[];
+export const WORKBENCH_BRAND_KEYS: BrandId[] = [...brandsOfCategory("workbench")] as BrandId[];
 
 /// 「媒体 / 艺术实例」栏：HDSL Studio 与 ComfyUI，独立导航项、独立视图。
-export const MEDIA_ART_BRAND_KEYS: BrandId[] = [...BRAND_CATEGORY_GROUPS[3].brands] as BrandId[];
+export const MEDIA_ART_BRAND_KEYS: BrandId[] = [...brandsOfCategory("media-art")] as BrandId[];
 
 export function brandsOfCategory(category: BrandCategory): readonly BrandKey[] {
   return BRAND_CATEGORY_GROUPS.find((group) => group.id === category)?.brands ?? [];
@@ -98,7 +98,7 @@ export function brandViewOf(brand: BrandKey): "brands" | "tui" | "workbench" | "
 }
 
 /// 实例列表侧栏的分组顺序（需求把它钉死，测试也直接断言这一份）：
-/// DSH 实例 → 第三方品牌（分区标题）→ 品牌实例 → TUI 实例 → 工作台实例
+/// DSH 实例 → 第三方品牌（分区标题）→ 品牌实例 → 工作台实例 → TUI 品牌实例
 /// → 媒体 / 艺术实例 → MC 原版服务器实例 → MC 第三方服务器实例。
 export type InstanceNavGroupId = "dsh" | "brand" | "tui" | "workbench" | "media" | "mc" | "mc-third";
 
@@ -111,8 +111,8 @@ export interface InstanceNavGroup {
 export const INSTANCE_NAV_ORDER: readonly InstanceNavGroup[] = [
   { id: "dsh", heading: "dsh" },
   { id: "brand", heading: "third-party" },
-  { id: "tui" },
   { id: "workbench" },
+  { id: "tui" },
   { id: "media" },
   { id: "mc" },
   { id: "mc-third" },

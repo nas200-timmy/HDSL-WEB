@@ -61,7 +61,7 @@ import { withBase } from "../base";
  *  页面不跳转、不重挂载——各组实例的操作都在这一页里完成。
  *
  *  分组顺序固定在 brandGroups.INSTANCE_NAV_ORDER：
- *  DSH → 第三方品牌（品牌实例）→ TUI → 媒体 / 艺术 → MC 原版 → MC 第三方。 */
+ *  DSH → 第三方品牌（品牌实例）→ 工作台实例 → TUI 品牌实例 → 媒体 / 艺术 → MC 原版 → MC 第三方。 */
 export function InstancesPage() {
   const nav = useNavigate();
   const s = useAppState();
@@ -360,7 +360,7 @@ export function InstancesPage() {
           底部操作框（限高 144）。分区标题自带的 1px 底线就是两层之间的分割线。 */}
       <nav className="sidebar-sub">
         {/* 分组顺序来自 brandGroups.INSTANCE_NAV_ORDER，测试直接断言那一份：
-            DSH 实例 → 第三方品牌 → 品牌实例 → TUI 品牌实例 → 媒体 / 艺术实例
+            DSH 实例 → 第三方品牌 → 品牌实例 → 工作台实例 → TUI 品牌实例 → 媒体 / 艺术实例
             → MC 原版服务器实例 → MC 第三方服务器实例。 */}
         {INSTANCE_NAV_ORDER.map((group) => (
           <Fragment key={group.id}>

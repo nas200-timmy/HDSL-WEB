@@ -14,27 +14,28 @@ import {
   isMediaArtBrand,
 } from "../src/brandGroups.ts";
 
-test("实例列表分组顺序：DSH → 第三方品牌 → 品牌 → TUI → 工作台 → 媒体/艺术 → MC 原版 → MC 第三方", () => {
+test("实例列表分组顺序：DSH → 第三方品牌 → 品牌 → 工作台 → TUI → 媒体/艺术 → MC 原版 → MC 第三方", () => {
   assert.deepEqual(
     INSTANCE_NAV_ORDER.map((group) => group.id),
-    ["dsh", "brand", "tui", "workbench", "media", "mc", "mc-third"],
+    ["dsh", "brand", "workbench", "tui", "media", "mc", "mc-third"],
   );
   const headings = Object.fromEntries(
     INSTANCE_NAV_ORDER.filter((group) => group.heading).map((group) => [group.id, group.heading]),
   );
   assert.deepEqual(headings, { dsh: "dsh", brand: "third-party" });
-  const tui = INSTANCE_NAV_ORDER.findIndex((group) => group.id === "tui");
   const workbench = INSTANCE_NAV_ORDER.findIndex((group) => group.id === "workbench");
+  const tui = INSTANCE_NAV_ORDER.findIndex((group) => group.id === "tui");
   const media = INSTANCE_NAV_ORDER.findIndex((group) => group.id === "media");
-  assert.equal(workbench, tui + 1);
-  assert.equal(media, workbench + 1);
+  assert.equal(workbench, INSTANCE_NAV_ORDER.findIndex((group) => group.id === "brand") + 1);
+  assert.equal(tui, workbench + 1);
+  assert.equal(media, tui + 1);
   assert.equal(media, INSTANCE_NAV_ORDER.findIndex((group) => group.id === "mc") - 1);
 });
 
 test("Studio / ComfyUI / Infinite Canvas / MoeKoe 归入媒体 / 艺术实例，组内顺序固定", () => {
   assert.deepEqual(
     BRAND_CATEGORY_GROUPS.map((group) => group.id),
-    ["brand", "tui", "workbench", "media-art"],
+    ["brand", "workbench", "tui", "media-art"],
   );
   assert.deepEqual(MEDIA_ART_BRAND_KEYS, ["studio", "comfy", "infinite-canvas", "moekoe"]);
   assert.equal(categoryOfBrand("studio"), "media-art");
