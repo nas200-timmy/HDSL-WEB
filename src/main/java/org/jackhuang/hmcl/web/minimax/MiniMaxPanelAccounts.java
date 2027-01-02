@@ -266,11 +266,31 @@ public final class MiniMaxPanelAccounts {
             ChatCapabilities.Capabilities caps = ChatCapabilities.resolve(null, account.key(), modelId, protocol);
             ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(caps, protocol, account.endpoint(), modelId);
             applyThinkingMode(mi, mode);
+            applyVisionCapability(mi, caps.vision());
         } catch (Exception e) {
             // 内置表读取失败不阻断账号同步：退回运行时的默认自定义模型配置。
             LOG.warning("Could not resolve reasoning mode for " + modelId + ": " + e.getMessage());
         }
         return mi;
+    }
+
+    /**
+     * mcode 判断能否把图片内联给模型只看配置里 {@code modalities.input} 是否含 {@code "image"}；
+     * 缺省 modalities 时按纯文本处理（support_image=false），工具结果里的图片会被直接丢弃。
+     * 内置表判定支持视觉时显式写 modalities 与 attachment（与 mcode 自身的模型导入约定一致）。
+     */
+    static void applyVisionCapability(JsonObject mi, boolean vision) {
+        if (!vision) return;
+        mi.addProperty("attachment", true);
+        JsonObject modalities = new JsonObject();
+        JsonArray input = new JsonArray();
+        input.add("text");
+        input.add("image");
+        modalities.add("input", input);
+        JsonArray output = new JsonArray();
+        output.add("text");
+        modalities.add("output", output);
+        mi.add("modalities", modalities);
     }
 
     /**
