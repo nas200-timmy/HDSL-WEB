@@ -18,6 +18,7 @@
 package org.jackhuang.hmcl.web.codex;
 
 import org.jackhuang.hmcl.dsh.DshAccount;
+import org.jackhuang.hmcl.dsh.ModelContexts;
 import org.jackhuang.hmcl.dsh.DshVendor;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.util.logging.Logger;
@@ -175,9 +176,15 @@ public final class CodexAccountConfig {
 
     static String compose(String original, String label, String baseUrl, String wireApi, String model) {
         String clean = stripManaged(original);
+        // Codex 对非内置模型名查不到规格时会退回 fallback 并警告元数据缺失（压缩阈值失真）。
+        // 用面板 ModelContexts 的真实窗口写入顶层覆盖，自动压缩阈值取窗口的 75%，给回复留足余量。
+        int contextWindow = ModelContexts.contextOf(model);
+        long autoCompactLimit = contextWindow * 75L / 100L;
         String top = TOP_BEGIN + "\n"
                 + "model_provider = " + toml(PROVIDER_KEY) + "\n"
                 + "model = " + toml(model) + "\n"
+                + "model_context_window = " + contextWindow + "\n"
+                + "model_auto_compact_token_limit = " + autoCompactLimit + "\n"
                 + TOP_END + "\n\n";
         String table = TABLE_BEGIN + "\n"
                 + "[model_providers." + PROVIDER_KEY + "]\n"

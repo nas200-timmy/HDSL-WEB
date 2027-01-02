@@ -45,6 +45,11 @@ class CodexAccountConfigTest {
         assertTrue(merged.contains("wire_api = \"responses\""));
         assertTrue(merged.contains("env_key = \"" + CodexAccountConfig.KEY_ENV + "\""));
         assertFalse(merged.contains("sk-test-key"));
+        int ctx = org.jackhuang.hmcl.dsh.ModelContexts.contextOf("deepseek-chat");
+        assertTrue(merged.contains("model_context_window = " + ctx + "\n"));
+        assertTrue(merged.contains("model_auto_compact_token_limit = " + (ctx * 75L / 100L) + "\n"));
+        assertTrue(merged.indexOf("model_context_window = ") < merged.indexOf("sandbox_mode"),
+                "窗口覆盖也必须是 TOML 顶层键");
 
         String cleared = CodexAccountConfig.stripManaged(merged);
         assertEquals(original, cleared, "解绑后必须还原用户原配置");
