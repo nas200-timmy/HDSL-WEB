@@ -429,6 +429,7 @@ export async function refreshExternal(): Promise<void> {
     for (const i of list ?? []) {
       external.push({
         brand, id: i.id, name: i.name, state: i.state, version: i.version,
+        url: i.url, nativeUrl: i.nativeUrl,
         error: i.error, disabled: i.disabled, terminalOpen: i.terminalOpen,
         kind: i.kind ?? "tui",
         accountId: i.accountId, account: i.account, injection: i.injection,

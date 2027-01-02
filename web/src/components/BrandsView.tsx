@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { launchBrandInstance, stopBrandInstance } from "../actions";
 import { api } from "../api";
 import { withBase } from "../base";
+import { brandOpenTargetUrl } from "../brandOpenUrl";
 import { isTuiBrand } from "../brandKind";
 import { AdminCredentialsDialog } from "../components/AdminCredentialsDialog";
 import { CollapsibleNote } from "../components/CollapsibleNote";
@@ -2313,16 +2314,15 @@ function InstancesCard({
   };
 
   const doOpen = (inst: ExternalInstance) => {
-    // PI WEB's primary surface is the panel-native page; it starts its own
-    // RPC child and does not need the pi-web gateway to be running.
-    if (inst.nativeUrl) {
-      window.open(inst.nativeUrl, "_blank", "noopener");
+    // 原生页（pi-web / minimax）由面板自身提供，不要求外部 web 进程在跑；minimax 绝不 fallback 到 /i/<id>/。
+    if (inst.nativeUrl || brand === "minimax") {
+      window.open(brandOpenTargetUrl(brand, inst, true), "_blank", "noopener");
       return;
     }
     // inst.url 已由后端带挂载点前缀（open/list 端点统一在 REST 边界加 base），
     // 直接打开；只有兜底构造的本地路径才需要 withBase。
     if (!confirmCleartextOpen()) return;
-    window.open(inst.url ?? withBase(`/i/${inst.id}/`), "_blank", "noopener");
+    window.open(brandOpenTargetUrl(brand, inst), "_blank", "noopener");
   };
 
   /// 打开交互终端。服务端在拿到票据时会先停掉网页模式（互斥），所以过一会儿
@@ -3219,7 +3219,9 @@ function InfoDialog({
   }, [brand, inst?.id]);
 
   const url = inst
-    ? (inst.url ?? withBase(brand === "studio" ? `/studio/${inst.id}` : `/i/${inst.id}/`))
+    ? (inst.nativeUrl || brand === "minimax"
+        ? brandOpenTargetUrl(brand, inst, true)
+        : (inst.url ?? withBase(brand === "studio" ? `/studio/${inst.id}` : `/i/${inst.id}/`)))
     : "";
   const port = detail?.lastPort ?? inst?.port ?? 0;
   const copy = () => {

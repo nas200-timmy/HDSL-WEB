@@ -1068,7 +1068,7 @@ export interface BrandInstance {
   disabled?: boolean;
   /** state = running 时的反代地址（/i/<id>/） */
   url?: string;
-  /** 仅 pi-web：面板原生 Pi 页面（/pi/<id>），不要求 pi-web 网关在运行 */
+  /** 面板原生页面（pi-web 为 /pi/<id>，minimax 为 /minimax/<id>），不要求外部网关进程 */
   nativeUrl?: string;
   /** 仅 pi-web：当前 release 是否带 Pi SDK 的 CLI */
   nativeAvailable?: boolean;
@@ -1230,7 +1230,7 @@ export interface ExternalInstance {
   /** web / tui / hybrid；缺省按 web 处理，兼容旧后端 */
   kind?: BrandKind;
   url?: string;
-  /** 面板原生的 Pi 页面（`/pi/<id>`）；不需要 pi-web 网关在运行 */
+  /** 面板原生页面（pi-web 为 `/pi/<id>`，minimax 为 `/minimax/<id>`）；不依赖外部网关进程 */
   nativeUrl?: string;
   /** 这个 release 是否带 Pi SDK 的 CLI（原生页面能否打开） */
   nativeAvailable?: boolean;

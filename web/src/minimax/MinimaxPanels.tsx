@@ -40,8 +40,9 @@ export function MinimaxRightDrawer({
   sessionId: string | null;
   onQueueChanged?: () => void;
 }) {
+  if (!open) return null;
   return (
-    <aside className={`mm-right-drawer${open ? " open" : ""}`}>
+    <aside className="mm-right-drawer open">
       <div className="mm-right-head">
         <div className="mm-right-tabs">
           <button type="button" className={tab === "files" ? "active" : ""} onClick={() => onTabChange("files")}>变更与文件</button>
