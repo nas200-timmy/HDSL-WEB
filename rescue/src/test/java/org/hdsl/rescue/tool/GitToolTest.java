@@ -1159,4 +1159,37 @@ class GitToolTest {
         String log = run(args("action", "log", "limit", "2"));
         assertTrue(log.contains("from message file subject"), log);
     }
+
+    @Test
+    void handOverToleratesVanishingGitLockFiles() throws Exception {
+        Path gitDir = workspace.resolve(".git");
+        for (int i = 0; i < 300; i++) {
+            Path dir = gitDir.resolve("objects").resolve(String.format("%02x", i % 256));
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("obj-" + i), "x");
+        }
+        java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
+        Thread churner = new Thread(() -> {
+            Path lock = gitDir.resolve("gc.log.lock");
+            while (running.get()) {
+                try {
+                    Files.writeString(lock, "lock");
+                    Files.deleteIfExists(lock);
+                } catch (java.io.IOException ignored) {
+                }
+            }
+        });
+        churner.setDaemon(true);
+        churner.start();
+        try {
+            ToolContext ctx = ctx();
+            for (int round = 0; round < 40; round++) {
+                org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                        () -> GitTool.handOver(gitDir, ctx, 0L, 10_000));
+            }
+        } finally {
+            running.set(false);
+            churner.join(5_000);
+        }
+    }
 }

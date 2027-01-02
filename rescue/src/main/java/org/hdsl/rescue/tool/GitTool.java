@@ -1985,7 +1985,10 @@ public final class GitTool implements Tool {
                 } catch (IOException ignored) {
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException | java.io.UncheckedIOException ignored) {
+            // JGit / 系统 git 的后台 GC 会在遍历时瞬时增删 .git/*.lock（如 gc.log.lock）；
+            // Files.walk 把列目录后文件消失的 NoSuchFileException 包成 UncheckedIOException，
+            // 这里的属主交接本来就是尽力而为，绝不能让交接把已成功的 git 动作变成失败。
         }
     }
 }

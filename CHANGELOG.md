@@ -53,6 +53,8 @@
 - **Minecraft、SSH 与运行环境工具增强**：Rescue 的 MC 工具按面板真实纳管目录返回 MC 实例，新增 MC 控制台与管理工具并加固 Windows 路径与可执行文件兼容；SSH 修复 FreeBSD / OpenBSD 自带 `sh` 下持久会话初始化无响应，私钥已加密但未填口令时给出明确中文提示；补强 Windows PowerShell 命令护栏与裸部署受保护目录树防删保护。环境画像与真实执行对齐（动态探测 uid/shell/PATH，过滤 WindowsApps 商店 python stub 并提示勿直接敲 `python3`）。
 - **透明壁纸与折叠衬底可读性**：聊天区域底色浓度滑块放宽到 0% 支持完全透明露出壁纸；展开态思考正文、用户气泡与工具/思考折叠行加独立半透磨砂衬底，纯透明壁纸下依然清晰；强制用户正文左对齐并修正容器收缩宽度；工具组衬底移除 CSS `:has` 选择器以恢复 Win7/旧浏览器兼容底线门禁。
 
+- **Git 工具属主交接容错**：`GitTool.handOver` 遍历 `.git` 时若撞上 JGit 或后台 `git gc` 瞬时增删的锁文件（如 `gc.log.lock`），`Files.walk` 抛出的 `UncheckedIOException` 不再逃逸导致整条 git 动作失败；交接本就是尽力而为，现已连同 `IOException` 一起安全忽略（附并发增删锁文件回归测试）。停机时 `RescueService.shutdown` 有界等待 worker 线程退出（最多 5 秒），避免后台回合在进程收尾阶段继续写盘。
+
 ### TLS 与证书
 
 - **修复多主域名 SNI 下证书「当前状态」把 ACME 标签贴到上传证书**：`GET /api/settings/tls` 原先把 `CertificateManager` 的全局 source（多证书 active 集合安装后固定成 ACME）与 keystore 第一张证书拼成一组，导致 `nas200.top` 实际生效的上传 DigiCert 证书被标成 ACME，从另一个主域名访问时还可能展示别的域名的证书。现按请求 Host 在证书注册表里找覆盖该域名的 active 条目（精确 SAN 优先于 `*.apex` 单层通配），返回它自己的来源和 subject/issuer/SAN/到期/指纹；没有匹配时回退旧的单证书路径。补 `CertificateStore.activeForHost` 与 `CertificateManager.infoOfPem` 测试。
