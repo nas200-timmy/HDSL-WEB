@@ -18,11 +18,10 @@ const outDir = path.join(root, "out/host");
 
 const run = (command, args) =>
   execFileSync(command, args, { cwd: root, stdio: "inherit", env: process.env });
-const nodeBin = (name) =>
-  path.join(root, "node_modules", ".bin", process.platform === "win32" ? `${name}.cmd` : name);
-
+// 直接交给当前 node 跑 vite.js，不经过 node_modules/.bin/vite(.cmd)：
+// Node 20.12+/22 的安全加固禁止不带 shell 直起 .cmd（Windows 打包时 spawnSync EINVAL）。
 // 1. 前端（vite.config.ts 里已带 target: "es2020" 的 Win7 底线补丁）。
-run(nodeBin("vite"), ["build"]);
+run(process.execPath, [path.join(root, "node_modules", "vite", "bin", "vite.js"), "build"]);
 // 2. 预压缩 dist（上游 scripts/compress.mjs，产出 .gz/.br）。
 run(process.execPath, [path.join(root, "scripts/compress.mjs")]);
 

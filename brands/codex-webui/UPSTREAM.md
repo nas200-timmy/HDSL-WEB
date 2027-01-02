@@ -41,7 +41,9 @@ optional,`vite` 仅 `--dev` 动态 import)，后端按 `CODEX_HOME` 拉起
    `out/host/{server/codex-web-host.mjs, dist/**, LICENSE, manifest.json}`。
    manifest 的 `files` 是整棵树相对路径、`revision` 是全内容 sha256，供 Java
    `CodexWebRuntime` 物化。目录契约：bundle 在 `server/` 下，因为后端用
-   `dirname(import.meta.url)/..` 找 `dist/`。
+   `dirname(import.meta.url)/..` 找 `dist/`。`vite` 构建直接经 `process.execPath` 跑
+   `node_modules/vite/bin/vite.js`，不走 `.bin/vite.cmd`，避免 Windows Node 22 无 shell 启动
+   `.cmd` 抛 `EINVAL` 导致打包失败。
 
 ## 刻意不改的地方
 
