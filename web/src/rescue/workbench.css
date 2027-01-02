@@ -3943,3 +3943,24 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   padding: 0 6px !important;
   color: var(--monet-primary) !important;
 }
+
+.rw-root .chat-msg.user .chat-bubble,
+.rw-root .chat-msg.user .chat-bubble .rw-user-prompt,
+.rw-root .chat-msg.user .chat-bubble .chat-markdown,
+.rw-root .chat-msg.user .chat-bubble .chat-markdown p,
+.rw-root .chat-msg.user .chat-bubble .chat-markdown li,
+.rw-root .chat-msg.user .chat-bubble > span {
+  text-align: left !important;
+}
+.rw-root .studio-shell .chat-msg.user .chat-msg-body,
+.rw-root .chat-msg.user .chat-msg-body {
+  width: auto !important;
+  max-width: min(82%, 860px) !important;
+  align-items: flex-end !important;
+}
+.rw-root .studio-shell .chat-msg.user .chat-msg-body .chat-bubble,
+.rw-root .chat-msg.user .chat-msg-body .chat-bubble {
+  width: fit-content !important;
+  max-width: 100% !important;
+  margin-left: 0 !important;
+}
