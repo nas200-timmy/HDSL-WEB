@@ -273,6 +273,72 @@ public final class CertificateStore {
         return result;
     }
 
+    /// The apex default whose certificate covers [host], for the TLS settings
+    /// endpoint. Exact names beat a single-label `*.apex` wildcard; inactive
+    /// entries never win.
+    public synchronized @Nullable Entry activeForHost(@Nullable String host) {
+        String wanted = normalizeHost(host);
+        if (wanted == null) {
+            return null;
+        }
+        Entry best = null;
+        int bestScore = 0;
+        for (Entry entry : stored.certificates) {
+            if (!entry.active) {
+                continue;
+            }
+            List<String> names = entry.issuedDomains.isEmpty() ? entry.domains : entry.issuedDomains;
+            if (names.isEmpty() && entry.apex != null && !entry.apex.isBlank()) {
+                names = List.of(entry.apex);
+            }
+            for (String name : names) {
+                int score = hostMatchScore(wanted, name);
+                if (score > bestScore) {
+                    best = entry.copy();
+                    bestScore = score;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static @Nullable String normalizeHost(@Nullable String host) {
+        if (host == null) {
+            return null;
+        }
+        String value = host.trim().toLowerCase(Locale.ROOT);
+        while (value.endsWith(".")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value.isEmpty() ? null : value;
+    }
+
+    /// 0 means no match; an exact name ranks above a `*.apex` single-label wildcard.
+    private static int hostMatchScore(String host, @Nullable String pattern) {
+        if (pattern == null) {
+            return 0;
+        }
+        String name = pattern.trim().toLowerCase(Locale.ROOT);
+        if (name.isEmpty()) {
+            return 0;
+        }
+        if (name.equals(host)) {
+            return 1000 + name.length();
+        }
+        if (!name.startsWith("*.")) {
+            return 0;
+        }
+        String suffix = name.substring(1);
+        if (!host.endsWith(suffix)) {
+            return 0;
+        }
+        String label = host.substring(0, host.length() - suffix.length());
+        if (label.isEmpty() || label.contains(".")) {
+            return 0;
+        }
+        return 500 + name.length();
+    }
+
     /// Persists the result of one issuance without touching the operator's
     /// desired state.
     public synchronized void recordIssued(String id, List<String> issuedDomains,

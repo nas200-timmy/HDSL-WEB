@@ -259,6 +259,19 @@ class TlsUploadTest {
         }
     }
 
+    @Test
+    void infoOfPemReadsTheLeafOfARegistryCertificate() throws Exception {
+        PemPair pair = generateSelfSigned("TlsInfoPemTest");
+        Path cert = dataDir.resolve("leaf.pem");
+        Files.write(cert, pair.certPem());
+
+        CertificateManager.Info info = CertificateManager.infoOfPem(cert);
+
+        assertNotNull(info);
+        assertTrue(info.subject().contains("TlsInfoPemTest"));
+        assertEquals(64, info.fingerprintSha256().length());
+    }
+
     // ----------------------------------------------------------------- helpers --
 
     /// A self-signed PEM pair, generated the way CertificateManager's own is.

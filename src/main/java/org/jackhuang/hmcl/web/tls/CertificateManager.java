@@ -673,6 +673,22 @@ public final class CertificateManager {
         }
     }
 
+    /// Reads the leaf certificate in a PEM file and describes it like [#info].
+    /// The TLS status endpoint uses this for the registry entry that covers
+    /// the request's host instead of the first key entry of the shared keystore.
+    public static @Nullable Info infoOfPem(Path certPem) {
+        try (InputStream in = Files.newInputStream(certPem)) {
+            java.security.cert.Certificate parsed =
+                    java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in);
+            if (parsed instanceof X509Certificate certificate) {
+                return infoOf(certificate);
+            }
+        } catch (Exception ignored) {
+            // Missing or unreadable leaf: the caller falls back to the legacy view.
+        }
+        return null;
+    }
+
     private static Info infoOf(X509Certificate certificate) {
         List<String> sans = new ArrayList<>();
         try {
