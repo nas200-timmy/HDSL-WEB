@@ -25,7 +25,7 @@ export interface RescueAppearance {
   wallpaper: boolean;
   /** 壁纸可见浓度 5~100（数值越大壁纸越明显、蒙版越薄），仅在 wallpaper=true 时生效。 */
   wallpaperOpacity: number;
-  /** 聊天区域大卡底色填充浓度百分比 40~100（100 严格等于当前默认填充效果，40 为当前浓度的 0.4 倍）。 */
+  /** 聊天区域大卡底色填充浓度百分比 0~100（100 严格等于当前默认填充效果，0 为大卡背景完全透明）。 */
   chatBgOpacity: number;
   /** 大卡背景磨砂模糊半径 0~20px（0 为无高斯模糊、壁纸原图清晰透出）。 */
   wallpaperBlur: number;
@@ -72,7 +72,7 @@ export function clampWallpaperOpacity(v: number): number {
 
 export function clampChatBgOpacity(v: number): number {
   if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.chatBgOpacity;
-  return Math.max(40, Math.min(100, Math.round(v)));
+  return Math.max(0, Math.min(100, Math.round(v)));
 }
 
 export function clampWallpaperBlur(v: number): number {
