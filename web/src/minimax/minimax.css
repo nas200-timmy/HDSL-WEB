@@ -584,6 +584,8 @@
 }
 .mm-cb-left, .mm-cb-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mm-bar-spacer { flex: 1; min-width: 4px; }
+/* 上下文环与思考档位不参与收缩；空间不够时由模型选择器标签省略号吸收。 */
+.mm-cb-right .mm-context-meter, .mm-cb-right .webui-model-selector { flex-shrink: 0; }
 .mm-plus-wrap { position: relative; }
 .mm-plus-btn {
   width: 30px;
@@ -661,8 +663,9 @@
 .mm-row-spinner.sm { width: 12px; height: 12px; }
 .mm-spin-slow { animation: mm-rotate 1.4s linear infinite; }
 
-.mm-run-acts { display: inline-flex; align-items: center; gap: 4px; }
-.mm-run-act-btn { height: 28px; padding: 0 9px; border-radius: 7px; font-size: 12px; color: var(--mm-text-secondary); }
+/* 中文按钮默认可在任意两字间断行；不锁 flex-shrink 和 nowrap 会被右侧挤成竖排两字并溢出 28px 高度。 */
+.mm-run-acts { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.mm-run-act-btn { height: 28px; padding: 0 9px; border-radius: 7px; font-size: 12px; line-height: 1; white-space: nowrap; flex-shrink: 0; color: var(--mm-text-secondary); }
 .mm-run-act-btn:hover { background: var(--mm-bg-hover); }
 .mm-run-act-btn.strong { color: var(--mm-accent); }
 
@@ -762,6 +765,7 @@
 }
 .mm-root .mm-panel-model-picker .chat-model-button:hover:not(:disabled) { background: var(--mm-bg-hover); color: var(--mm-text); }
 .mm-root .mm-panel-model-picker .chat-model-button-main { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; min-width: 0; }
+.mm-root .mm-panel-model-picker .chat-model-button > svg { flex-shrink: 0; }
 .mm-root .mm-panel-model-picker .chat-model-button-label { font-size: 12.5px; font-weight: 400; color: var(--mm-text); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mm-root .mm-panel-model-picker .chat-model-button-provider { font-size: 11px; color: var(--mm-text-tertiary); max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
