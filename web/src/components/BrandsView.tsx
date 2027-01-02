@@ -2171,7 +2171,9 @@ function InstancesCard({
   }, [brand]);
 
   const shortName = BRAND_SHORT[brand];
-  const tuiBrand = isTuiBrand(brand);
+  // minimax 的工作台是面板原生页（nativeUrl），在实例管理里按普通双形态实例卡展示，
+  // 不再单列一个专属「工作台」按钮；纯 PTY 形态仍由终端按钮提供。
+  const tuiBrand = isTuiBrand(brand) && brand !== "minimax";
   /// 可选「仅终端」形态的混合品牌（后端 Brand.kind() == HYBRID 且
   /// supportsTerminalOnly）：创建时可选网页 / 仅终端，实例可锁版本。
   const hybridBrand = brand === "pi-web" || brand === "codex";
@@ -2744,8 +2746,10 @@ function InstancesCard({
                                 inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
                               }`
                             : "")
-                        : tuiBrand
-                          ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
+                        : brand === "minimax"
+                          ? (running ? ` · ${I18N["dsh.brand.terminal.running"]}` : "")
+                          : tuiBrand
+                            ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
                           : running
                             ? ` · ${I18N["dsh.instance.port"]} ${
                                 inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
@@ -2857,19 +2861,6 @@ function InstancesCard({
                       {running ? <CloseIcon size={18} /> : <RocketLaunchIcon size={18} />}
                       <span className="action-label">{running ? I18N["dsh.stop"] : I18N["dsh.brand.start"]}</span>
                     </button>
-                    {brand === "minimax" && (
-                      <button
-                        type="button"
-                        className="btn btn-raised"
-                        style={{ height: 28, padding: "0 10px", whiteSpace: "nowrap", flex: "none", fontSize: 12 }}
-                        aria-label="工作台"
-                        title="在新标签页打开 MiniMax 网页工作台（面板自带磨砂界面，支持流式对话、权限审批、问卷与模型管理）"
-                        disabled={installing || disabled}
-                        onClick={() => { window.open(withBase(`/minimax/${inst.id}`), "_blank", "noopener"); }}
-                      >
-                        工作台
-                      </button>
-                    )}
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: brandTerminal ? undefined : "none" }}
@@ -2890,7 +2881,7 @@ function InstancesCard({
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: terminalOnly ? "none" : undefined }}
-                      title={inst.nativeUrl ? "打开面板原生 Pi" : I18N["dsh.brand.open"]}
+                      title={inst.nativeUrl ? (brand === "minimax" ? "打开 MiniMax 工作台" : "打开面板原生 Pi") : I18N["dsh.brand.open"]}
                       disabled={(!running && !inst.nativeUrl) || disabled}
                       onClick={() => doOpen(inst)}
                     >

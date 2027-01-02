@@ -1337,6 +1337,32 @@ public final class BrandApiServlet extends HttpServlet {
             Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no such instance");
             return;
         }
+        if (brand == Brand.MINIMAX) {
+            // MiniMax 的网页工作台是面板原生页（/minimax/<id>），由 MiniMaxAppServerManager
+            // 拉起实例的 mcode app-server，不走 BrandRuntime 的外部 Web 进程。
+            if (refuseDisabled(brand, id, response)) {
+                return;
+            }
+            if (miniMaxWeb == null) {
+                Json.error(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                        "MiniMax workbench runtime is unavailable");
+                return;
+            }
+            try {
+                miniMaxWeb.ensureStarted(id, null);
+            } catch (org.jackhuang.hmcl.web.minimax.MiniMaxAppServerManager.MiniMaxException e) {
+                Json.error(response, e.status(), e.getMessage());
+                return;
+            }
+            AuditLog.log(AuditLog.Channel.WEB, "brand.instance.launch", brand.id() + "/" + id,
+                    AuthFilter.selfDirected(request, brand.id(), id) ? "self_launch" : "success",
+                    actorOf(request), request.getRemoteAddr());
+            JsonObject body = new JsonObject();
+            body.addProperty("state", "running");
+            body.addProperty("url", minimaxWorkbenchUrl(id));
+            Json.write(response, body);
+            return;
+        }
         if (brand.isTui()) {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
                     "tui_only: " + brand.id()
@@ -1728,6 +1754,12 @@ public final class BrandApiServlet extends HttpServlet {
         if (brand == Brand.PI_WEB && nativeAvailable(brand, instance)) {
             JsonObject body = new JsonObject();
             body.addProperty("url", nativeUrl(instance));
+            Json.write(response, body);
+            return;
+        }
+        if (brand == Brand.MINIMAX) {
+            JsonObject body = new JsonObject();
+            body.addProperty("url", minimaxWorkbenchUrl(id));
             Json.write(response, body);
             return;
         }
@@ -2398,7 +2430,10 @@ public final class BrandApiServlet extends HttpServlet {
         }
         body.addProperty("lastPort", instance.lastPort());
         body.addProperty("createdAt", instance.createdAt());
-        body.addProperty("state", status.state().name().toLowerCase(java.util.Locale.ROOT));
+        boolean mmRunning = brand == Brand.MINIMAX && miniMaxWeb != null && miniMaxWeb.getRunning(instance.id()) != null;
+        body.addProperty("state", brand == Brand.MINIMAX
+                ? (mmRunning ? "running" : "stopped")
+                : status.state().name().toLowerCase(java.util.Locale.ROOT));
         body.addProperty("disabled",
                 policyEntry.singleInstance() && !instance.id().equals(policyEntry.survivor()));
         // Hermes' web mode and its terminal are exclusive; the UI asks before a
@@ -2406,11 +2441,17 @@ public final class BrandApiServlet extends HttpServlet {
         // that never opened a terminal still has to know one is running).
         boolean terminalOpen = instanceTerminal.isOpen(brand.id(), instance.id());
         body.addProperty("terminalOpen", terminalOpen);
-        if (status.error() != null) {
+        if (status.error() != null && brand != Brand.MINIMAX) {
             body.addProperty("error", status.error());
         }
-        if (status.state() == BrandRuntime.State.RUNNING) {
+        if (status.state() == BrandRuntime.State.RUNNING && brand != Brand.MINIMAX) {
             body.addProperty("url", openUrl(brand, instance, request));
+        }
+        if (brand == Brand.MINIMAX) {
+            body.addProperty("nativeUrl", minimaxWorkbenchUrl(instance.id()));
+            if (mmRunning) {
+                body.addProperty("url", minimaxWorkbenchUrl(instance.id()));
+            }
         }
         if (brand == Brand.PI_WEB) {
             boolean available = nativeAvailable(brand, instance);
@@ -2476,6 +2517,12 @@ public final class BrandApiServlet extends HttpServlet {
                 .resolve("node_modules")
                 .resolve(Brand.PI_SDK_PACKAGE)
                 .resolve("dist/bundle/cli.js"));
+    }
+
+    /// `/minimax/<id>` for this instance, mount-aware.
+    private String minimaxWorkbenchUrl(String id) {
+        String base = config.basePath == null ? "" : config.basePath.replaceAll("/+$", "");
+        return base + "/minimax/" + id;
     }
 
     /// `/pi/<id>` for this instance, mount-aware.
