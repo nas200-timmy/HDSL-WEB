@@ -17,6 +17,8 @@ web/dist/
 # The Dockerfile's `piweb` stage runs `npm ci` and `npm run build` itself.
 brands/pi-web/node_modules/
 brands/pi-web/out/
+brands/codex-webui/node_modules/
+brands/codex-webui/out/
 
 # --------------------------------------------------------------- repo noise --
 .git/
