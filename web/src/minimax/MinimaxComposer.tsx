@@ -7,13 +7,12 @@ import { ContextMeter, type LastCompactionSummary } from "./ContextMeter";
 import { MinimaxPanelAccounts } from "./MinimaxPanelAccounts.tsx";
 import { MinimaxSubscriptionPicker } from "./MinimaxSubscriptionPicker.tsx";
 import { MinimaxEffortControl } from "./MinimaxEffortControl.tsx";
-import type { WebuiModelPickerDraft } from "./webui/contracts/model-view.ts";
 import {
-  draftToSelectExtra,
   readStoredEffort,
   toPickerEntry,
   writeStoredEffort,
 } from "./modelPickerAdapter.ts";
+import { effortSelectExtra } from "./thinkingSelect.ts";
 import {
   IconArrowUp,
   IconChevronRight,
@@ -134,11 +133,13 @@ export function MinimaxComposer(props: Props) {
   }, [plusOpen]);
 
   // 思考程度按钮按上游选择器的条目契约读模型的档位；模型目录本身用面板那套树。
+  const [effortTick, setEffortTick] = useState(0);
   const selectedEntry = useMemo(
     () => (props.currentModel
       ? toPickerEntry(props.currentModel, { accountLoggedIn: props.accountLoggedIn, effortFor: readStoredEffort })
       : undefined),
-    [props.currentModel, props.accountLoggedIn],
+    // effortTick：本地刚改完档位时立即反映到滑杆，不必等模型列表重新拉完。
+    [props.currentModel, props.accountLoggedIn, effortTick],
   );
 
   const pickFiles = (files: FileList | File[]) => {
@@ -258,13 +259,12 @@ export function MinimaxComposer(props: Props) {
     await props.onSelectModel(m, extra);
   };
 
-  const handleEffortDraft = async (draft: WebuiModelPickerDraft) => {
+  const handleEffortOption = async (option: string) => {
     const m = props.currentModel;
     if (!m) return;
-    const extra = draftToSelectExtra(draft);
-    if (Object.keys(extra).length === 0) return;
-    const thinking = extra.thinking as { effort: string } | undefined;
-    if (thinking) writeStoredEffort(m.providerId, m.modelId, thinking.effort);
+    const extra = effortSelectExtra(m, option);
+    writeStoredEffort(m.providerId, m.modelId, option);
+    setEffortTick((t) => t + 1);
     await chooseModel(m, extra);
   };
 
@@ -434,7 +434,7 @@ export function MinimaxComposer(props: Props) {
 
             <MinimaxEffortControl
               model={selectedEntry}
-              onDraftChange={(draft) => { void handleEffortDraft(draft); }}
+              onDraftChange={(_draft, option) => { void handleEffortOption(option); }}
               {...(props.accountLoggedIn === false && selectedEntry?.available === false
                 ? { unavailableMessage: "订阅账号未登录，登录后才能调整思考程度" }
                 : {})}

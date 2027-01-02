@@ -114,6 +114,7 @@ export function normalizeModel(raw: unknown): ModelInfo {
     effortOptions: strList(first(o, "effort_options", "effortOptions")),
     thinkingMode: str(first(tc, "mode"), ""),
     thinkingDefaultValue: str(first(tc, "default_value", "defaultValue"), ""),
+    reasoning: typeof o.reasoning === "boolean" ? o.reasoning : undefined,
     defaultEffort: str(first(o, "default_effort", "defaultEffort"), ""),
     contextLimit: num(first(o, "context_limit", "contextLimit")) || num(first(limit, "context", "context_limit")),
     maxOutputTokens: num(first(o, "max_output_tokens", "maxOutputTokens")) || num(first(limit, "output", "output_tokens")),

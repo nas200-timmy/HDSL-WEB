@@ -1,5 +1,5 @@
 import type { ModelInfo } from "./types.ts";
-import type { WebuiModelPickerDraft, WebuiModelPickerEntry } from "./webui/contracts/model-view.ts";
+import type { WebuiModelPickerEntry } from "./webui/contracts/model-view.ts";
 import { isOfficialAccountSource } from "./modelSources.ts";
 
 /**
@@ -34,20 +34,24 @@ export function toPickerEntry(m: ModelInfo, opts: PickerEntryOptions): WebuiMode
     providerName: m.providerName || m.providerId,
     modelId: m.modelId,
     displayName: m.displayName || m.modelId,
-    variant: m.variant,
+    // 运行时不传 variant 时归一化成 ""：若把空串透传给上游，currentEffortValue 会当成「关」而不是回退 default_value。
+    ...(m.variant ? { variant: m.variant } : {}),
     supportedVariants: m.supportedVariants,
     effortOptions: m.effortOptions,
     ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+    ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
     // 上下文窗口档位只有官方接口能写，别的供应商不给出档位，免得出现点了没用的按钮。
     ...(m.providerId === "minimax" ? { contextWindowOptions: m.contextWindowOptions } : {}),
     contextWindowOptionHints: m.contextWindowOptionHints,
     ...(m.contextLimit > 0 ? { contextLimit: m.contextLimit } : {}),
-    thinkingConfig: {
-      ...(m.thinkingMode ? { mode: m.thinkingMode } : {}),
-      ...(m.thinkingDefaultValue === "true" || m.thinkingDefaultValue === "false"
-        ? { default_value: m.thinkingDefaultValue as "true" | "false" }
-        : {}),
-    },
+    thinkingConfig: m.reasoning === false && m.effortOptions.length === 0
+      ? { mode: "forced_off" }
+      : {
+          ...(m.thinkingMode ? { mode: m.thinkingMode } : {}),
+          ...(m.thinkingDefaultValue === "true" || m.thinkingDefaultValue === "false"
+            ? { default_value: m.thinkingDefaultValue as "true" | "false" }
+            : {}),
+        },
     ...(effort ? { thinking: { effort } } : {}),
     ...(m.providerSource === "provider" || m.providerSource === "minimax_api" || m.providerSource === "custom_provider"
       ? { providerSource: m.providerSource }
@@ -63,17 +67,6 @@ export function toPickerEntry(m: ModelInfo, opts: PickerEntryOptions): WebuiMode
     enabled: m.enabled,
     selected: m.selected,
   };
-}
-
-/**
- * 草稿 → `models/select` 的附加字段。
- * `thinkingEffort: null` 是「不覆盖，交给引擎」，对运行时来说就是默认档。
- */
-export function draftToSelectExtra(draft: WebuiModelPickerDraft): Record<string, unknown> {
-  const extra: Record<string, unknown> = {};
-  if (draft.variant !== undefined) extra.variant = draft.variant;
-  if (draft.thinkingEffort !== undefined) extra.thinking = { effort: draft.thinkingEffort ?? "default" };
-  return extra;
 }
 
 /** 本地记住的思考强度键，与输入框一直用的键保持一致。 */

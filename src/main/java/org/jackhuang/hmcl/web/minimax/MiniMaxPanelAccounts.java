@@ -26,6 +26,8 @@ import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshVendor;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.web.brand.BrandAccounts;
+import org.jackhuang.hmcl.web.chat.ChatCapabilities;
+import org.jackhuang.hmcl.web.chat.ChatEndpoints;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -148,10 +150,7 @@ public final class MiniMaxPanelAccounts {
             }
             JsonArray modelInputs = new JsonArray();
             for (String m : models) {
-                JsonObject mi = new JsonObject();
-                mi.addProperty("model_id", m);
-                mi.addProperty("display_name", m);
-                modelInputs.add(mi);
+                modelInputs.add(modelInputFor(account, m));
             }
 
             String providerId = mapping.get(account.key());
@@ -251,6 +250,91 @@ public final class MiniMaxPanelAccounts {
             throw new IOException("MiniMax 创建供应商后未能解析其 provider_id");
         }
         return found;
+    }
+
+    /**
+     * UserModelInput 条目：除了 id 与名称，还要按面板内置表声明思考能力。
+     * mcode 对自定义供应商模型只给 {@code model_id} 时会按开关模型兜底（switchable），
+     * 导致支持 low/medium/high 的模型在工作台里只剩开/关。
+     */
+    static JsonObject modelInputFor(DshAccount account, String modelId) {
+        JsonObject mi = new JsonObject();
+        mi.addProperty("model_id", modelId);
+        mi.addProperty("display_name", modelId);
+        try {
+            String protocol = ChatEndpoints.defaultProtocol(account);
+            ChatCapabilities.Capabilities caps = ChatCapabilities.resolve(null, account.key(), modelId, protocol);
+            ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(caps, protocol, account.endpoint(), modelId);
+            applyThinkingMode(mi, mode);
+        } catch (Exception e) {
+            // 内置表读取失败不阻断账号同步：退回运行时的默认自定义模型配置。
+            LOG.warning("Could not resolve reasoning mode for " + modelId + ": " + e.getMessage());
+        }
+        return mi;
+    }
+
+    /**
+     * 把面板内置表的思考模式映射成 mcode UserModelInput 字段（wire：snake_case）：
+     * - effort/budget：effort_options 只放纯档位（不含 off/none，避免干扰运行时默认档推导）；
+     *   canDisable 时配 mode=switchable（既允许关闭、又因 effortOptions 非空显示档位滑杆），否则 forced_on。
+     * - toggle：只配开关 mode，不给档位。
+     * - forced：forced_on；none：reasoning=false（前端据此隐藏假开关）。
+     */
+    static void applyThinkingMode(JsonObject mi, @Nullable ChatCapabilities.ReasoningMode mode) {
+        if (mode == null || mode.kind() == null) return;
+        switch (mode.kind()) {
+            case "effort", "budget" -> {
+                List<String> efforts = mcodeEfforts(mode);
+                if (efforts.isEmpty()) {
+                    applyToggleMode(mi, mode.canDisable());
+                    return;
+                }
+                mi.addProperty("reasoning", true);
+                JsonArray arr = new JsonArray();
+                for (String e : efforts) arr.add(e);
+                mi.add("effort_options", arr);
+                JsonObject tc = new JsonObject();
+                tc.addProperty("mode", mode.canDisable() ? "switchable" : "forced_on");
+                tc.addProperty("default_value", "true");
+                mi.add("thinking_config", tc);
+            }
+            case "toggle" -> applyToggleMode(mi, mode.canDisable());
+            case "forced" -> {
+                mi.addProperty("reasoning", true);
+                JsonObject tc = new JsonObject();
+                tc.addProperty("mode", "forced_on");
+                tc.addProperty("default_value", "true");
+                mi.add("thinking_config", tc);
+            }
+            default -> mi.addProperty("reasoning", false);
+        }
+    }
+
+    private static void applyToggleMode(JsonObject mi, boolean canDisable) {
+        mi.addProperty("reasoning", true);
+        JsonObject tc = new JsonObject();
+        tc.addProperty("mode", canDisable ? "switchable" : "forced_on");
+        tc.addProperty("default_value", "true");
+        mi.add("thinking_config", tc);
+    }
+
+    /** mcode 的 effort 刻度集合为 minimal/low/medium/high/xhigh/max；预算型按面板 ThinkingPicker 的档位映射。 */
+    static List<String> mcodeEfforts(ChatCapabilities.ReasoningMode mode) {
+        List<String> out = new ArrayList<>();
+        if ("budget".equals(mode.kind()) && mode.efforts().isEmpty()) {
+            for (String e : List.of("low", "medium", "high")) out.add(e);
+            if (mode.maxBudget() == 0 || mode.maxBudget() >= 32768) out.add("xhigh");
+            return out;
+        }
+        for (String raw : mode.efforts()) {
+            if (raw == null) continue;
+            String v = raw.trim().toLowerCase(java.util.Locale.ROOT);
+            if ((v.equals("minimal") || v.equals("low") || v.equals("medium") || v.equals("high")
+                    || v.equals("xhigh") || v.equals("max")) && !out.contains(v)) {
+                out.add(v);
+            }
+        }
+        return out;
     }
 
     private static JsonObject providerBody(String name, String baseUrl, String apiFormat,

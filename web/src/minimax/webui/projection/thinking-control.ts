@@ -117,6 +117,9 @@ export function chipLevelLabel(
 export function resolveEffortOptions(
   model: WebuiModelPickerEntry,
 ): readonly string[] {
+  // Adaptation for HDSL-WEB (see ../UPSTREAM.md): a model the runtime marks as not supporting
+  // thinking (or forced off) must not get a fake on/off switch from the custom-provider fallback below.
+  if (model.thinkingConfig?.mode === "forced_off" || model.reasoning === false) return [];
   const explicit = model.effortOptions ?? [];
   if (explicit.length > 0) {
     // Some catalogues append "default". It clears the override, so it

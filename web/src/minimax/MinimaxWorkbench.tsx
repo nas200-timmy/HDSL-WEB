@@ -68,6 +68,12 @@ import { MinimaxTimeline } from "./MinimaxTimeline";
 import { MinimaxComposer, type ComposerSendPayload } from "./MinimaxComposer";
 import { attachmentsToUpstreamPayload, isImageMime } from "./attachmentModel";
 import { activePanelSelection, buildPanelPickerGroups, linkedProviderIdMap } from "./panelModelGroups";
+import {
+  buildProviderModelsUpdateBody,
+  modelThinkingPatchForMode,
+  selectionThinkingBody,
+  thinkingPatchAlreadyApplied,
+} from "./thinkingSelect.ts";
 import type { ChatAccountProfile } from "../types";
 import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
 import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
@@ -989,12 +995,12 @@ export function MinimaxWorkbench() {
 
   const modelSelectionBody = useCallback((): Record<string, unknown> | undefined => {
     if (!currentModel) return undefined;
-    const body: Record<string, unknown> = {
+    // 带上本地记住的思考档位（发送/排队都走这里），variant 非空时也照常带上。
+    return {
       provider_id: currentModel.providerId,
       model_id: currentModel.modelId,
+      ...selectionThinkingBody(currentModel),
     };
-    if (currentModel.variant) body.variant = currentModel.variant;
-    return body;
   }, [currentModel]);
 
   const attachmentsToUpstream = (p: ComposerSendPayload): Record<string, unknown>[] | undefined =>
@@ -1178,6 +1184,23 @@ export function MinimaxWorkbench() {
         createdSession = true;
         setActiveSessionId(sid);
         void loadSessions();
+        // 草稿态（还没有 session_id）时 models/select 在后端只改默认模型、会丢 thinking.effort；
+        // 建好会话后带 session_id 补写一次，把选好的思考档位写进新会话。
+        const picked = modelSelectionBody();
+        if (picked && picked.thinking !== undefined) {
+          try {
+            await api.post("/minimax-desktop/api/v1/models/select", {
+              provider_id: picked.provider_id,
+              model_id: picked.model_id,
+              session_id: sid,
+              replace_selection: true,
+              ...(picked.variant !== undefined ? { variant: picked.variant } : {}),
+              thinking: picked.thinking,
+            });
+          } catch {
+            // 失败不阻断发送：发送体 body.model 里也带了同样的思考参数。
+          }
+        }
       }
       const content = p.text.trim() ? p.text : "请查看我上传的附件。";
       const body: Record<string, unknown> = {
@@ -1745,8 +1768,34 @@ export function MinimaxWorkbench() {
           return next;
         });
       }
+      // 兜底补齐思考档位：运行时里已同步的模型若还没有内置表的 effort_options，按内置表补写进自定义供应商，
+      // 随后 loadModels 刷新，思考滑杆就能显示 low/medium/high 档位。失败不阻断本次切换。
+      let syncedThinking = false;
+      try {
+        const profile = chatAccounts.find((p) => p.name === accountKey);
+        const reasoningMode = profile?.modelList?.find((item) => item.id === chosenModelId)?.capabilities.reasoningMode;
+        const patch = modelThinkingPatchForMode(reasoningMode);
+        if (Object.keys(patch).length > 0) {
+          const freshModels = await loadModels();
+          const providerModels = freshModels.filter((m) => m.providerId === providerId && m.modelId);
+          const cur = providerModels.find((m) => m.modelId === chosenModelId);
+          if (!thinkingPatchAlreadyApplied(cur, patch) && providerModels.length > 0) {
+            await api.post(
+              `/minimax-desktop/api/v1/model-providers/user/${encodeURIComponent(providerId)}/update`,
+              {
+                models: buildProviderModelsUpdateBody(providerModels, chosenModelId, patch),
+                enabled: true,
+                save_and_use: false,
+              },
+            );
+            syncedThinking = Boolean((patch.effort_options as string[] | undefined)?.length);
+          }
+        }
+      } catch {
+        // 补写思考配置失败不阻断模型切换：退回运行时已知的默认档位。
+      }
       await Promise.all([loadModels(), loadProviders(), loadPanelAccounts()]);
-      toast("success", `已切换模型：${chosenModelId}`);
+      toast("success", `已切换模型：${chosenModelId}${syncedThinking ? "（已同步思考档位）" : ""}`);
       return true;
     } catch (e) {
       toast("error", "切换面板账号模型失败：" + ((e as Error).message || "未知错误"));

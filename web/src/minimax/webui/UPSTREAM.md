@@ -57,6 +57,9 @@
    - 兼容底线（Chrome 109 / Firefox 115 / Safari 15.6）：`:has()` 改成等价的 `:focus-within`；
      两处 `color-mix()` 前面各补一条静态 rgba 兜底。
 5. **图标**：上游用 `@tabler/icons-react`，本仓库已按上游要求加为依赖（精确版本 3.65.0）。
+6. **`resolveEffortOptions`（`projection/thinking-control.ts`）**：在 `custom_provider` 前缀兜底成开/关开关之前，
+   先看 `thinkingConfig.mode === "forced_off"` 或条目上的 `reasoning === false`（本仓库 `modelPickerAdapter` 透传），
+   直接返回 `[]`——运行时明确声明不支持思考的自定义模型不显示假的开关。
 
 ## 与上游同步
 

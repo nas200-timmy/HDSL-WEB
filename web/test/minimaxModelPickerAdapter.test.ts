@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  draftToSelectExtra,
   isManagedAccountModel,
   toPickerEntry,
 } from "../src/minimax/modelPickerAdapter.ts";
+import { currentEffortValue, effortScaleFor } from "../src/minimax/webui/projection/effort-scale.ts";
+import { resolveEffortOptions } from "../src/minimax/webui/projection/thinking-control.ts";
 import type { ModelInfo } from "../src/minimax/types.ts";
 
 function model(providerId: string, modelId: string, extra: Partial<ModelInfo> = {}): ModelInfo {
@@ -61,11 +62,34 @@ test("本地记住的思考强度挂在条目上", () => {
   assert.deepEqual(toPickerEntry(m, { accountLoggedIn: true, effortFor: () => "high" }).thinking, { effort: "high" });
 });
 
-test("草稿 → 选模型请求的附加字段", () => {
-  assert.deepEqual(draftToSelectExtra({}), {});
-  assert.deepEqual(draftToSelectExtra({ variant: "" }), { variant: "" });
-  assert.deepEqual(draftToSelectExtra({ thinkingEffort: "high" }), { thinking: { effort: "high" } });
-  // null 是「不覆盖，交给引擎」，对运行时来说就是默认档。
-  assert.deepEqual(draftToSelectExtra({ thinkingEffort: null }), { thinking: { effort: "default" } });
-  assert.deepEqual(draftToSelectExtra({ variant: "thinking", thinkingEffort: "low" }), { variant: "thinking", thinking: { effort: "low" } });
+test("不支持思考的自定义模型不会得到假开关，补了档位的模型显示多档滑杆", () => {
+  const noThinking = toPickerEntry(
+    model("custom_provider:x", "plain-model", { providerSource: "custom_provider", reasoning: false }),
+    { accountLoggedIn: true },
+  );
+  assert.deepEqual(noThinking.thinkingConfig, { mode: "forced_off" });
+  assert.deepEqual(effortScaleFor(noThinking).stops, []);
+  assert.equal(effortScaleFor(noThinking).disabled, true);
+
+  const multi = toPickerEntry(
+    model("custom_provider:x", "effort-model", {
+      providerSource: "custom_provider", thinkingMode: "forced_on", effortOptions: ["low", "medium", "high"],
+    }),
+    { accountLoggedIn: true },
+  );
+  assert.deepEqual(effortScaleFor(multi).stops.map((s) => s.value), ["default", "low", "medium", "high"]);
+  assert.equal(effortScaleFor(multi).disabled, false);
+  assert.ok(!resolveEffortOptions(multi).includes("on"));
+});
+
+test("开关模型运行时未给 variant（空串）时回退到 default_value，不默认显示关闭", () => {
+  const sw = toPickerEntry(
+    model("custom_provider:q", "qwen-x", {
+      providerSource: "custom_provider", thinkingMode: "switchable", thinkingDefaultValue: "true", variant: "", reasoning: true,
+    }),
+    { accountLoggedIn: true },
+  );
+  assert.equal(sw.variant, undefined);
+  assert.deepEqual(effortScaleFor(sw).stops.map((s) => s.value), ["off", "on"]);
+  assert.equal(currentEffortValue(sw, {}), "on");
 });

@@ -28,6 +28,8 @@ export interface ModelInfo {
   thinkingMode: string;
   /** thinking_config.default_value：运行时自己声明的思考开关默认值（"true" / "false"）。 */
   thinkingDefaultValue: string;
+  /** 运行时声明模型是否支持思考；未提供时为 undefined。 */
+  reasoning?: boolean;
   /** 运行时给出的默认思考强度；空串表示未提供。 */
   defaultEffort: string;
   contextLimit: number;

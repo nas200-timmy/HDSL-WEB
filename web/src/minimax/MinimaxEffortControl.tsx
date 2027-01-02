@@ -20,8 +20,8 @@ import { WebuiModelEffortPanel } from "./webui/ui/ModelEffortPanel.tsx";
 
 export interface MinimaxEffortControlProps {
   readonly model: WebuiModelPickerEntry | undefined;
-  /** 思考档位改动后的草稿：调用方据此写 models/select 的附加字段。 */
-  readonly onDraftChange: (draft: WebuiModelPickerDraft) => void;
+  /** option 是用户点选的原始档位（default / off / on / low / medium / high ...），供调用方组装 models/select 参数。 */
+  readonly onDraftChange: (draft: WebuiModelPickerDraft, option: string) => void;
   readonly unavailableMessage?: string;
 }
 
@@ -38,8 +38,12 @@ export function MinimaxEffortControl({ model, onDraftChange, unavailableMessage 
   const applyOption = useCallback((option: string) => {
     if (!model) return;
     const resolution = resolveModelDraftSelection({ model, draft, change: { kind: "thinking", option } });
-    setDraft(resolution.draft);
-    onDraftChange(resolution.draft);
+    // 上游 thinkingDraftPatch 对非二态的 off 会返回空补丁；本地预览直接用原始 option，保证滑杆位置跟随手。
+    const nextDraft = isBinaryEffort(model)
+      ? resolution.draft
+      : { ...draft, thinkingEffort: option === "default" ? null : option };
+    setDraft(nextDraft);
+    onDraftChange(nextDraft, option);
   }, [draft, model, onDraftChange]);
 
   const handleReset = useCallback(() => {
