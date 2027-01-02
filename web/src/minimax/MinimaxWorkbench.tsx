@@ -2048,6 +2048,7 @@ export function MinimaxWorkbench() {
             panelModelGroup={activePanelSel?.groupName ?? null}
             panelModelId={activePanelSel?.modelId ?? null}
             accountLoggedIn={account ? loggedIn : null}
+            onOpenLogin={openLoginModal}
             onUsePanelModel={handleUsePanelModel}
             panelLinkBusy={panelLinkBusy}
             onOpenProviders={() => openSettings("providers")}

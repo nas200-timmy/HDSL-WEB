@@ -730,7 +730,7 @@
   font-size: 12.5px;
 }
 .mm-root .mm-panel-model-picker .chat-model-button:hover:not(:disabled) { background: var(--mm-bg-hover); color: var(--mm-text); }
-.mm-root .mm-panel-model-picker .chat-model-button-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.mm-root .mm-panel-model-picker .chat-model-button-main { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; min-width: 0; }
 .mm-root .mm-panel-model-picker .chat-model-button-label { font-size: 12.5px; font-weight: 400; color: var(--mm-text); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mm-root .mm-panel-model-picker .chat-model-button-provider { font-size: 11px; color: var(--mm-text-tertiary); max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -786,6 +786,44 @@
 .mm-panel-tree-popup .chat-model-popup-foot { background: #ffffff; border-top: 1px solid rgba(10, 10, 10, 0.07); }
 .mm-panel-tree-popup .chat-model-popup-foot button { background: transparent; color: #4a4a4a; border-radius: 8px; }
 .mm-panel-tree-popup .chat-model-popup-foot button:hover { background: #f5f5f5; color: #171717; }
+
+/* 订阅账号选择器：触发器标签放宽（要放「模型 · 非订阅」），弹层底部的上下文窗口行与登录入口 */
+.mm-root .mm-sub-model-picker .chat-model-button-label { max-width: 190px; }
+.mm-panel-tree-popup .mm-sub-context {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 10px 6px;
+  border-top: 1px solid rgba(10, 10, 10, 0.07);
+  background: #ffffff;
+}
+.mm-panel-tree-popup .mm-sub-context-label { font-size: 12px; color: #666666; white-space: nowrap; }
+.mm-panel-tree-popup .mm-sub-context-options { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.mm-panel-tree-popup .mm-sub-context-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #f5f5f5;
+  color: #333333;
+  font-size: 12px;
+}
+.mm-panel-tree-popup .mm-sub-context-option:hover { background: #eeeeee; color: #171717; }
+.mm-panel-tree-popup .mm-sub-context-option.active { background: rgba(0, 148, 252, 0.12); color: #0077d9; }
+.mm-panel-tree-popup .mm-sub-context-hint { font-size: 11px; color: #b45309; }
+.mm-panel-tree-popup .mm-sub-login {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+  padding: 8px 10px 6px;
+  border-top: 1px solid rgba(10, 10, 10, 0.07);
+  background: #ffffff;
+}
+.mm-panel-tree-popup .mm-sub-login-btn { height: 28px; padding: 0 12px; border-radius: 8px; background: #0094fc; color: #ffffff; font-size: 12.5px; }
+.mm-panel-tree-popup .mm-sub-login-btn:hover { background: #0077d9; color: #ffffff; }
 
 .mm-pill-menu { bottom: 36px; left: 0; min-width: 170px; max-width: 300px; padding: 5px; max-height: 340px; overflow-y: auto; }
 .mm-option-list { display: flex; flex-direction: column; gap: 1px; }

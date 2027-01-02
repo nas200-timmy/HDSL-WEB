@@ -5,14 +5,12 @@ import type { ModelGroup } from "../pages/chat/ModelPicker";
 import { PillDropdown } from "./MinimaxUi";
 import { ContextMeter, type LastCompactionSummary } from "./ContextMeter";
 import { MinimaxPanelAccounts } from "./MinimaxPanelAccounts.tsx";
-import { WebuiModelPicker } from "./webui/ui/ModelPicker.tsx";
-import type { WebuiModelPickerDraft, WebuiModelPickerEntry } from "./webui/contracts/model-view.ts";
+import { MinimaxSubscriptionPicker } from "./MinimaxSubscriptionPicker.tsx";
+import { MinimaxEffortControl } from "./MinimaxEffortControl.tsx";
+import type { WebuiModelPickerDraft } from "./webui/contracts/model-view.ts";
 import {
   draftToSelectExtra,
-  findModelForEntry,
-  pickerSourceContext,
   readStoredEffort,
-  toPickerEntries,
   toPickerEntry,
   writeStoredEffort,
 } from "./modelPickerAdapter.ts";
@@ -56,6 +54,8 @@ interface Props {
   panelModelGroup: string | null;
   panelModelId: string | null;
   accountLoggedIn: boolean | null;
+  /** 打开官方订阅账号的登录弹窗。 */
+  onOpenLogin: () => void;
   /** 点选面板账户的模型：未接入自动同步并切换选中模型。 */
   onUsePanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
   /** 面板账号正在接入 / 切换。 */
@@ -133,18 +133,13 @@ export function MinimaxComposer(props: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [plusOpen]);
 
-  // 上游选择器按 modelSource 分族，这里把运行时模型翻译成它的目录条目。
-  const pickerEntries = useMemo(
-    () => toPickerEntries(props.models, { accountLoggedIn: props.accountLoggedIn, effortFor: readStoredEffort }),
-    [props.models, props.accountLoggedIn],
-  );
+  // 思考程度按钮按上游选择器的条目契约读模型的档位；模型目录本身用面板那套树。
   const selectedEntry = useMemo(
     () => (props.currentModel
       ? toPickerEntry(props.currentModel, { accountLoggedIn: props.accountLoggedIn, effortFor: readStoredEffort })
       : undefined),
     [props.currentModel, props.accountLoggedIn],
   );
-  const sourceContext = useMemo(() => pickerSourceContext(props.accountLoggedIn), [props.accountLoggedIn]);
 
   const pickFiles = (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -263,20 +258,9 @@ export function MinimaxComposer(props: Props) {
     await props.onSelectModel(m, extra);
   };
 
-  const handlePickerSelect = async (entry: WebuiModelPickerEntry, draft: WebuiModelPickerDraft) => {
-    const m = findModelForEntry(props.models, entry);
+  const handleEffortDraft = async (draft: WebuiModelPickerDraft) => {
+    const m = props.currentModel;
     if (!m) return;
-    const extra = draftToSelectExtra(draft);
-    await chooseModel(m, Object.keys(extra).length > 0 ? extra : undefined);
-  };
-
-  const handlePickerSetting = async (entry: WebuiModelPickerEntry, draft: WebuiModelPickerDraft) => {
-    const m = findModelForEntry(props.models, entry) ?? props.currentModel;
-    if (!m) return;
-    if (draft.contextLimit !== undefined && draft.contextLimit !== m.contextLimit) {
-      await props.onSelectContextLimit?.(m, draft.contextLimit);
-      return;
-    }
     const extra = draftToSelectExtra(draft);
     if (Object.keys(extra).length === 0) return;
     const thinking = extra.thinking as { effort: string } | undefined;
@@ -439,13 +423,21 @@ export function MinimaxComposer(props: Props) {
               onManage={props.onOpenProviders}
             />
 
-            <WebuiModelPicker
-              models={pickerEntries}
-              selected={selectedEntry}
-              onSelect={(entry, draft) => { void handlePickerSelect(entry, draft); }}
-              onSettingChange={(entry, draft) => { void handlePickerSetting(entry, draft); }}
-              sourceContext={sourceContext}
-              triggerLabel="选择模型"
+            <MinimaxSubscriptionPicker
+              models={props.models}
+              currentModel={props.currentModel}
+              accountLoggedIn={props.accountLoggedIn}
+              onSelect={(m) => chooseModel(m)}
+              {...(props.onSelectContextLimit ? { onSelectContextLimit: props.onSelectContextLimit } : {})}
+              onOpenLogin={props.onOpenLogin}
+            />
+
+            <MinimaxEffortControl
+              model={selectedEntry}
+              onDraftChange={(draft) => { void handleEffortDraft(draft); }}
+              {...(props.accountLoggedIn === false && selectedEntry?.available === false
+                ? { unavailableMessage: "订阅账号未登录，登录后才能调整思考程度" }
+                : {})}
             />
 
             {props.running && hasText && (
