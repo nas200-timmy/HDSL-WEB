@@ -447,6 +447,9 @@
 .mm-assistant-text li { margin: 3px 0; }
 .mm-assistant-text pre { background: var(--mm-bg-secondary); border: 1px solid var(--mm-border-light); border-radius: 10px; padding: 12px 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; margin: 10px 0; }
 .mm-assistant-text code { font-family: "Hack", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: var(--mm-code-inline-bg); border-radius: 4px; padding: 1px 5px; }
+/* 必须压过 pages/chat 的 .chat-markdown :not(pre) > code（它会把底色设成面板 Monet 浅亮色）：
+   否则暗色模式下出现工作台近白文字配面板浅色底的「白底白字」。 */
+.mm-root .mm-assistant-text :not(pre) > code { color: var(--mm-text); background: var(--mm-code-inline-bg); }
 .mm-assistant-text pre code { background: transparent; padding: 0; font-size: inherit; }
 .mm-assistant-text a { color: var(--mm-accent); text-decoration: none; }
 .mm-assistant-text a:hover { text-decoration: underline; }
@@ -682,7 +685,8 @@
 }
 .mm-hw-local { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; background: var(--mm-bg, #fff); font-size: 11px; flex-shrink: 0; }
 .mm-hw-runtime { font-size: 11px; color: var(--mm-text-tertiary); white-space: nowrap; }
-.mm-composer-disclaimer { text-align: center; font-size: 11px; color: var(--mm-text-tertiary); margin-top: 10px; }
+/* textTertiary 在暗色下为 #666666（对比度约 3.1:1），11px 小字看不清；统一用 secondary 保证亮暗均达 WCAG AA。 */
+.mm-composer-disclaimer { text-align: center; font-size: 11px; color: var(--mm-text-secondary); margin-top: 10px; }
 
 .mm-suggest-strip { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
 .mm-suggest-scroll { display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; }
