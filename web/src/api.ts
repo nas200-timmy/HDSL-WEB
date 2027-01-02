@@ -979,7 +979,7 @@ export const api = {
       jsonInit("PATCH", body),
     ),
 
-  /** 仅 studio：升级到面板 jar 内嵌的版本；实例数据（studio.db/assets/keys）原地保留 */
+  /** 仅 studio：升级到面板 jar 内嵌的版本；实例数据（studio.mv.db/assets/keys）原地保留 */
   upgradeBrandInstance: (brand: BrandId, id: string) =>
     request<{
       instance: BrandInstance;

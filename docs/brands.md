@@ -792,13 +792,20 @@ torchvision 0.24.1+cpu（必须配对），再用过滤过的 requirements 排�
 - **`/i/<id>/` 未启动时 404**：品牌实例 id 只在面板进程内登记过才解析；磁盘上有、从未启动过的
   实例走品牌区 API 启动。
 
-## TUI 品牌实例（Qwen Code / MiMo Code / MiniMax Code / Grok Build）
+## 品牌分组与纯 TUI 品牌（Qwen Code / MiMo Code / Grok Build）
 
-这四家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、没有端口、
-没有 `/i/<id>/` 挂载。实例列表左侧子侧栏有**独立的一栏「TUI 品牌实例」**（`?view=tui`），
-只装 Qwen / MiMo / MiniMax / Grok；「品牌实例」栏是 ZCode 与 Kimi / OpenCode / Claude Web / Octop / Hermes / Pi（PI WEB）/ Codex，
-Studio / ComfyUI / Infinite Canvas / MoeKoe Music 另归「媒体 / 艺术实例」栏，三者互不混排。
-实例卡只提供「进入终端 / 停终端 / 版本 / 安装日志 / 重命名 / 删除」，不再显示启动、停止、打开网页。
+左侧实例分组顺序固定为「品牌实例 → 工作台实例 → TUI 品牌实例 → 媒体 / 艺术实例」（与 `web/src/brandGroups.ts` 一致）：
+- 「品牌实例」放上游自带网页的品牌：ZCode、Kimi、OpenCode、Claude Web、Octop、Hermes；
+- 「工作台实例」放由面板或社区提供网页工作台的品牌：Codex、MiniMax、Pi；
+- 「TUI 品牌实例」放纯终端品牌：Qwen、MiMo、Grok；
+- 「媒体 / 艺术实例」放 Studio、ComfyUI、Infinite Canvas、MoeKoe Music。
+
+Qwen / MiMo / Grok 这三家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、
+没有 `/i/<id>/` 挂载（启动/停止/打开网页回 `409 tui_only`），实例卡只提供终端与版本管理动作。
+**MiniMax** 的 `kind` 也保持 `TUI`（`launch` 同样回 `409 tui_only`），但分类归在 `Category.WORKBENCH`（工作台实例栏），
+它的 TUI 终端形态参数与这三家一致、一并列在下表；网页工作台走独立的 `/minimax/<id>` 面板原生页（见下节），不经 `launch`、
+不占 `/i/<id>/` 端口，与 TUI 终端互斥。Pi（`pi-web`）与 Codex（`codex`）是 `Kind.HYBRID` 且归 `Category.WORKBENCH`，
+网页工作台与 TUI 双入口按各自能力位提供。
 
 | | Qwen Code | MiMo Code | MiniMax Code |
 |---|---|---|---|

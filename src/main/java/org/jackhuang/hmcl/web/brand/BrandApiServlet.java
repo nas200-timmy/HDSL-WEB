@@ -1424,7 +1424,7 @@ public final class BrandApiServlet extends HttpServlet {
     /// embedded one. "Upgrade" therefore means: extract the new release (the
     /// install state is version + hash), repoint the instance manifest, and
     /// restart it if it was running. The instance's data directory is never
-    /// touched: studio.db, assets and provider keys stay where they were.
+    /// touched: studio.mv.db, assets and provider keys stay where they were.
     ///
     /// A failed extraction restarts the old release, so an upgrade attempt does
     /// not leave the instance down.

@@ -450,3 +450,5 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 | 面板 Web 层挂了 | `java -jar hdsl-web.jar rescue` standalone 直连核心；文件/命令/git/`FetchURL` 纯 Java 照常可用，`WebSearch` 依赖面板聊天搜索设置（面板起来后才能配置使用） |
 | 其他实例全部卡死 | `panel_status` / `panel_logs` / `panel_diagnose_instance` 定位（端口占用 / instance.json 损坏 / Node 版本不匹配 / 每个日志的错误行），`panel_instance_action` 修复 |
 | 磁盘写满 | `panel_disk_cleanup` 先 dry-run 列出轮转日志与可重建缓存，确认后按白名单删除；实例数据与配置永不在候选里 |
+
+> 外部本机 CLI / 子代理的无头调用通道（`/api/rescue-ext/*`、独立内存 token 与权限边界）见 [rescue-ext.md](rescue-ext.md)。

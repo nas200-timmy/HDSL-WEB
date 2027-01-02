@@ -360,11 +360,11 @@ export const I18N = {
     "ComfyUI 是节点式图像生成工作流引擎；接入后由面板安装、启动并反代。模型与产物保存在实例自己的数据目录里。",
   "dsh.brand.studio.intro":
     "HDSL Studio 是面板自带的美术生产台（第一方功能）：每个实例有独立的数据目录，"
-    + "studio.db、assets 与媒体供应商 key 都在实例里；账户继承面板；媒体 key 首次启动"
+    + "studio.mv.db、assets 与媒体供应商 key 都在实例里；账户继承面板；媒体 key 首次启动"
     + "从面板账户播种，之后可在 Studio 的「设置」里修改。",
   "dsh.brand.studio.create": "创建创作空间",
   "dsh.brand.studio.empty.hint":
-    "数据存在实例内（studio.db、assets、媒体 key）。面板账户会自动继承，媒体 key 从面板账户播种。",
+    "数据存在实例内（studio.mv.db、assets、媒体 key）。面板账户会自动继承，媒体 key 从面板账户播种。",
   "dsh.brand.studio.single.hint":
     "单实例模式：只允许一个 Studio 实例。打开已有实例即可；需要多工作区时，到"
     + "「设置 → 品牌实例 → studio 策略」关闭单实例模式。",
@@ -375,7 +375,7 @@ export const I18N = {
   "dsh.brand.studio.reinstall": "需重新解出 %s",
   "dsh.brand.studio.upgrade": "升级",
   "dsh.brand.studio.upgrade.confirm":
-    "升级到 Studio %s？实例数据（studio.db、assets、媒体供应商 key）会原地保留；"
+    "升级到 Studio %s？实例数据（studio.mv.db、assets、媒体供应商 key）会原地保留；"
     + "运行中的实例会自动重启。",
   "dsh.brand.studio.upgrade.done": "已升级到 Studio %s，实例数据已保留",
   "dsh.brand.studio.embedded.missing": "面板 jar 里没有 Studio 发行包（-PskipStudio）",

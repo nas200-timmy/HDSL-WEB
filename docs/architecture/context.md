@@ -23,7 +23,7 @@ flowchart LR
 
   subgraph instances["被管理的实例与工作负载"]
     dsh["dsh web<br/>loopback"]
-    brands["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · Pi TUI / 旧 pi-web 网页 · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · ZCode<br/>loopback（Pi 原生不经 /i/）"]
+    brands["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · Codex TUI / codex-web 工作台 · Pi TUI / 旧 pi-web 网页<br/>ComfyUI · Studio · Infinite Canvas · MoeKoe · ZCode<br/>loopback（Pi 原生不经 /i/）"]
     pihost["Pi agegr Host（127.0.0.1 随机端口）<br/>或经典 pi --mode rpc（stdio）<br/>Node 子进程（面板反代）"]
     rescuework["救援工具执行<br/>Bash / 文件 helper（agent uid）<br/>root 工具（root:system scope）"]
     minimaxapp["MiniMax app-server（--stdio）<br/>Node 子进程（agent uid）<br/>无监听端口，经 /api/minimax 帧隧道"]
@@ -102,6 +102,8 @@ flowchart LR
     `/api/pi-native/<id>/agegr/*` 同源反代，不经 `/i/` 也不启动旧 pi-web gateway；切到 `legacy` 经典版则走
     `pi --mode rpc` + `/api/pi-native/<id>/command` 与 SSE `/events`；仅手选旧版 pi-web 网页才走 `/i/<id>/`）；Studio 的界面也是面板内 `/studio/<id>` 页（内部 API 经面板转发带启动令牌）；
   - **MiniMax 工作台（`/minimax/<id>`）是面板 SPA 路由而不是 `/i/` 反代**：面板按实例以 agent 身份拉起 `mcode app-server --stdio` 子进程（无监听端口），浏览器经 `/api/minimax/<id>/*` 走 `desktopService/transport` 帧隧道；它与实例 PTY TUI 共用 `<home>/.minimax` 而互斥（启动前由 `MiniMaxAuthPersistence` 迁移 OAuth 键并交接 `auth/` 属主，目录迁移/重启不丢登录），空闲 30 分钟或紧急停机时回收；
+  - **Codex（混合品牌）**：TUI 在 PTY 里跑原生 `codex` 二进制（`CODEX_HOME` 钉在实例内）；Web 工作台由面板 jar 内嵌的 `codex-webui-lite` Host（`/codex-web/host/` 物化）监听 127.0.0.1 回环端口并经 `/i/<id>/` 反代（零路径改写），由它拉起 `codex app-server --stdio`；
+  - **Rescue 外部调用通道 `/api/rescue-ext/*`** 与面板会话隔离：本机直连（禁转发头）+ 独立内存 `rescue-ext-` Bearer 票，外部任务落为可见 Rescue 会话走审批与预算互斥；
   - **应急 Agent（`:rescue`）是面板 JVM 内的子系统**，不是外部品牌实例：会话、归档集合
     （`sessions/archived-sessions.json`）与策略落 `<data>/rescue/`，Bash 与文件 helper（9 个文件工具）
     以 agent uid 运行（容器缺 util-linux `setpriv` 时 fail-closed 拒写），root 工具与托管运行时安装/卸载另需

@@ -63,7 +63,7 @@ Grok Build、Codex
 | PI WEB（Pi） | 面板原生工作台 `/pi/<id>`（默认 agegr Pi Web 内核，可切经典手搓版） | 官方 TUI `pi` |
 | Qwen Code（TUI 品牌） | 无（纯终端） | 官方 TUI `qwen` |
 | MiMo Code（TUI 品牌） | 无（纯终端） | 官方 TUI（原生二进制 / Node 启动器） |
-| MiniMax Code（TUI 品牌） | 无（纯终端） | 官方 TUI `mcode` |
+| MiniMax Code（工作台） | 面板原生工作台 `/minimax/<id>`（新标签打开，无独立端口） | 官方 TUI `mcode`（与工作台互斥） |
 | Grok Build（TUI 品牌） | 无（纯终端） | 官方 TUI `grok` |
 | Codex（混合品牌） | 内置 codex-webui 工作台（`/i/<id>/`，新标签打开） | 官方 TUI `codex`（原生二进制） |
 | ComfyUI（图文实例） | 它自己的网页 | 无（网页工作台） |
@@ -72,7 +72,7 @@ Grok Build、Codex
 | ZCode（实验性品类） | `zcode --web` | 官方 TUI（发行包不带参数就是它） |
 | HDSL Studio（自家美术生产台） | 面板内页面 `/studio/<id>` | 无（网页控制台） |
 
-同一个品牌的版本装一次、所有实例共用；点一下就在实例之间切换，不用重装、不用换端口、不用记第二套地址。dsh 这边还完整搬来了桌面版的账户、插件、整合包、会话、技能、体检与 ACP 控制台。Qwen / MiMo / MiniMax / Grok 是**纯终端品牌**：实例就是一个 PTY，没有网页进程、端口与 `/i/<id>/` 挂载，启动/停止/打开网页会被明确拒绝。
+同一个品牌的版本装一次、所有实例共用；点一下就在实例之间切换，不用重装、不用换端口、不用记第二套地址。dsh 这边还完整搬来了桌面版的账户、插件、整合包、会话、技能、体检与 ACP 控制台。实例左侧按「品牌实例 → 工作台实例 → TUI 品牌实例 → 媒体/艺术实例」分组：Qwen / MiMo / Grok 是**纯终端品牌**（只有 PTY，没有网页进程、端口与 `/i/<id>/` 挂载，启动/停止/打开网页会被拒绝）；工作台栏放 Codex、MiniMax、Pi——Pi 与 Codex 是网页/终端混合品牌，MiniMax 的 `kind` 虽保留 TUI，但面板给它做了原生工作台 `/minimax/<id>`（`mcode app-server` 经 stdio 桥接入、与 TUI 终端互斥）。
 
 ### 同一个实例，网页和终端都行
 
@@ -109,7 +109,7 @@ Grok Build、Codex
 |---|---|---|
 | 交付形态 | fat jar、Docker 镜像、Windows 绿色 exe（amd64 / arm64）任选 | [快速开始](#快速开始) |
 | 运行环境 | JDK 17+ 即可跑；Node / Python / 工具链可在面板一键自举 | [部署](docs/deployment.md) |
-| 多 Agent 品牌 | 十几种 Agent 与创作工具同面板管理，装一次多实例共用 | [品牌](docs/brands.md) |
+| 多 Agent 品牌 | 十几种 Agent 与创作工具按四组分类管理，装一次多实例共用 | [品牌](docs/brands.md) |
 | 原地终端 | 网页与原生 TUI 共用同一份会话，刷新重连不丢进度 | [Web Shell](#实例终端web-shell) |
 | 账户与模型 | 填一次 Key 自动拉模型，一键注入到各个 Agent 实例 | [账户](docs/ui-spec.md) |
 | 手机适配 | 窄屏自动切移动版式，按钮放大、支持加到主屏幕 | [UI 规范](docs/ui-spec.md) |
@@ -119,7 +119,7 @@ Grok Build、Codex
 | 实例与插件 | 创建即安装；1.5 万+ 社区插件市场、版本锁与一键回滚 | [插件](docs/plugin-management.md) |
 | 媒体与转码 | 视频在线看、音乐文件夹歌单全局播，GPU 加速批量转码 | [转码](docs/transcode.md) |
 | Minecraft | 一键开服（默认关），种子地图秒出群系与结构俯视图 | [MC](docs/minecraft.md) · [种子地图](docs/seedmap.md) |
-| 应急 Agent | 面板内置排障 Agent，也支持远端 SSH/SFTP 运维与细粒度权限规则（默认关） | [应急 Agent](docs/rescue.md) |
+| 应急 Agent | 面板内置排障 Agent，支持远端 SSH/SFTP 与本机外部调用（默认关） | [应急](docs/rescue.md) · [外部调用](docs/rescue-ext.md) |
 | 安全与备份 | 双层密码 + 开发者第二因子；数据全在 `/data` 一个目录 | [安全](docs/security.md) |
 
 > 给模型测试用的施工提示词（与日常使用无关）：[从零重建](docs/build-from-scratch-prompt.md) · [前端重建](docs/frontend-rebuild-prompt.md)。
@@ -141,7 +141,7 @@ Grok Build、Codex
 │  Java 领域层（自 HDSL 移植）：实例、版本、插件、账户、整合包   │
 │  dsh 实例进程池：node bin.js --profile web --port N …        │
 │  伪终端：kimi / opencode / dsh / rescue TUI                  │
-│  内嵌子系统：:rescue 应急 Agent · Pi Agent Host · Studio jar  │
+│  内嵌子系统：:rescue 应急 Agent · Pi/Codex Host · Studio jar  │
 │  自举运行时（/data/toolchains）：闭包 · CA · CPython · uv     │
 │  容器内置 JDK 21 + Node 22 + pnpm + 构建工具链(go/rust/gcc)   │
 └───────────────────────────────────────────────────────────────┘

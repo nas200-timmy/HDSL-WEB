@@ -182,6 +182,14 @@ it backs the PTY glue of the web terminal, and nothing else.
       project's GitHub Releases; it bundles CPython (PSF License) and the
       Python packages listed in Octop's own distribution metadata.
 
+  Codex WebUI Lite (hipldz/codex-webui-lite)
+      The built-in Codex Web workbench (`brands/codex-webui/`, bundled in the jar under
+      `codex-web/host/`) is derived from hipldz/codex-webui-lite (upstream commit 832de096),
+      Copyright (c) 2026 codex-webui-lite contributors, distributed under the MIT License.
+      The MIT license text ships alongside the bundle as `codex-web/host/LICENSE`, and the
+      local patch list is recorded in `brands/codex-webui/UPSTREAM.md`.
+      https://github.com/hipldz/codex-webui-lite
+
   MiniMax Code WebUI (mcode-webui/minimax-code)
       The MiniMax workbench stylesheet (`web/src/minimax/minimax.css`), the
       scoped design tokens (`web/src/minimax/webuiTokens.css`), and the aligned
