@@ -2331,11 +2331,10 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   background: var(--monet-surface-container);
 }
 .rw-root .studio-think-body {
-  margin: 2px 0 4px 16px;
-  padding: 3px 0 3px 10px;
+  margin: 4px 0 6px 10px;
+  padding: 8px 12px 8px 12px;
   border-left: 2px solid var(--monet-outline-variant);
-  border-radius: 0;
-  background: transparent;
+  border-radius: 6px;
   font-size: 12.5px;
   line-height: 1.65;
   color: var(--monet-on-surface-variant);
@@ -3969,4 +3968,19 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   width: fit-content !important;
   max-width: 100% !important;
   margin-left: 0 !important;
+}
+
+.rw-root.rw-wallpaper-on .studio-think-body {
+  background: color-mix(in srgb, var(--monet-surface-container-lowest) 84%, transparent) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.rw-root .studio-toolgroup-body {
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.rw-root.rw-wallpaper-on .studio-toolgroup-body:has(.studio-toolrow) {
+  background: color-mix(in srgb, var(--monet-surface-container-lowest) 78%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
