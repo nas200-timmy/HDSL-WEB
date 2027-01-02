@@ -192,6 +192,20 @@ public final class SessionStore {
         return title;
     }
 
+    /// Whether a persisted title came from an explicit user rename (rather than
+    /// auto-title generation), so reloading the session keeps `titleAuto=false`
+    /// even when the user renamed it back to "新会话".
+    public boolean hasManualTitle(String sessionId) throws IOException {
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "title".equals(line.get("type").getAsString())
+                    && line.has("manual") && line.get("manual").isJsonPrimitive()
+                    && line.get("manual").getAsBoolean()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// The most recent persisted model/connection change for a session, or null.
     public @Nullable String[] lastModelChange(String sessionId) throws IOException {
         String[] out = null;

@@ -1064,6 +1064,7 @@ public final class RescueService {
             }
             String title = meta.has("title") ? meta.get("title").getAsString() : "新会话";
             String savedTitle = store.lastTitle(id);
+            boolean manualTitleSaved = store.hasManualTitle(id);
             if (savedTitle != null && !savedTitle.isBlank()) title = savedTitle;
             String model = meta.has("model") ? meta.get("model").getAsString() : "";
             String modeId = store.lastPermissionMode(id);
@@ -1141,7 +1142,7 @@ public final class RescueService {
             }
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
-            session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
+            session.titleAuto = !manualTitleSaved && ("新会话".equals(title) || "rescue".equals(title));
             refreshContextWindow(session, connection, connectionId);
             long[] totals = store.usageTotals(id);
             session.sessionInputTokens = totals[0];
@@ -3720,19 +3721,39 @@ public final class RescueService {
     }
 
     public JsonObject renameSession(String id, String title) {
-        RescueSession session = sessions.get(id);
-        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
         String next = title == null || title.isBlank() ? "新会话" : title.trim();
         if (next.length() > 200) next = next.substring(0, 200);
-        session.title = next;
-        session.titleAuto = false;
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            // 侧栏列表里未打开（不在内存 sessions 中）的会话也要允许重命名；
+            // 验证磁盘上确实存在，避免对伪造 id 产生孤立 title 事件。
+            try {
+                if (store.meta(id) == null) throw new IllegalArgumentException("会话不存在: " + id);
+            } catch (IOException e) {
+                throw new IllegalArgumentException("会话不存在: " + id);
+            }
+        }
         try {
-            org.hdsl.rescue.core.Message m = null;
-            store.append(id, event("title", "title", next));
+            JsonObject persistedTitle = event("title", "title", next);
+            persistedTitle.addProperty("manual", true);
+            store.append(id, persistedTitle);
+            if (session != null) {
+                session.title = next;
+                session.titleAuto = false;
+                JsonObject titleEv = event("title_changed", "title", next);
+                titleEv.addProperty("id", id);
+                broadcast(session, titleEv);
+            }
         } catch (IOException e) {
             throw new IllegalStateException("无法保存标题: " + e.getMessage(), e);
         }
-        return sessionBootstrap(session);
+        if (session != null) {
+            return sessionBootstrap(session);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("id", id);
+        out.addProperty("title", next);
+        return out;
     }
 
     public JsonObject forkSession(String id) {

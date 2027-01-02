@@ -528,6 +528,8 @@ export function RescueWorkbench() {
   const [renameOpen, setRenameOpen] = useState(false);
   const [undoPickerOpen, setUndoPickerOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<{ top: number; right: number } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
@@ -895,10 +897,17 @@ export function RescueWorkbench() {
         case "title_changed":
         case "title":
           if (event.title) {
-            setCurrent((c) => (c ? { ...c, title: event.title! } : c));
-            setSessions((prev) => prev.map((s) => (
-              s.id === currentRef.current?.id ? { ...s, title: event.title! } : s
-            )));
+            if (event.id && currentRef.current && event.id !== currentRef.current.id) break;
+            setCurrent((c) => (c && (!event.id || c.id === event.id) ? { ...c, title: event.title! } : c));
+            if (event.id) {
+              setSessions((prev) => prev.map((s) => (
+                s.id === event.id ? { ...s, title: event.title! } : s
+              )));
+            } else {
+              setSessions((prev) => prev.map((s) => (
+                s.id === currentRef.current?.id ? { ...s, title: event.title! } : s
+              )));
+            }
           }
           break;
         case "workspace_changed":
@@ -2010,6 +2019,7 @@ export function RescueWorkbench() {
   };
   const handleCopySessionId = (id: string) => {
     setSessionMenuId(null);
+    setMenuOpen(false);
     void tryCopyClipboardText(id).then((ok) => {
       toast(ok ? "success" : "info", ok ? "已复制会话 ID" : `会话 ID：${id}`);
     });
@@ -2029,15 +2039,35 @@ export function RescueWorkbench() {
     setDeleteTarget(null);
     setDeleteOpen(false);
   };
+  const openRenameModal = (id: string, title: string) => {
+    setRenameTarget({ id, title });
+    setRenameValue(title || "");
+    setRenameOpen(true);
+    setSessionMenuId(null);
+    setMenuOpen(false);
+  };
   const handleRenameTarget = () => {
-    if (!renameTarget || !renameTarget.title.trim()) return;
-    const nextTitle = renameTarget.title.trim();
-    void rescueApi.renameSession(renameTarget.id, nextTitle).then(() => {
-      setSessions((prev) => prev.map((it) => it.id === renameTarget.id ? { ...it, title: nextTitle } : it));
-      setCurrent((c) => (c && c.id === renameTarget.id ? { ...c, title: nextTitle } : c));
-    }).catch((err) => setError(err instanceof Error ? err.message : "重命名失败"));
-    setRenameTarget(null);
-    setRenameOpen(false);
+    const nextTitle = renameValue.trim();
+    if (!renameTarget || !nextTitle || renameBusy) return;
+    const targetId = renameTarget.id;
+    setRenameBusy(true);
+    void rescueApi.renameSession(targetId, nextTitle).then((updated) => {
+      const applied = updated?.title || nextTitle;
+      setSessions((prev) => prev.map((it) => it.id === targetId ? { ...it, title: applied } : it));
+      setCurrent((c) => (c && c.id === targetId ? { ...c, title: applied } : c));
+      setRenameTarget(null);
+      setRenameOpen(false);
+      toast("success", "会话已重命名");
+    }).catch((err) => {
+      // 保留弹窗与已输入内容，方便用户修正后重试，不再“点了没反应”。
+      setError(err instanceof Error ? err.message : "重命名失败");
+    }).finally(() => setRenameBusy(false));
+  };
+  const handleCompactSession = (id: string) => {
+    setSessionMenuId(null);
+    setMenuOpen(false);
+    void rescueApi.compact(id).then(applySession)
+      .catch((err) => setError(err instanceof Error ? err.message : "压缩上下文失败"));
   };
   const archivedCount = sessions.filter((s) => s.archived).length;
   const filteredSessions = sessions.filter((s) => (
@@ -2501,10 +2531,10 @@ export function RescueWorkbench() {
                           ⋯
                         </button>
                         {sessionMenuId === s.id && sessionMenuPos && createPortal(
-                          <>
+                          <div className="rw-root">
                             <div
                               className="rw-session-menu-backdrop"
-                              style={{ position: "fixed", inset: 0, zIndex: 900, background: "transparent" }}
+                              style={{ position: "fixed", inset: 0, zIndex: 1100, background: "transparent" }}
                               onClick={() => setSessionMenuId(null)}
                               onContextMenu={(e) => { e.preventDefault(); setSessionMenuId(null); }}
                             />
@@ -2516,18 +2546,13 @@ export function RescueWorkbench() {
                                 right: sessionMenuPos.right,
                                 left: "auto",
                                 bottom: "auto",
-                                zIndex: 901,
+                                zIndex: 1101,
                                 minWidth: 148,
                                 maxHeight: "calc(100vh - 16px)",
                                 overflowY: "auto",
                               }}
                             >
-                              <button type="button" onClick={() => {
-                                setRenameTarget({ id: s.id, title: s.title });
-                                setRenameValue(s.title);
-                                setRenameOpen(true);
-                                setSessionMenuId(null);
-                              }}>重命名</button>
+                              <button type="button" onClick={() => openRenameModal(s.id, s.title)}>重命名</button>
                               <button type="button" onClick={() => { setSessionMenuId(null); handleForkSession(s.id); }}>分叉</button>
                               <button type="button" onClick={() => { setSessionMenuId(null); handleTogglePin(s); }}>
                                 {s.pinned ? "取消置顶" : "置顶"}
@@ -2543,7 +2568,7 @@ export function RescueWorkbench() {
                                 setSessionMenuId(null);
                               }}>删除会话</button>
                             </div>
-                          </>,
+                          </div>,
                           document.body,
                         )}
                       </div>
@@ -2634,7 +2659,25 @@ export function RescueWorkbench() {
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />
           </button>
-          <button className="rw-icon-btn" title="会话操作" onClick={() => setMenuOpen((v) => !v)}>
+          <button
+            className={`rw-icon-btn${menuOpen ? " active" : ""}`}
+            title="会话操作"
+            aria-label="会话操作"
+            aria-expanded={menuOpen}
+            onClick={(e) => {
+              if (menuOpen) {
+                setMenuOpen(false);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenuAnchor({
+                top: rect.bottom + 4,
+                right: Math.max(8, window.innerWidth - rect.right),
+              });
+              setSessionMenuId(null);
+              setMenuOpen(true);
+            }}
+          >
             <MoreVertIcon size={17} />
           </button>
           <button
@@ -2652,41 +2695,55 @@ export function RescueWorkbench() {
           >
             <DockToRightIcon size={17} />
           </button>
-          {menuOpen && current && (
-            <div className="rw-menu" onMouseLeave={() => setMenuOpen(false)}>
-              <button onClick={() => {
-                setRenameTarget({ id: current.id, title: current.title });
-                setRenameValue(current.title);
-                setRenameOpen(true);
-                setMenuOpen(false);
-              }}>
+        </header>
+        {menuOpen && current && menuAnchor && createPortal(
+          <div className="rw-root">
+            <div
+              className="rw-session-menu-backdrop"
+              style={{ position: "fixed", inset: 0, zIndex: 1100, background: "transparent" }}
+              onClick={() => setMenuOpen(false)}
+              onContextMenu={(e) => { e.preventDefault(); setMenuOpen(false); }}
+            />
+            <div
+              className="rw-menu rw-topbar-menu"
+              style={{
+                position: "fixed",
+                top: menuAnchor.top,
+                right: menuAnchor.right,
+                left: "auto",
+                bottom: "auto",
+                zIndex: 1101,
+                minWidth: 168,
+              }}
+            >
+              <button type="button" onClick={() => openRenameModal(current.id, current.title)}>
                 重命名
               </button>
-              <button onClick={() => { requestUndoLast(); setMenuOpen(false); }}>
+              <button type="button" onClick={() => { requestUndoLast(); setMenuOpen(false); }}>
                 撤回上一条并编辑
               </button>
-              <button onClick={() => { handleTogglePin({ id: current.id, pinned: !!sessions.find((it) => it.id === current.id)?.pinned }); }}>
+              <button type="button" onClick={() => handleTogglePin({ id: current.id, pinned: !!sessions.find((it) => it.id === current.id)?.pinned })}>
                 {sessions.find((it) => it.id === current.id)?.pinned ? "取消置顶" : "置顶会话"}
               </button>
-              <button onClick={() => handleCopySessionId(current.id)}>
+              <button type="button" onClick={() => handleCopySessionId(current.id)}>
                 复制会话 ID
               </button>
-              <button onClick={() => handleForkSession(current.id)}>
+              <button type="button" onClick={() => handleForkSession(current.id)}>
                 分叉
               </button>
-              <button onClick={() => { void runCommand("/export"); setMenuOpen(false); }}>
+              <button type="button" onClick={() => handleExportSessionById(current.id, current.title)}>
                 导出 Markdown
               </button>
-              <button onClick={() => { void rescueApi.compact(current.id).then(applySession); setMenuOpen(false); }}>
+              <button type="button" onClick={() => handleCompactSession(current.id)}>
                 压缩上下文
               </button>
-              <button onClick={() => handleToggleArchive({
+              <button type="button" onClick={() => handleToggleArchive({
                 id: current.id,
                 archived: !!sessions.find((it) => it.id === current.id)?.archived,
               })}>
                 {sessions.find((it) => it.id === current.id)?.archived ? "取消归档" : "归档"}
               </button>
-              <button className="danger" onClick={() => {
+              <button type="button" className="danger" onClick={() => {
                 setDeleteTarget({ id: current.id, title: current.title });
                 setDeleteOpen(true);
                 setMenuOpen(false);
@@ -2694,8 +2751,9 @@ export function RescueWorkbench() {
                 删除
               </button>
             </div>
-          )}
-        </header>
+          </div>,
+          document.body,
+        )}
         {sshNotice && (
           <div className={`ssh-notice-banner-row ${sshNotice.kind}`} role="status">
             <span className="ssh-notice-dot" />
@@ -3833,24 +3891,32 @@ export function RescueWorkbench() {
         </div>
       </RwModal>
 
-      <RwModal open={renameOpen} title="重命名会话" onClose={() => { setRenameOpen(false); setRenameTarget(null); }}>
+      <RwModal open={renameOpen} title="重命名会话" onClose={() => { if (!renameBusy) { setRenameOpen(false); setRenameTarget(null); } }}>
         <div className="rw-form">
           <input
             className="input"
             value={renameValue}
+            placeholder="输入新的会话名称"
             onChange={(e) => setRenameValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) handleRenameTarget();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                handleRenameTarget();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                if (!renameBusy) { setRenameOpen(false); setRenameTarget(null); }
+              }
             }}
             autoFocus
           />
           <div className="rw-form-actions">
-            <button className="btn btn-text" onClick={() => { setRenameOpen(false); setRenameTarget(null); }}>取消</button>
+            <button type="button" className="btn btn-text" disabled={renameBusy} onClick={() => { setRenameOpen(false); setRenameTarget(null); }}>取消</button>
             <button
+              type="button"
               className="btn btn-raised"
-              disabled={!renameValue.trim()}
+              disabled={!renameValue.trim() || renameBusy}
               onClick={handleRenameTarget}
-            >保存</button>
+            >{renameBusy ? "保存中…" : "保存"}</button>
           </div>
         </div>
       </RwModal>
@@ -4010,16 +4076,21 @@ function RwModal({
   children: React.ReactNode;
 }) {
   if (!open) return null;
-  return (
-    <div className="rw-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`rw-modal${wide ? " wide" : ""}${className ? " " + className : ""}`} role="dialog" aria-modal="true">
-        <div className="rw-modal-head">
-          <span>{title}</span>
-          <button className="rw-icon-btn" onClick={onClose}><CloseIcon size={16} /></button>
+  // Portal 到 document.body：脱离 .studio-main / .studio-topbar 的 backdrop-filter 包含块与 overflow:hidden，
+  // 否则 position:fixed 的遮罩只会盖住聊天大卡内部，弹窗也会被卡片裁切或压住。
+  return createPortal(
+    <div className="rw-root">
+      <div className="rw-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+        <div className={`rw-modal${wide ? " wide" : ""}${className ? " " + className : ""}`} role="dialog" aria-modal="true">
+          <div className="rw-modal-head">
+            <span>{title}</span>
+            <button type="button" className="rw-icon-btn" onClick={onClose}><CloseIcon size={16} /></button>
+          </div>
+          <div className="rw-modal-body">{children}</div>
         </div>
-        <div className="rw-modal-body">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
