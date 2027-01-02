@@ -1806,20 +1806,27 @@ public final class ChatTurnManager {
             String finalReasoning = PartsPipeline.derivedReasoning(finalParts);
             turn.finished = true;
             try {
-                store.updateMessage(turn.messageId, finalText, finalReasoning,
-                        status, usageJson(turn), false);
-                store.updateParts(turn.messageId, PartsPipeline.toJson(finalParts).toString());
-                store.updateRawTrace(turn.messageId, rawTraceJson(turn, status, reason));
-                persistDeepseek(turn);
+                // 先把正文 parts、留底与原生 blocks/sources 落库，再写 status=done，
+                // 并在 store 监视器锁内整批完成：避免并发轮询在 status 已 done 但
+                // parts/blocks 尚未提交时读到撕裂的消息快照（真实前端与测试同路径）。
+                synchronized (store) {
+                    store.updateParts(turn.messageId, PartsPipeline.toJson(finalParts).toString());
+                    store.updateRawTrace(turn.messageId, rawTraceJson(turn, status, reason));
+                    persistDeepseek(turn);
+                    store.updateMessage(turn.messageId, finalText, finalReasoning,
+                            status, usageJson(turn), false);
+                    if (turn.generatedTitle != null) {
+                        store.setTitleIfAuto(turn.sessionId, turn.generatedTitle);
+                    } else if (turn.titleEnabled) {
+                        store.setTitleAuto(turn.sessionId, false);
+                    }
+                    store.touchSession(turn.sessionId);
+                }
                 if (turn.generatedTitle != null) {
-                    store.setTitleIfAuto(turn.sessionId, turn.generatedTitle);
                     JsonObject titleEvent = event("chat-title", turn);
                     titleEvent.addProperty("title", turn.generatedTitle);
                     publish(turn.sessionId, titleEvent);
-                } else if (turn.titleEnabled) {
-                    store.setTitleAuto(turn.sessionId, false);
                 }
-                store.touchSession(turn.sessionId);
                 recordReasoningHealth(turn);
             } catch (SQLException e) {
                 org.jackhuang.hmcl.util.logging.Logger.LOG.warning(

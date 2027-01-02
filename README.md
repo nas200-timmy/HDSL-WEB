@@ -87,14 +87,6 @@ Grok Build、Codex
 - **两层钥匙**：面板密码 + 开发者密码第二因子；HTTPS 下是完整开发者模式，裸 HTTP 下只当第二道验证——**已设置开发者密码**时远程明文会被强制提升到 `guard=ALL`（还没设密码时不提升，避免首次部署被锁死），且明文下证书/ACME/DNS 凭据路由有 TLS bootstrap 例外；Web Shell/终端仍只在 HTTPS 下开，也能整体关掉。见 [docs/security.md §2.10](docs/security.md)。
 - **备份只有一个目录**：配置、证书、账号、实例、`DSH_HOME`、pnpm store 全在 `/data` 下，拷走那一个卷就搬完了（工作区可以另挂宿主机目录）。
 
-### 应急 Agent：最后一道防线，也是日常运维搭子
-
-![应急 Agent 工作台](docs/screenshots/09-rescue.webp)
-
-名字叫「应急」、默认也关着（需开发者密码提权开启），但它不只是出事才拿出来用：真遇到故障时它是**兜底手段**，平时也适合当手边的**运维助手**——查日志、看 JVM 线程与堆、测 DNS/TLS/HTTP 网络链路、管面板实例和 Minecraft 服务端、通过 SSH/SFTP 连远端服务器，也能给本机外部脚本开一个临时、可熔断的回环调用通道。写操作和危险命令按权限卡逐次审批，默认「始终询问」而不是上来就放手乱改。
-
-「都要应急了，怎么还讲究外观设计？」——工具顺手和看着舒服并不冲突。工作台跟随面板主题种子色，也支持壁纸透出、气泡磨砂、聊天底色浓度和模糊滑块：喜欢壁纸清爽透出来的（如上图）拉滑块就行，想要纯色极简底的也能一键切回。
-
 ## 截图
 
 | | |
@@ -107,9 +99,17 @@ Grok Build、Codex
 | 品牌实例（页签与分组原地切换） | Node.js 运行时（18–26 按大版本） |
 | ![Minecraft](docs/screenshots/08-mc.webp) | ![初始化](docs/screenshots/01-setup.webp) |
 | Minecraft 服务端（默认关闭） | 首启初始化（建管理员账号） |
+| ![应急 Agent（壁纸磨砂）](docs/screenshots/09-rescue.webp) | ![应急 Agent（纯色极简）](docs/screenshots/10-rescue-plain.webp) |
+| 应急 Agent：壁纸磨砂模式（同一会话只读排查 JVM 内存） | 应急 Agent：无壁纸纯色模式 |
 
 > 主面板截图来自一份演示数据集（5 个停止态的 dsh 实例，没有真实账号、供应商、路径或口令）；应急工作台图来自隔离本地演示会话与合成日志。
 > 重新生成的做法见 [docs/screenshots/README.md](docs/screenshots/README.md)。
+
+**应急 Agent（Rescue）运行说明与适用环境**
+
+- **运行前提**：它是打包在 fat jar 里的纯 Java 子系统，跑在面板进程内、与面板共享运行环境——**只要面板本身能正常跑起来，它就有运行基础**，不要求额外安装 Python、Node、`rg`/`grep`、系统 `git` 或解压工具；对外只需要能连上配置的模型 API（或本地 OpenAI 兼容端点）。默认关闭，网页工作台开启需 HTTPS + 开发者密码提权。
+- **最低要求与能扛多恶劣的环境**：没有 Node / Python 也能跑工具；没有 `git` 命令时切内置纯 Java JGit；没有 `tar` / `7z` 时用内置纯 Java 归档解压；JVM 诊断走进程内管理接口（不需要 `jstack`/`jcmd`）；网络排查看 DNS/TCP/TLS/HTTP 走纯 JDK（不依赖 `curl`/`ping`）；Shell 在 POSIX 上按 `bash → sh → busybox sh` 自动降级，Windows 按 `pwsh → powershell → cmd` 自动选择。极简精简容器里就算只剩 busybox，只读诊断和日志分析照样能干。缺 `setpriv` 无法降权时修改类工具保守拒绝（只读工具照常可用）。
+- **面板网页打不开时也能用**：它不依赖某个品牌实例进程；更极端时还有自带独立 TUI——命令行执行 `java -jar hdsl-web.jar rescue` 直接绕过面板 Web 层进终端界面（复用面板已有账户配置）；浏览器里也能从实例卡或 `/rescue` 打开它的终端。它的定位是日常能用的运维助手兼最后一道防线，不是花瓶界面：默认「始终询问」，写操作和危险命令逐次审批，密钥与凭据路径硬拦截。
 
 ## 功能速览
 
