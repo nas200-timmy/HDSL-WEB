@@ -3,7 +3,18 @@ import { toast } from "../store";
 import type { ContextSnapshot, ModelInfo, ModelProviderRef, PanelAccountOption } from "./types";
 import { PillDropdown } from "./MinimaxUi";
 import { ContextMeter, type LastCompactionSummary } from "./ContextMeter";
-import { MinimaxModelPicker } from "./MinimaxModelPicker";
+import { MinimaxPanelAccounts } from "./MinimaxPanelAccounts.tsx";
+import { WebuiModelPicker } from "./webui/ui/ModelPicker.tsx";
+import type { WebuiModelPickerDraft, WebuiModelPickerEntry } from "./webui/contracts/model-view.ts";
+import {
+  draftToSelectExtra,
+  findModelForEntry,
+  pickerSourceContext,
+  readStoredEffort,
+  toPickerEntries,
+  toPickerEntry,
+  writeStoredEffort,
+} from "./modelPickerAdapter.ts";
 import {
   IconArrowUp,
   IconChevronRight,
@@ -43,8 +54,10 @@ interface Props {
   providers: ModelProviderRef[];
   panelLinks: Record<string, string>;
   accountLoggedIn: boolean | null;
-  onOpenLogin?: () => void;
-  onSelectPanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
+  /** 把一个面板账号接入当前实例（密钥只在后端流转）。 */
+  onLinkPanelAccount: (accountKey: string) => Promise<void>;
+  /** 面板账号正在接入 / 同步。 */
+  panelLinkBusy: boolean;
   onSyncAllPanelAccounts: () => Promise<void>;
   onOpenProviders: () => void;
   contextSnapshot: ContextSnapshot | null;
@@ -87,7 +100,6 @@ function ShieldIcon({ size = 13 }: { size?: number }) {
 
 export function MinimaxComposer(props: Props) {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
-  const [modelBusy, setModelBusy] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
   const [ctxOpen, setCtxOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -109,15 +121,18 @@ export function MinimaxComposer(props: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [plusOpen]);
 
-  const selectedEffort = useMemo(() => {
-    const key = props.currentModel ? `mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}` : "";
-    if (!key) return "";
-    try {
-      return localStorage.getItem(key) || props.currentModel?.variant || "";
-    } catch {
-      return "";
-    }
-  }, [props.currentModel]);
+  // 上游选择器按 modelSource 分族，这里把运行时模型翻译成它的目录条目。
+  const pickerEntries = useMemo(
+    () => toPickerEntries(props.models, { accountLoggedIn: props.accountLoggedIn, effortFor: readStoredEffort }),
+    [props.models, props.accountLoggedIn],
+  );
+  const selectedEntry = useMemo(
+    () => (props.currentModel
+      ? toPickerEntry(props.currentModel, { accountLoggedIn: props.accountLoggedIn, effortFor: readStoredEffort })
+      : undefined),
+    [props.currentModel, props.accountLoggedIn],
+  );
+  const sourceContext = useMemo(() => pickerSourceContext(props.accountLoggedIn), [props.accountLoggedIn]);
 
   const pickFiles = (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -233,15 +248,30 @@ export function MinimaxComposer(props: Props) {
   };
 
   const chooseModel = async (m: ModelInfo, extra?: Record<string, unknown>) => {
-    setModelBusy(true);
-    try {
-      await props.onSelectModel(m, extra);
-    } finally {
-      setModelBusy(false);
-    }
+    await props.onSelectModel(m, extra);
   };
 
-  const effortOptions = props.currentModel?.effortOptions ?? [];
+  const handlePickerSelect = async (entry: WebuiModelPickerEntry, draft: WebuiModelPickerDraft) => {
+    const m = findModelForEntry(props.models, entry);
+    if (!m) return;
+    const extra = draftToSelectExtra(draft);
+    await chooseModel(m, Object.keys(extra).length > 0 ? extra : undefined);
+  };
+
+  const handlePickerSetting = async (entry: WebuiModelPickerEntry, draft: WebuiModelPickerDraft) => {
+    const m = findModelForEntry(props.models, entry) ?? props.currentModel;
+    if (!m) return;
+    if (draft.contextLimit !== undefined && draft.contextLimit !== m.contextLimit) {
+      await props.onSelectContextLimit?.(m, draft.contextLimit);
+      return;
+    }
+    const extra = draftToSelectExtra(draft);
+    if (Object.keys(extra).length === 0) return;
+    const thinking = extra.thinking as { effort: string } | undefined;
+    if (thinking) writeStoredEffort(m.providerId, m.modelId, thinking.effort);
+    await chooseModel(m, extra);
+  };
+
   const uploading = attachments.some((a) => a.uploading);
   const hasText = Boolean(props.text.trim()) || attachments.length > 0;
 
@@ -388,32 +418,23 @@ export function MinimaxComposer(props: Props) {
               onRefresh={props.onRefreshContext}
             />
 
-            <MinimaxModelPicker
-              models={props.models}
-              providers={props.providers}
+            <MinimaxPanelAccounts
               panelAccounts={props.panelAccounts}
+              providers={props.providers}
               panelLinks={props.panelLinks}
-              accountLoggedIn={props.accountLoggedIn}
-              onOpenLogin={props.onOpenLogin}
-              currentModel={props.currentModel}
-              busy={modelBusy}
-              align="right"
-              effortOptions={effortOptions}
-              selectedEffort={selectedEffort}
-              onSelectContextLimit={props.onSelectContextLimit}
-              onSelectEffort={(val) => {
-                if (!props.currentModel) return;
-                try {
-                  localStorage.setItem(`mm.effort.${props.currentModel.providerId}/${props.currentModel.modelId}`, val);
-                } catch {
-                  // 存储不可用时仅在本次生效。
-                }
-                void chooseModel(props.currentModel, { thinking: { effort: val } });
-              }}
-              onSelectRuntime={(m) => chooseModel(m, m.variant ? { variant: m.variant } : undefined)}
-              onSelectPanelModel={props.onSelectPanelModel}
-              onSyncAllPanelAccounts={props.onSyncAllPanelAccounts}
-              onOpenProviders={props.onOpenProviders}
+              busy={props.panelLinkBusy}
+              onLink={props.onLinkPanelAccount}
+              onSyncAll={props.onSyncAllPanelAccounts}
+              onManage={props.onOpenProviders}
+            />
+
+            <WebuiModelPicker
+              models={pickerEntries}
+              selected={selectedEntry}
+              onSelect={(entry, draft) => { void handlePickerSelect(entry, draft); }}
+              onSettingChange={(entry, draft) => { void handlePickerSetting(entry, draft); }}
+              sourceContext={sourceContext}
+              triggerLabel="选择模型"
             />
 
             {props.running && hasText && (

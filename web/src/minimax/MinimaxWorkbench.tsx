@@ -206,6 +206,7 @@ export function MinimaxWorkbench() {
   const [panelAccounts, setPanelAccounts] = useState<PanelAccountOption[]>([]);
   const [providers, setProviders] = useState<ModelProviderRef[]>([]);
   const [panelLinks, setPanelLinks] = useState<Record<string, string>>(() => readPanelLinks(instanceId));
+  const [panelLinkBusy, setPanelLinkBusy] = useState(false);
   useEffect(() => { setPanelLinks(readPanelLinks(instanceId)); }, [instanceId]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -807,6 +808,8 @@ export function MinimaxWorkbench() {
         supportedVariants: [],
         effortOptions: [],
         thinkingMode: "",
+        thinkingDefaultValue: "",
+        defaultEffort: "",
         contextLimit: 0,
         maxOutputTokens: 0,
         contextWindowOptions: [],
@@ -1403,59 +1406,38 @@ export function MinimaxWorkbench() {
     return () => window.clearInterval(t);
   }, [loginModalOpen, loginPrompt, closeLoginModal, loadAccount, loadModels, loadProviders, loadSessions]);
 
-  const handleSelectPanelModel = async (accountKey: string, modelId: string): Promise<boolean> => {
+  // 面板账户体系：只负责把面板账号接进这个实例（密钥在后端流转），模型仍在模型选择器里选。
+  const handleLinkPanelAccount = async (accountKey: string): Promise<void> => {
+    if (panelLinkBusy) return;
+    setPanelLinkBusy(true);
     try {
       await ensureServerReady();
-      const res = await api.linkPanelAccount(accountKey, modelId);
-      if (!res.providerId) {
-        toast("error", res.errors.length > 0 ? res.errors.join("；") : "接入面板账号失败");
-        await loadModels();
-        return false;
+      const res = await api.linkPanelAccount(accountKey);
+      if (res.providerId) {
+        setPanelLinks((prev) => {
+          const next = { ...prev, [accountKey]: res.providerId as string };
+          writePanelLinks(instanceId, next);
+          return next;
+        });
       }
-      const fresh = await loadModels();
-      void loadProviders();
-      const targetId = res.modelId || modelId;
-      const found = fresh.find((m) => m.providerId === res.providerId && m.modelId === targetId);
-      const target: ModelInfo = found ?? {
-        providerId: res.providerId,
-        modelId: targetId,
-        displayName: targetId,
-        providerName: panelAccounts.find((a) => a.key === accountKey)?.label || "面板账号",
-        providerKind: "custom",
-        providerSource: "custom_provider",
-        configurationSource: "",
-        selected: false,
-        variant: "",
-        supportedVariants: [],
-        effortOptions: [],
-        thinkingMode: "",
-        contextLimit: 0,
-        maxOutputTokens: 0,
-        contextWindowOptions: [],
-        contextWindowOptionHints: {},
-        contextWindowOptionBadges: {},
-        contextWindowOptionTooltips: {},
-        defaultContextLimit: 0,
-        advisorRecommended: false,
-        imageInput: false,
-        enabled: true,
-      };
-      setPanelLinks((prev) => {
-        const next = { ...prev, [accountKey]: res.providerId as string };
-        writePanelLinks(instanceId, next);
-        return next;
-      });
-      await handleSelectModel(target);
+      await loadModels();
+      await loadProviders();
       await loadPanelAccounts();
-      toast("success", `已使用面板账号切换到 ${targetId}`);
-      return true;
+      if (res.failed > 0 || !res.providerId) {
+        toast("error", res.errors.length > 0 ? res.errors.join("；") : "接入面板账号失败");
+        return;
+      }
+      toast("success", "已接入面板账号，可在模型选择器的「共享供应商」里选用");
     } catch (e) {
       toast("error", "接入面板账号失败：" + (e as Error).message);
-      return false;
+    } finally {
+      setPanelLinkBusy(false);
     }
   };
 
   const handleSyncAllPanelAccounts = async (): Promise<void> => {
+    if (panelLinkBusy) return;
+    setPanelLinkBusy(true);
     try {
       await ensureServerReady();
       const res = await api.linkPanelAccount();
@@ -1471,6 +1453,8 @@ export function MinimaxWorkbench() {
       }
     } catch (e) {
       toast("error", "同步面板账号失败：" + (e as Error).message);
+    } finally {
+      setPanelLinkBusy(false);
     }
   };
 
@@ -1721,8 +1705,8 @@ export function MinimaxWorkbench() {
             providers={providers}
             panelLinks={panelLinks}
             accountLoggedIn={account ? loggedIn : null}
-            onOpenLogin={openLoginModal}
-            onSelectPanelModel={handleSelectPanelModel}
+            onLinkPanelAccount={handleLinkPanelAccount}
+            panelLinkBusy={panelLinkBusy}
             onSyncAllPanelAccounts={handleSyncAllPanelAccounts}
             onOpenProviders={() => openSettings("providers")}
             contextSnapshot={contextSnapshot}

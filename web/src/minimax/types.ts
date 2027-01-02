@@ -26,6 +26,10 @@ export interface ModelInfo {
   supportedVariants: string[];
   effortOptions: string[];
   thinkingMode: string;
+  /** thinking_config.default_value：运行时自己声明的思考开关默认值（"true" / "false"）。 */
+  thinkingDefaultValue: string;
+  /** 运行时给出的默认思考强度；空串表示未提供。 */
+  defaultEffort: string;
   contextLimit: number;
   maxOutputTokens: number;
   /** 官方上下文窗口档位（如 [400000, 1000000]）；空数组表示该模型没有可选档位。 */
