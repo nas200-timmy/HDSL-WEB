@@ -35,14 +35,14 @@ class CodexAccountConfigTest {
                 name = "用户自己的供应商"
                 base_url = "https://example.test/v1"
                 """;
-        String merged = CodexAccountConfig.compose(original, "DeepSeek", "https://api.deepseek.com/v1", "chat", "deepseek-chat");
+        String merged = CodexAccountConfig.compose(original, "DeepSeek", "https://api.deepseek.com/v1", "responses", "deepseek-chat");
 
         assertTrue(merged.indexOf("model_provider = \"hdsl\"") < merged.indexOf("sandbox_mode"),
                 "model_provider 必须出现在所有 [table] 之前");
         assertTrue(merged.indexOf("sandbox_mode") < merged.indexOf("[model_providers.hdsl]"),
                 "用户原有顶层键必须留在 provider 表之前");
         assertTrue(merged.indexOf("[model_providers.custom]") < merged.indexOf("[model_providers.hdsl]"));
-        assertTrue(merged.contains("wire_api = \"chat\""));
+        assertTrue(merged.contains("wire_api = \"responses\""));
         assertTrue(merged.contains("env_key = \"" + CodexAccountConfig.KEY_ENV + "\""));
         assertFalse(merged.contains("sk-test-key"));
 

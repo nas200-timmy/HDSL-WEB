@@ -47,7 +47,8 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 ///   `sandbox_mode`、其它 provider 表等原有内容；解绑或改用官方登录时只移除这两个块。
 /// - 把 API key 通过子进程环境变量 `HDSL_CODEX_API_KEY` 传给 Codex 进程（不写进配置文件）。
 ///
-/// `openai-responses` 账户走 `wire_api = "responses"`，`openai-completions` 账户走 `wire_api = "chat"`。
+/// 统一使用 `wire_api = "responses"`（新版 Codex 已不再接受 `"chat"`，见上游 discussion 7782），
+/// 因此账户对应的供应商端点需要支持 OpenAI Responses 接口。
 /// `anthropic-messages` 协议账户 Codex 原生不能直接说，需要协议转换代理（CC Switch 的中转功能），
 /// 本类不接管，由面板状态明确提示。
 @NotNullByDefault
@@ -116,8 +117,8 @@ public final class CodexAccountConfig {
             clear(home);
             return Map.of();
         }
-        String protocol = protocolOf(account).toLowerCase(Locale.ROOT);
-        String wireApi = protocol.contains("responses") ? "responses" : "chat";
+        // 新版 Codex 已移除 wire_api = "chat"（上游 discussion 7782），统一写 responses。
+        String wireApi = "responses";
         String label = account.label() != null && !account.label().isBlank()
                 ? account.label().trim() : account.vendorId();
 
