@@ -847,7 +847,8 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
   `accountKey` 省略即同步全部）把面板账户存储（与聊天页同源）中的 API 账号同步为 MiniMax 的自定义模型供应商
   （`/minimax-desktop/api/v1/model-providers/user/create|update`，按协议映射 `anthropic-messages`/`openai-completions` 等）。
   明文 API Key 只在后端 Java 侧读取并通过内网帧隧道提交给本实例运行时，两个接口对外响应只含 `maskedKey` 脱敏结果；
-  面板账号键到 MiniMax `provider_id` 的映射持久化在实例根目录 `minimax-panel-providers.json`，重复接入走 update 不会重复建供应商。
+  面板账号键到 MiniMax `provider_id` 的映射持久化在实例根目录 `minimax-panel-providers.json`，重复接入走 update 不会重复建供应商。  工作台输入框右侧的「面板账号」入口（`MinimaxPanelAccounts`）与左下角账户菜单里的「面板账户管理」直接对接这套面板账户体系：弹层按账户列出模型胶囊（默认预览 8 个、可展开全部），**点模型即一键选用**——前端调 `linkPanelAccount(accountKey, modelId)` 由后端幂等 upsert 后返回 `providerId`/`modelId`，随即 `POST /models/select`（带当前 `session_id`）并更新 `sessionPicks`；未接入账户无需先手动同步。弹层底部提供「同步全部」「面板账户管理」（`withBase("/accounts")` 新标签页）与「供应商设置」，当前选中模型打勾高亮，切换失败弹层保持打开可重试。
+  左下角 `AccountMenu` 弹层必须有显式定位（普通侧栏 `.mm-side-foot` 内 `bottom: calc(100% + 6px); left: 8px; right: 8px`，窄轨 `.mm-rail` 设 `position: relative` 后向右弹出 `left: calc(100% + 6px); width: 236px`）；曾因浅色壳改造只留公共 `.mm-account-menu` 背景规则而丢失定位，导致菜单退化为静态位置并挤压底部头像栏。
   前端模型选择器为官方下拉样式（运行时模型按供应商分组、超量按系列细分、支持搜索与思考强度入口），内嵌「面板账号」区一键接入并选用。
 - **任意文件上传（非图片暂存 + 上游资产注册）**：非图片文件在选中/拖入/粘贴时先调面板本地接口 `POST /api/minimax/{id}/stage-attachment`（body `{fileName, mimeType, dataBase64}`），
   `MiniMaxAttachmentStaging` 校验文件名（只取 basename、消毒特殊字符与长度 ≤120）与大小（非图片单个 ≤16MB，图片 ≤8MB，空文件拒绝），写入实例私有目录

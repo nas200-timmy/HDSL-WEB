@@ -9,6 +9,7 @@ import { MmSettingsRow, MmSettingsSection, prettyJson } from "./MinimaxUi";
 import { MinimaxAppearancePanel } from "./MinimaxAppearancePanel";
 import { IconArrowLeft, IconSearch, IconSliders, IconSun, IconTerminal } from "./MinimaxIcons";
 import { formatFileSize } from "./attachmentModel";
+import { withBase } from "../base";
 
 function extractList(raw: unknown, keys: string[]): Record<string, unknown>[] {
   if (Array.isArray(raw)) return raw.map(rec);
@@ -697,7 +698,11 @@ function ProvidersPanel({
         title={`面板账号（${panelAccounts.length}）`}
         hint="复用面板账户管理里的 API 密钥，接入后作为共享供应商出现在模型选择器"
         actions={
-          panelAccounts.length > 0 ? (
+          <span className="mm-row-btn-group">
+            <a className="mm-btn mm-btn-ghost mm-small-btn" href={withBase("/accounts")} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
+              账户管理
+            </a>
+            {panelAccounts.length > 0 && (
             <button
               type="button"
               className="mm-btn mm-btn-primary mm-small-btn"
@@ -717,13 +722,14 @@ function ProvidersPanel({
             >
               {linkBusy ? "处理中…" : "同步全部"}
             </button>
-          ) : undefined
+            )}
+          </span>
         }
       >
         {panelAccounts.length === 0 && (
           <MmSettingsRow
             title="面板账户管理里还没有可用 API 账号"
-            description="可先到面板「账户管理」页添加（新标签页打开），或在下方手工新增 BYOK 供应商。"
+            description="点右上角「账户管理」到面板添加（新标签页打开），或在下方手工新增 BYOK 供应商。"
           />
         )}
         {panelAccounts.map((a) => {

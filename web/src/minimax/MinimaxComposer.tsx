@@ -56,6 +56,8 @@ interface Props {
   accountLoggedIn: boolean | null;
   /** 把一个面板账号接入当前实例（密钥只在后端流转）。 */
   onLinkPanelAccount: (accountKey: string) => Promise<void>;
+  /** 点选面板账户的模型：未接入自动同步并切换选中模型。 */
+  onUsePanelModel: (accountKey: string, modelId: string) => Promise<boolean>;
   /** 面板账号正在接入 / 同步。 */
   panelLinkBusy: boolean;
   onSyncAllPanelAccounts: () => Promise<void>;
@@ -435,8 +437,11 @@ export function MinimaxComposer(props: Props) {
               panelLinks={props.panelLinks}
               busy={props.panelLinkBusy}
               onLink={props.onLinkPanelAccount}
+              onUseModel={props.onUsePanelModel}
               onSyncAll={props.onSyncAllPanelAccounts}
               onManage={props.onOpenProviders}
+              activeProviderId={props.currentModel?.providerId}
+              activeModelId={props.currentModel?.modelId}
             />
 
             <WebuiModelPicker

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AccountState, SessionItem } from "./types";
 import { isAccountLoggedIn } from "./normalize";
 import { MmModal } from "./MinimaxUi";
+import { withBase } from "../base";
 import { buildSidebarSections, formatSidebarTime } from "./sidebarModel";
 import { UserAvatarImage } from "./DefaultAvatars";
 import {
@@ -16,6 +17,7 @@ import {
   IconKeyboard,
   IconList,
   IconLogout,
+  IconMoon,
   IconMore,
   IconPanelLeft,
   IconPerson,
@@ -687,11 +689,14 @@ function AccountMenu(props: {
       <button type="button" className="mm-am-item" onClick={props.onProviders}>
         <IconSliders size={14.5} /> 模型供应商与面板账号
       </button>
+      <a className="mm-am-item" href={withBase("/accounts")} target="_blank" rel="noopener noreferrer" onClick={() => props.onClose()}>
+        <IconPerson size={14.5} /> 面板账户管理
+      </a>
       <button type="button" className="mm-am-item" onClick={props.onAppearance}>
         <IconSun size={14.5} /> 外观与壁纸
       </button>
       <button type="button" className="mm-am-item" onClick={props.onToggleTheme}>
-        {props.isDark ? <IconSun size={14.5} /> : <IconSun size={14.5} />} {props.isDark ? "切换为浅色模式" : "切换为深色模式"}
+        {props.isDark ? <IconSun size={14.5} /> : <IconMoon size={14.5} />} {props.isDark ? "切换为浅色模式" : "切换为深色模式"}
       </button>
       <div className="mm-menu-sep" />
       <button type="button" className="mm-am-item" onClick={props.onBack}>

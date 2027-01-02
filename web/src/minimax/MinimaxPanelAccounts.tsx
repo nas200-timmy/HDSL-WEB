@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
-import { IconPlus, IconRefresh } from "./MinimaxIcons.tsx";
+import { IconCheck, IconChevronDown, IconChevronRight, IconRefresh } from "./MinimaxIcons.tsx";
+import { IconKey } from "@tabler/icons-react";
+import { withBase } from "../base";
 import { matchPanelAccount } from "./modelSources.ts";
 import type { ModelProviderRef, PanelAccountOption } from "./types.ts";
 import { WebuiButton } from "./webui/ui/button.tsx";
@@ -12,24 +14,30 @@ interface Props {
   panelLinks: Record<string, string>;
   busy: boolean;
   onLink: (accountKey: string) => Promise<void>;
+  /** 点选账户下某个模型：未接入自动同步到实例并切换选中模型，成功返回 true。 */
+  onUseModel: (accountKey: string, modelId: string) => Promise<boolean>;
   onSyncAll: () => Promise<void>;
   /** 打开设置里的「模型供应商」页。 */
   onManage: () => void;
+  activeProviderId?: string;
+  activeModelId?: string;
 }
 
+const PREVIEW_MODEL_COUNT = 8;
+
 /**
- * 面板账户体系：与模型选择器分开的一个独立入口。
- *
- * 这里只管「把面板账户管理里的 API 账号接进这个实例」——接入、同步、状态；
- * 模型本身仍然在模型选择器里选（接入后的账号会作为「共享供应商」出现在那里）。
+ * 面板账户体系直接选用入口：账户与模型来自面板账户管理（BrandAccounts），
+ * 点模型即自动 linkPanelAccount(key, modelId) + models/select，省去先手动同步再找文件夹的两步。
  * 密钥只在面板后端流转，浏览器只看得到掩码。
  */
 export function MinimaxPanelAccounts(props: Props) {
   const [open, setOpen] = useState(false);
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-  const linkedKeys = useMemo(() => {
+  const linkedProviderByKey = useMemo(() => {
     const known = new Set(props.providers.map((p) => p.providerId));
-    const out = new Set<string>();
+    const map: Record<string, string> = {};
     for (const p of props.providers) {
       const account = matchPanelAccount(
         { providerId: p.providerId, name: p.name, baseUrl: p.baseUrl, source: p.source },
@@ -37,9 +45,12 @@ export function MinimaxPanelAccounts(props: Props) {
         props.panelLinks,
         known,
       );
-      if (account) out.add(account.key);
+      if (account) map[account.key] = p.providerId;
     }
-    return out;
+    for (const [key, pid] of Object.entries(props.panelLinks)) {
+      if (!map[key] && known.has(pid)) map[key] = pid;
+    }
+    return map;
   }, [props.providers, props.panelAccounts, props.panelLinks]);
 
   const trigger = (triggerProps: WebuiDropdownTriggerProps) => (
@@ -47,14 +58,26 @@ export function MinimaxPanelAccounts(props: Props) {
       variant="plain"
       size="compact"
       {...triggerProps}
-      className="mm-pill-trigger mm-panel-acct-trigger"
-      title="面板账号：把面板账户管理里的 API 账号接进这个实例"
+      className={`mm-pill-trigger mm-panel-acct-trigger${open ? " open" : ""}`}
+      title="面板账户模型：点选面板账户管理里的模型直接使用，未接入会自动同步"
     >
-      <IconPlus size={13} />
+      <IconKey size={13} />
       <span className="mm-pill-trigger-label">面板账号</span>
-      {props.panelAccounts.length > 0 && <span className="mm-mini-tag">{props.panelAccounts.length}</span>}
+      <IconChevronDown size={11} className="mm-pill-caret" />
     </WebuiButton>
   );
+
+  const pickModel = async (accountKey: string, modelId: string) => {
+    if (props.busy || pendingKey) return;
+    const token = `${accountKey}::${modelId}`;
+    setPendingKey(token);
+    try {
+      const ok = await props.onUseModel(accountKey, modelId);
+      if (ok) setOpen(false);
+    } finally {
+      setPendingKey(null);
+    }
+  };
 
   return (
     <WebuiDropdown
@@ -65,54 +88,99 @@ export function MinimaxPanelAccounts(props: Props) {
       role="dialog"
       side="top"
       align="end"
-      offset={12}
+      offset={10}
       collision="flip"
       className="mm-panel-acct-menu"
       popupDataAttributes={{ "data-mm-panel-accounts": "true" }}
     >
-      <div className="mm-panel-acct-pop" style={{ width: 340, maxWidth: "92vw" }}>
-        <div className="mm-list-card-head">面板账号（{props.panelAccounts.length}）</div>
-        {props.panelAccounts.length === 0 ? (
-          <div className="mm-muted-text" style={{ marginTop: 6 }}>
-            面板「账户管理」里还没有可用的 API 账号。可先到{" "}
-            <a href="/accounts" target="_blank" rel="noopener noreferrer">面板账户页</a> 添加。
-          </div>
-        ) : props.panelAccounts.map((a) => {
-          const linked = linkedKeys.has(a.key);
-          return (
-            <div key={a.key} className="mm-panel-acct-row">
-              <div className="mm-panel-acct-info">
-                <span>
-                  {a.label} <em className="mm-mini-tag">{a.models.length} 个模型</em>
-                  <em className="mm-mini-tag">{linked ? "已接入" : "未接入"}</em>
-                </span>
-                <small>{a.maskedKey} · {a.baseUrl}</small>
-              </div>
-              <button
-                type="button"
-                className="mm-btn mm-btn-secondary mm-small-btn"
-                disabled={props.busy}
-                onClick={() => { void props.onLink(a.key); }}
-              >
-                {linked ? "重新同步" : "接入"}
-              </button>
+      <div className="mm-panel-acct-pop">
+        <div className="mm-pap-head">
+          <div className="mm-pap-title">面板账户模型</div>
+          <div className="mm-pap-sub">直接选用面板账户管理里的模型，未接入会自动同步到本实例</div>
+        </div>
+
+        <div className="mm-pap-list">
+          {props.panelAccounts.length === 0 ? (
+            <div className="mm-pap-empty">
+              面板「账户管理」里还没有可用的 API 账号。添加后在这里点选模型即可直接使用。
             </div>
-          );
-        })}
-        <div className="mm-list-card-foot">
+          ) : props.panelAccounts.map((a) => {
+            const linkedPid = linkedProviderByKey[a.key];
+            const linked = Boolean(linkedPid);
+            const isExpanded = Boolean(expanded[a.key]);
+            const shownModels = isExpanded ? a.models : a.models.slice(0, PREVIEW_MODEL_COUNT);
+            return (
+              <div key={a.key} className="mm-pap-account">
+                <div className="mm-pap-acct-head">
+                  <div className="mm-pap-acct-copy">
+                    <div className="mm-pap-acct-name">
+                      <span>{a.label}</span>
+                      <em className={`mm-mini-tag${linked ? " ok" : ""}`}>{linked ? "已接入" : `${a.models.length} 模型`}</em>
+                    </div>
+                    <div className="mm-pap-acct-sub">{a.maskedKey} · {a.baseUrl}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="mm-pap-sync-btn"
+                    title={linked ? "重新同步该账户的模型与密钥" : "同步该账户到实例"}
+                    aria-label={`同步 ${a.label}`}
+                    disabled={props.busy || pendingKey !== null}
+                    onClick={() => { void props.onLink(a.key); }}
+                  >
+                    <IconRefresh size={13} />
+                  </button>
+                </div>
+                <div className="mm-pap-models">
+                  {shownModels.map((m) => {
+                    const token = `${a.key}::${m}`;
+                    const isPending = pendingKey === token;
+                    const isActive = Boolean(linkedPid && props.activeProviderId === linkedPid && props.activeModelId === m);
+                    return (
+                      <button
+                        type="button"
+                        key={m}
+                        className={`mm-pap-model-chip${isActive ? " active" : ""}`}
+                        title={isActive ? `当前正在使用 ${m}` : `使用 ${m}（${a.label}）`}
+                        disabled={props.busy || pendingKey !== null}
+                        onClick={() => void pickModel(a.key, m)}
+                      >
+                        {isActive && <IconCheck size={11} />}
+                        <span>{isPending ? `${m}…` : m}</span>
+                      </button>
+                    );
+                  })}
+                  {a.models.length > PREVIEW_MODEL_COUNT && (
+                    <button
+                      type="button"
+                      className="mm-pap-more"
+                      onClick={() => setExpanded((prev) => ({ ...prev, [a.key]: !prev[a.key] }))}
+                    >
+                      {isExpanded ? "收起" : `展开其余 ${a.models.length - PREVIEW_MODEL_COUNT} 个`}
+                      <IconChevronRight size={11} className={isExpanded ? "up" : ""} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="mm-pap-foot">
           <button
             type="button"
-            className="mm-btn mm-btn-primary mm-small-btn"
-            disabled={props.busy || props.panelAccounts.length === 0}
+            className="mm-btn mm-btn-secondary mm-small-btn"
+            disabled={props.busy || pendingKey !== null || props.panelAccounts.length === 0}
             onClick={() => { void props.onSyncAll(); }}
           >
-            <IconRefresh size={13} /> {props.busy ? "处理中…" : "同步全部"}
+            {props.busy ? "处理中…" : "同步全部"}
           </button>
+          <a className="mm-btn mm-btn-secondary mm-small-btn" href={withBase("/accounts")} target="_blank" rel="noopener noreferrer">
+            面板账户管理
+          </a>
           <button type="button" className="mm-link-btn" onClick={() => { setOpen(false); props.onManage(); }}>
-            管理模型供应商
+            供应商设置
           </button>
         </div>
-        <p className="mm-panel-hint">接入后的账号会作为「共享供应商」出现在模型选择器里；密钥只在面板后端流转。</p>
       </div>
     </WebuiDropdown>
   );

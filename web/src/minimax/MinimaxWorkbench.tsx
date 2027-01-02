@@ -1740,6 +1740,51 @@ export function MinimaxWorkbench() {
     }
   };
 
+  // 直接使用面板账户体系：点选模型时后端幂等 upsert 供应商（linkPanelAccount 支持传 modelId），
+  // 返回 providerId + modelId 后立即 models/select 切到该模型，不需要用户先手动接入再去模型目录找。
+  const handleUsePanelModel = async (accountKey: string, modelId: string): Promise<boolean> => {
+    if (panelLinkBusy) return false;
+    setPanelLinkBusy(true);
+    try {
+      await ensureServerReady();
+      const res = await api.linkPanelAccount(accountKey, modelId);
+      if (res.failed > 0 || !res.providerId) {
+        toast("error", res.errors.length > 0 ? res.errors.join("；") : "接入面板账号失败");
+        return false;
+      }
+      const providerId = res.providerId;
+      const chosenModelId = res.modelId || modelId;
+      setPanelLinks((prev) => {
+        const next = { ...prev, [accountKey]: providerId };
+        writePanelLinks(instanceId, next);
+        return next;
+      });
+      await api.post("/minimax-desktop/api/v1/models/select", {
+        provider_id: providerId,
+        model_id: chosenModelId,
+        replace_selection: true,
+        ...(activeSessionId ? { session_id: activeSessionId } : {}),
+      });
+      if (activeSessionId) {
+        const sid = activeSessionId;
+        const label = models.find((m) => m.providerId === providerId && m.modelId === chosenModelId)?.displayName || chosenModelId;
+        setSessionPicks((prev) => {
+          const next = { ...prev, [sid]: { providerId, modelId: chosenModelId, displayName: label } };
+          writeSessionPicks(instanceId, next);
+          return next;
+        });
+      }
+      await Promise.all([loadModels(), loadProviders(), loadPanelAccounts()]);
+      toast("success", `已切换模型：${chosenModelId}`);
+      return true;
+    } catch (e) {
+      toast("error", "切换面板账号模型失败：" + ((e as Error).message || "未知错误"));
+      return false;
+    } finally {
+      setPanelLinkBusy(false);
+    }
+  };
+
   const handleLogout = async () => {
     if (blockIfRunning("退出登录")) return;
     try {
@@ -2033,6 +2078,7 @@ export function MinimaxWorkbench() {
             panelLinks={panelLinks}
             accountLoggedIn={account ? loggedIn : null}
             onLinkPanelAccount={handleLinkPanelAccount}
+            onUsePanelModel={handleUsePanelModel}
             panelLinkBusy={panelLinkBusy}
             onSyncAllPanelAccounts={handleSyncAllPanelAccounts}
             onOpenProviders={() => openSettings("providers")}
