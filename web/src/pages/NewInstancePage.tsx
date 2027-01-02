@@ -31,10 +31,12 @@ const BRAND_CATEGORY_ORDER: BrandCategory[] = BRAND_CATEGORY_GROUPS.map((group) 
 const CATEGORY_TITLE: Record<BrandCategory, string> = {
   brand: I18N["dsh.brand.page.title"],
   tui: I18N["dsh.brand.tui.section"],
+  workbench: I18N["dsh.brand.workbench.section"],
   "media-art": I18N["dsh.brand.media.section"],
 };
 
 const CATEGORY_DESCRIPTION: Partial<Record<BrandCategory, string>> = {
+  workbench: I18N["dsh.brand.workbench.description"],
   "media-art": I18N["dsh.brand.media.description"],
 };
 

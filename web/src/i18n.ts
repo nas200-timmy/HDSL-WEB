@@ -385,6 +385,11 @@ export const I18N = {
   "dsh.brand.grok.short": "Grok Build",
   "dsh.brand.codex.short": "Codex",
   "dsh.brand.tui.section": "TUI 品牌实例",
+  "dsh.brand.workbench.section": "工作台实例",
+  "dsh.brand.workbench.section.en": "Workbench",
+  "dsh.brand.workbench.description": "带网页工作台的编码品牌",
+  "dsh.brand.workbench.intro":
+    "这组品牌提供网页工作台，同时保留各自的终端入口；打开方式取决于你想用网页交互还是纯终端。",
   "dsh.brand.tui.tag": "TUI",
   "dsh.brand.tui.warning":
     "这些是纯终端品牌：面板只负责安装、实例隔离和 PTY，没有网页模式、端口或反代地址。进入实例卡里的终端即可使用；退出 TUI 后不会落回 shell。",

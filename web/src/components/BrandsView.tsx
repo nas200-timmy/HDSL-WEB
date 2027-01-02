@@ -55,6 +55,7 @@ import {
   BRAND_KEYS,
   MEDIA_ART_BRAND_KEYS,
   TUI_BRAND_KEYS,
+  WORKBENCH_BRAND_KEYS,
   isMediaArtBrand,
   type BrandKey,
 } from "../brandGroups";
@@ -134,6 +135,7 @@ export {
   BRAND_KEYS,
   MEDIA_ART_BRAND_KEYS,
   TUI_BRAND_KEYS,
+  WORKBENCH_BRAND_KEYS,
   brandViewOf,
   categoryOfBrand,
   fallbackMediaBrand,
@@ -188,6 +190,16 @@ export function isBrandKey(value: string | null | undefined): value is BrandKey 
 /// TUI 视图只接受这几个 id；`?view=tui&brand=kimi` 会落到 TUI fallback。
 export function isTuiBrandKey(value: string | null | undefined): value is BrandId {
   return TUI_BRAND_KEYS.includes(value as BrandId);
+}
+
+/// 工作台视图只接受组内这几个 id；非法深链落到工作台 fallback。
+export function isWorkbenchBrandKey(value: string | null | undefined): value is BrandId {
+  return WORKBENCH_BRAND_KEYS.includes(value as BrandId);
+}
+
+/// 工作台视图的缺省品牌：第一个有实例的，都没有就 Codex。
+export function fallbackWorkbenchBrand(external: ExternalInstance[]): BrandId {
+  return WORKBENCH_BRAND_KEYS.find((k) => external.some((e) => e.brand === k)) ?? "codex";
 }
 
 /// 缺省/非法深链的落地品牌：第一个有实例的（顺序同页签），都没有才是 zcode
@@ -540,6 +552,110 @@ export function TuiBrandsView({
         <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
           <CollapsibleNote summary={<span>{I18N["dsh.brand.tui.warning"]}</span>}>
             <span>{I18N["dsh.brand.tui.warning"]}</span>
+          </CollapsibleNote>
+        </div>
+        <BrandPane brand={brand} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * 工作台实例（Codex / MiniMax Code / PI WEB）：独立的一栏
+ * ------------------------------------------------------------------------- */
+
+/**
+ * 工作台视图：与「品牌实例」「TUI 实例」「媒体 / 艺术实例」并列的独立栏。
+ * 复用 BrandPane（版本卡 + 实例卡），各品牌卡片上的工作台与终端入口原样保留。
+ */
+export function WorkbenchesView({
+  brand,
+  onSelect,
+}: {
+  brand: BrandId;
+  onSelect: (brand: BrandId) => void;
+}) {
+  const s = useAppState();
+  const mobile = useMobileLayout();
+  const [capabilities, setCapabilities] = useState<
+    Record<string, { installable: boolean; reason?: string }>
+  >({});
+
+  useEffect(() => {
+    void refreshExternal();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api.brandCapabilities()
+      .then((answer) => {
+        if (!alive) return;
+        const next: Record<string, { installable: boolean; reason?: string }> = {};
+        for (const item of answer.brands) {
+          next[item.id] = { installable: item.installable, reason: item.reason };
+        }
+        setCapabilities(next);
+      })
+      .catch(() => {
+        // 能力查询失败不影响版本卡与创建表单；后端仍会拒绝不可用的安装。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: mobile ? 6 : 8, flex: 1, minHeight: 0 }}>
+      <div className="card toolbar-row brand-tabs" style={{ flexShrink: 0 }}>
+        {WORKBENCH_BRAND_KEYS.map((k) => {
+          const count = s.external.filter((e) => e.brand === k).length;
+          const active = k === brand;
+          const capability = capabilities[k];
+          const blocked = capability?.installable === false;
+          return (
+            <button
+              key={k}
+              className="tool-btn ripple-host"
+              title={blocked ? capability?.reason : undefined}
+              style={
+                active
+                  ? { background: "var(--monet-secondary-container)", color: "var(--monet-on-secondary-container)" }
+                  : undefined
+              }
+              onClick={() => onSelect(k)}
+            >
+              <BrandIcon brand={k} size={mobile ? 14 : 16} />
+              {mobile ? BRAND_SHORT[k] : BRAND_TITLE[k]}
+              {blocked && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  不可用
+                </span>
+              )}
+              {count > 0 && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        key={brand}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          animation: "slide-up-fade-in 400ms var(--ease)",
+        }}
+      >
+        <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+          <CollapsibleNote summary={<span>{I18N["dsh.brand.workbench.section"]}</span>}>
+            <span>{I18N["dsh.brand.workbench.intro"]}</span>
           </CollapsibleNote>
         </div>
         <BrandPane brand={brand} />

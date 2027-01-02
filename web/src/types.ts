@@ -853,7 +853,7 @@ export type BrandKind = "web" | "tui" | "hybrid";
 /// 品牌分类（后端 `Brand.Category` 的 id）。实例列表、新建实例页与品牌页签
 /// 都按它归组；Studio / ComfyUI 是 `media-art`，不再算普通品牌实例。
 /// `dsh` 实例与 MC 服务器实例不属于品牌分类，由实例列表页单独分组。
-export type BrandCategory = "brand" | "tui" | "media-art";
+export type BrandCategory = "brand" | "tui" | "workbench" | "media-art";
 
 /// 终端内核（只有 Claude Web 有不止一个：社区引擎 claude-web-engine 或官方
 /// Claude Code 二进制）。`available` 为假时 `detail` 说明缺什么。

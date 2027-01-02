@@ -270,15 +270,17 @@ public enum Brand {
     /// lists, the new-instance page and brand tabs by this instead of keeping a
     /// separate id whitelist in every view.
     ///
-    /// TUI brands already had their own group; [MEDIA_ART] splits HDSL Studio
-    /// and ComfyUI out of "brand instances", because the panel presents them as
-    /// the media/art production group (AI 生图、生视频与美术生产) rather than as
-    /// just another third-party brand.
+    /// [TUI] 是纯终端品牌；[WORKBENCH] 是面板或社区补网页工作台的编码品牌
+    /// （Codex、MiniMax Code、PI WEB，仍保留各自终端入口）；[BRAND] 放上游自带
+    /// 网页的品牌；[MEDIA_ART] 是媒体 / 艺术生产组。分类只决定导航分组，运行时
+    /// 入口形态仍由 [Kind] 决定。
     public enum Category {
         /// 常规网页品牌（Kimi Code / OpenCode / Claude Web / Octop / Hermes / PI WEB）。
         BRAND("brand", "Brand"),
-        /// 纯终端品牌（Qwen Code / MiMo Code / MiniMax Code）。
+        /// 纯终端品牌（Qwen Code / MiMo Code / Grok Build）。
         TUI("tui", "TUI"),
+        /// 工作台实例：上游开放 CLI/TUI，网页工作台由面板或社区适配提供。
+        WORKBENCH("workbench", "Workbench"),
         /// 媒体 / 艺术实例：HDSL Studio 与 ComfyUI，负责 AI 生图、生视频与美术生产。
         MEDIA_ART("media-art", "Media / Art");
 
@@ -390,7 +392,8 @@ public enum Brand {
     public Category category() {
         return switch (this) {
             case STUDIO, COMFY, INFINITE_CANVAS, MOEKOE -> Category.MEDIA_ART;
-            case QWEN, MIMO, MINIMAX, GROK -> Category.TUI;
+            case QWEN, MIMO, GROK -> Category.TUI;
+            case CODEX, MINIMAX, PI_WEB -> Category.WORKBENCH;
             default -> Category.BRAND;
         };
     }

@@ -29,10 +29,13 @@ import {
   BrandsView,
   MediaBrandsView,
   TuiBrandsView,
+  WorkbenchesView,
   fallbackBrand,
   fallbackTuiBrand,
+  fallbackWorkbenchBrand,
   isBrandKey,
   isTuiBrandKey,
+  isWorkbenchBrandKey,
   type BrandViewKey,
 } from "../components/BrandsView";
 import {
@@ -73,7 +76,9 @@ export function InstancesPage() {
   const viewParam = searchParams.get("view");
   const brandView =
     viewParam === "brands"
-    || (viewParam == null && brandParam != null && !isTuiBrandKey(brandParam) && !isMediaBrandKey(brandParam));
+    || (viewParam == null && brandParam != null && !isTuiBrandKey(brandParam) && !isWorkbenchBrandKey(brandParam) && !isMediaBrandKey(brandParam));
+  // 工作台实例：`?view=workbench`，装 Codex / MiniMax / PI WEB。
+  const workbenchView = viewParam === "workbench" || (viewParam == null && isWorkbenchBrandKey(brandParam));
   // TUI 品牌是独立的一栏：`?view=tui`，只装 Qwen / MiMo / MiniMax，
   // 与原来的七个网页品牌（含 ZCode）彻底分开。没有 view 的旧 `?brand=qwen`
   // 也按 TUI 视图处理。
@@ -91,6 +96,7 @@ export function InstancesPage() {
   // 应急 Agent 作为品牌实例页签行里的一个固定实例（开发者模式开启时出现）。
   const activeBrand: BrandViewKey = brandParam === "rescue" ? "rescue" : isBrandKey(brandParam) ? brandParam : fallbackBrand(s.external);
   const activeTuiBrand = isTuiBrandKey(brandParam) ? brandParam : fallbackTuiBrand(s.external);
+  const activeWorkbenchBrand = isWorkbenchBrandKey(brandParam) ? brandParam : fallbackWorkbenchBrand(s.external);
   const activeMediaBrand = isMediaBrandKey(brandParam) ? brandParam : fallbackMediaBrand(s.external);
 
   // 品牌视图缺省/非法品牌：等第一份跨品牌快照落地再落到「第一个有实例的品牌」，
@@ -115,6 +121,13 @@ export function InstancesPage() {
     );
   }, [tuiView, brandParam, externalLoaded, setSearchParams]);
   useEffect(() => {
+    if (!workbenchView || !externalLoaded || isWorkbenchBrandKey(brandParam)) return;
+    setSearchParams(
+      { view: "workbench", brand: fallbackWorkbenchBrand(getState().external) },
+      { replace: true },
+    );
+  }, [workbenchView, brandParam, externalLoaded, setSearchParams]);
+  useEffect(() => {
     if (!mediaView || !externalLoaded || isMediaBrandKey(brandParam)) return;
     setSearchParams(
       { view: "media", brand: fallbackMediaBrand(getState().external) },
@@ -125,6 +138,8 @@ export function InstancesPage() {
   const showBrands = (brand: BrandViewKey) => setSearchParams({ view: "brands", brand });
   const showTuiBrand = (brand: BrandId) => setSearchParams({ view: "tui", brand });
   const showTui = () => setSearchParams({ view: "tui", brand: activeTuiBrand });
+  const showWorkbenchBrand = (brand: BrandId) => setSearchParams({ view: "workbench", brand });
+  const showWorkbench = () => setSearchParams({ view: "workbench", brand: activeWorkbenchBrand });
   const showMediaBrand = (brand: BrandId) => setSearchParams({ view: "media", brand });
   const showMedia = () => setSearchParams({ view: "media", brand: activeMediaBrand });
   const showMc = () => setSearchParams({ view: "mc" });
@@ -215,7 +230,7 @@ export function InstancesPage() {
   };
 
   /// 只有 dsh 实例列表这一层会把 DSH 项点亮；品牌 / TUI / 媒体 / MC / 应急 Agent 各自有自己的选中态。
-  const dshView = !brandView && !tuiView && !mediaView && !mcView && !mcThirdView;
+  const dshView = !brandView && !tuiView && !workbenchView && !mediaView && !mcView && !mcThirdView;
 
   /// 子侧栏每一项都按 INSTANCE_NAV_ORDER 的顺序渲染；MC 两项仍受功能开关约束。
   const renderNavItem = (id: InstanceNavGroupId) => {
@@ -266,6 +281,23 @@ export function InstancesPage() {
             <span className="side-text">
               <span className="side-title">{I18N["dsh.brand.tui.section"]}</span>
               <span className="side-subtitle">Qwen / MiMo / MiniMax · TUI</span>
+            </span>
+          </button>
+        );
+      case "workbench":
+        // 工作台实例：面板或社区提供网页工作台，同时保留终端入口。
+        return (
+          <button
+            className={`side-item ripple-host${workbenchView ? " selected" : ""}`}
+            title={I18N["dsh.brand.workbench.section.en"]}
+            onClick={showWorkbench}
+          >
+            <span className="side-graphic">
+              <DeployedCodeIcon size={20} />
+            </span>
+            <span className="side-text">
+              <span className="side-title">{I18N["dsh.brand.workbench.section"]}</span>
+              <span className="side-subtitle">{I18N["dsh.brand.workbench.description"]}</span>
             </span>
           </button>
         );
@@ -382,8 +414,11 @@ export function InstancesPage() {
           /* MC 原版服务端实例：同一页内的第三层视图 */
           <McInstancesView scope="vanilla" />
         ) : tuiView ? (
-          /* TUI 品牌实例：独立一栏，只装 Qwen / MiMo / MiniMax */
+          /* TUI 品牌实例：独立一栏，只装纯终端品牌 */
           <TuiBrandsView brand={activeTuiBrand} onSelect={showTuiBrand} />
+        ) : workbenchView ? (
+          /* 工作台实例：独立一栏，Codex / MiniMax / PI WEB */
+          <WorkbenchesView brand={activeWorkbenchBrand} onSelect={showWorkbenchBrand} />
         ) : mediaView ? (
           /* 媒体 / 艺术实例：独立一栏，只装 HDSL Studio 与 ComfyUI */
           <MediaBrandsView brand={activeMediaBrand} onSelect={showMediaBrand} />

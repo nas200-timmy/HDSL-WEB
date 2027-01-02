@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
-import { isTuiBrand, setTuiBrands } from "./brandKind";
-import { isMediaBrandKey } from "./brandGroups";
+import { setTuiBrands } from "./brandKind";
+import { brandViewOf } from "./brandGroups";
+import { isBrandKey } from "./components/BrandsView";
 import { ErrorIcon, InfoIcon } from "./components/icons";
 import { Decorator } from "./components/Decorator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -156,7 +157,7 @@ function RequireAuth() {
 function BrandDeepLink() {
   const { brand } = useParams();
   const encoded = encodeURIComponent(brand ?? "");
-  const view = isMediaBrandKey(brand) ? "media" : isTuiBrand(brand ?? "") ? "tui" : "brands";
+  const view = brand && isBrandKey(brand) ? brandViewOf(brand) : "brands";
   return <Navigate to={`/instances?view=${view}&brand=${encoded}`} replace />;
 }
 
