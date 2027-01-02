@@ -36,7 +36,7 @@ import {
   bool,
   isAccountLoggedIn,
   normalizeAccount,
-  normalizeMessage,
+  normalizeConversationMessages,
   normalizeModel,
   normalizePermission,
   normalizeProvider,
@@ -426,7 +426,7 @@ export function MinimaxWorkbench() {
   const loadMessages = useCallback(async (sid: string, forceAuthoritative = false) => {
     try {
       const r = await api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`, { limit: 200 });
-      const serverItems = listFrom(r, ["messages"]).map(normalizeMessage).filter((m) => m.id);
+      const serverItems = normalizeConversationMessages(listFrom(r, ["messages"]));
       if (!mountedRef.current) return;
       const o = rec(r);
       const prev = historyRef.current[sid];
@@ -449,7 +449,7 @@ export function MinimaxWorkbench() {
     setHistory(sid, { ...h, loading: true });
     try {
       const r = await api.get(`/minimax-desktop/api/v1/session/${encodeURIComponent(sid)}/message`, { limit: 200, before: h.cursor });
-      const older = listFrom(r, ["messages"]).map(normalizeMessage).filter((m) => m.id);
+      const older = normalizeConversationMessages(listFrom(r, ["messages"]));
       const o = rec(r);
       if (!mountedRef.current) return;
       updateCache(sid, (items) => {

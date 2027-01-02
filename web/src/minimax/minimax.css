@@ -220,6 +220,29 @@
 .mm-archived-inline { font-size: 12px; color: var(--mm-text-tertiary); padding: 4px 10px; }
 
 .mm-side-foot { flex-shrink: 0; border-top: 1px solid var(--mm-border-light); padding: 8px 10px 10px; position: relative; }
+
+/* 左下角账号菜单（AccountMenu）的专属定位：向上弹出撑满侧栏底部、不盖住「非官方前端」与账号栏；窄轨向右弹出。
+   这段规则与模型选择器无关，改动模型选择器样式时切勿连带删除（e5e3266d 曾误删导致回归）。 */
+.mm-root .mm-account-menu {
+  bottom: calc(100% + 6px);
+  left: 8px;
+  right: 8px;
+  top: auto;
+  z-index: 115;
+  width: auto;
+  padding: 6px;
+}
+.mm-root .mm-rail .mm-account-menu {
+  left: calc(100% + 6px);
+  right: auto;
+  bottom: 8px;
+  top: auto;
+  width: 236px;
+}
+.mm-root .mm-account-menu .mm-am-item { text-decoration: none; color: var(--mm-text); white-space: nowrap; }
+.mm-root .mm-account-menu .mm-am-head { padding-bottom: 8px; margin-bottom: 2px; border-bottom: 1px solid var(--mm-border-light); }
+.mm-root .mm-account-menu .mm-am-sub { font-weight: 400; margin-top: 2px; }
+
 .mm-account-bar { display: flex; align-items: center; gap: 8px; }
 .mm-account-trigger {
   flex: 1;

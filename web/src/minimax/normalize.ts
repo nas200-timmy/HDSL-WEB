@@ -205,6 +205,41 @@ function normalizeMessageAttachments(raw: unknown): MessageItem["attachments"] {
   return out.length > 0 ? out : undefined;
 }
 
+/** 上游运行时消息类型枚举（Ps）：AgentContent=1、AgentToolCall=2、SystemEvent=3。 */
+const MSG_TYPE_SYSTEM_EVENT = 3;
+
+/**
+ * 判断一条原始消息是不是运行时的「系统事件」而不是对话消息。
+ *
+ * 上游（@minimax-ai/code）会把 todo_updated、runtime.warning、entitlement_limit_reached 等
+ * 系统事件包装成 AgentMessage（外层 type=2）推送和落库：顶层没有 role、msg_type=3，
+ * msg_content 是 {"eventType":..., ...} JSON。上游自己的客户端按 msg_type !== SystemEvent
+ * 判定可见正文，把这些帧路由给待办/警告状态投影；网页工作台若不剔除，就会把 JSON 当助手正文渲染。
+ */
+export function isSystemEventMessage(raw: unknown): boolean {
+  const o = rec(raw);
+  const inner = rec(first(o, "agent_message", "agentMessage"));
+  const src = Object.keys(inner).length > 0 ? inner : o;
+  const msgType = num(first(src, "msg_type", "msgType", "message_type", "messageType"), -1);
+  if (msgType === MSG_TYPE_SYSTEM_EVENT) return true;
+  const id = str(first(src, "msg_id", "msgId"));
+  if (id.startsWith("todo_") || id.startsWith("entitlement_")) return true;
+  if (str(src.role)) return false;
+  const content = str(first(src, "msg_content", "msgContent"));
+  if (!content.startsWith("{")) return false;
+  try {
+    const parsed = JSON.parse(content) as Record<string, unknown> | null;
+    return Boolean(parsed && typeof parsed === "object" && typeof parsed.eventType === "string");
+  } catch {
+    return false;
+  }
+}
+
+/** 快照与分页接口的原始 messages 数组 → 对话消息列表（统一剔除系统事件行与无 id 项）。 */
+export function normalizeConversationMessages(rawList: unknown[]): MessageItem[] {
+  return rawList.map(normalizeMessage).filter((m) => m.id && !m.systemEvent);
+}
+
 export function normalizeMessage(raw: unknown): MessageItem {
   const o = rec(raw);
   const cu = extractContextUsage(o);
@@ -273,6 +308,7 @@ export function normalizeMessage(raw: unknown): MessageItem {
     canFork: bool(actions.fork),
     canRewind: bool(actions.rewind),
     attachments: normalizeMessageAttachments(o.attachments),
+    ...(isSystemEventMessage(o) ? { systemEvent: true } : {}),
   };
 }
 

@@ -123,6 +123,8 @@ export interface MessageItem {
   /** 本地乐观插入、服务端快照里还没有的用户消息；服务端出现同文消息后即视为已落库。 */
   pending?: boolean;
   pendingAt?: number;
+  /** 运行时的系统事件行（msg_type=3，如 todo_updated / entitlement_limit_reached），不是对话正文，展示前必须剔除。 */
+  systemEvent?: boolean;
 }
 
 export interface MessageAttachmentItem {

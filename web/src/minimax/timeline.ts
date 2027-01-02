@@ -1,5 +1,5 @@
 import type { MessageItem, MessageUsage, ToolCallItem } from "./types.ts";
-import { bool, first, normalizeMessage, normalizeToolCall, num, rec, str } from "./normalize.ts";
+import { bool, first, isSystemEventMessage, normalizeMessage, normalizeToolCall, num, rec, str } from "./normalize.ts";
 import { extractContextUsage } from "./contextUsage.ts";
 
 /** 合并工具调用增量：tool_call_args_delta 片段拼接，完整 tool_call_args / 结果到达时覆盖。 */
@@ -38,6 +38,7 @@ export function applyToolCallDelta(existing: ToolCallItem[], rawTools: unknown):
 }
 
 export function applyStreamChunk(list: MessageItem[], rawChunk: unknown): MessageItem[] {
+  if (isSystemEventMessage(rawChunk)) return list;
   const c = rec(rawChunk);
   const id = str(c.msg_id ?? c.msgId);
   if (!id) return list;
@@ -109,6 +110,7 @@ export function applyStreamChunk(list: MessageItem[], rawChunk: unknown): Messag
 }
 
 export function applyCompleteMessage(list: MessageItem[], rawMsg: unknown): MessageItem[] {
+  if (isSystemEventMessage(rawMsg)) return list;
   const full = normalizeMessage(rawMsg);
   if (!full.id) return list;
   const idx = list.findIndex((m) => m.id === full.id);
@@ -214,11 +216,14 @@ export interface MergeServerOptions {
  * - 主动加载过的更早分页（keepHead）原样保留在头部。
  */
 export function mergeServerMessages(
-  serverItems: MessageItem[],
-  liveItems: MessageItem[],
+  serverItemsRaw: MessageItem[],
+  liveItemsRaw: MessageItem[],
   running: boolean,
   options: MergeServerOptions = {},
 ): MessageItem[] {
+  // 防御：即便旧缓存或某次归一化把系统事件行带了进来，合并时也一并清掉（页面刷新/轮询后自愈）。
+  const serverItems = serverItemsRaw.filter((m) => !m.systemEvent);
+  const liveItems = liveItemsRaw.filter((m) => !m.systemEvent);
   if (serverItems.length === 0) {
     // 会话刚建、快照还没有任何落库消息：运行中保留本地流式草稿，否则只留未确认的乐观消息。
     return running ? liveItems.slice() : liveItems.filter(isPendingItem);

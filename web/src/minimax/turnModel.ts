@@ -314,6 +314,7 @@ export function buildTurnSegments(messages: MessageItem[], running: boolean): Tu
     const buf: ActivityEntry[] = [];
 
     items.forEach((msg, localIdx) => {
+      if (msg.systemEvent) return;
       if (msg.timestamp > lastTs) lastTs = msg.timestamp;
       if (msg.kind && (msg.kind.startsWith("compaction") || msg.kind.startsWith("review"))) {
         flushActivity(buf, chunks);
