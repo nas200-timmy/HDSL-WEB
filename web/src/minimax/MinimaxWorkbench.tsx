@@ -5,6 +5,7 @@ import { CloseIcon } from "../components/icons";
 import { IconBtn, MmConfirm, MmModal, shortWorkspace } from "./MinimaxUi";
 import {
   IconArrowLeft,
+  IconList,
   IconPanelLeft,
   IconPanelRight,
   IconSettings,
@@ -79,6 +80,8 @@ import { PermissionDock, QuestionnaireDock } from "./MinimaxApprovals";
 import { MinimaxRightDrawer, MinimaxSettingsModal, type RightTab, type SettingsTab } from "./MinimaxPanels";
 import type { LastCompactionSummary } from "./ContextMeter";
 import "./minimax.css";
+import "./upstreamWebui.css";
+import "./webuiAlign.css";
 
 type Phase = "loading" | "starting" | "ready" | "stopped" | "error";
 
@@ -1883,13 +1886,24 @@ export function MinimaxWorkbench() {
     });
   }, [sessions, pinnedIds]);
 
+  const recentWorkspaces = useMemo(() => {
+    const out: string[] = [];
+    const ordered = [...sidebarSessions].sort((a, b) => (b.lastActiveAt || b.updatedAt || 0) - (a.lastActiveAt || a.updatedAt || 0));
+    for (const s of ordered) {
+      const ws = (s.workspaceDir || "").trim();
+      if (ws && !out.includes(ws)) out.push(ws);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }, [sidebarSessions]);
+
   const title = activeSession ? (activeSession.title || "未命名任务") : "新任务";
   const workspaceLabel = activeSession?.workspaceDir || draftWorkspace || serverStatus?.workspace || "";
 
   return (
     <div className={theme.classes} style={theme.rootStyle} data-rw-theme={theme.isDark ? "dark" : "light"}>
       {theme.wallpaperActive && <div className="mm-wallpaper-scrim" style={{ background: "var(--mm-scrim-color)" }} />}
-      <div className="mm-layout">
+      <div className="mm-layout" data-webui-shell="two-column" data-webui-rail-collapsed={sidebarCollapsed ? "true" : undefined}>
         {mobileSidebarOpen && <div className="mm-side-scrim" onClick={() => setMobileSidebarOpen(false)} />}
 
         <MinimaxSidebar
@@ -1926,18 +1940,16 @@ export function MinimaxWorkbench() {
         />
 
         <main className={`mm-main-card${!activeSessionId && messages.length === 0 ? " is-home" : ""}`}>
-          <header className="mm-topbar">
-            <div className="mm-topbar-left">
+          <header className="mm-topbar webui-session-header">
+            <div className="mm-topbar-left webui-session-header-tools">
               <span className="mm-mobile-only">
                 <IconBtn title="会话列表" onClick={() => setMobileSidebarOpen(true)}><IconPanelLeft size={18} /></IconBtn>
               </span>
-              {sidebarCollapsed && (
-                <span className="mm-desktop-only-inline">
-                  <IconBtn title="展开侧栏（Ctrl/⌘+B）" onClick={toggleSidebarCollapsed}>
-                    <IconPanelLeft size={18} />
-                  </IconBtn>
-                </span>
-              )}
+              <span className="mm-desktop-only-inline">
+                <IconBtn title={sidebarCollapsed ? "展开侧栏（Ctrl/⌘+B）" : "收起侧栏（Ctrl/⌘+B）"} onClick={toggleSidebarCollapsed}>
+                  <IconPanelLeft size={18} />
+                </IconBtn>
+              </span>
               <IconBtn
                 title="返回实例列表"
                 onClick={backToPanelOrClose}
@@ -1946,13 +1958,13 @@ export function MinimaxWorkbench() {
               </IconBtn>
               <div className="mm-crumb">
                 <div className="mm-crumb-title">
-                  <span className="mm-crumb-title-text">{title}</span>
+                  <span className="mm-crumb-title-text webui-session-title">{title}</span>
                   {isRunning && <span className="mm-top-running-hint"><span className="mm-row-spinner sm" />运行中</span>}
                 </div>
                 {activeSessionId && workspaceLabel && <div className="mm-crumb-sub" title={workspaceLabel}>{shortWorkspace(workspaceLabel)}</div>}
               </div>
             </div>
-            <div className="mm-topbar-actions">
+            <div className="mm-topbar-actions webui-session-header-actions">
               <button
                 type="button"
                 className="mm-top-btn"
@@ -1972,7 +1984,25 @@ export function MinimaxWorkbench() {
               <IconBtn title="外观与运行时设置" onClick={() => openSettings("appearance")}>
                 <IconSettings size={17} />
               </IconBtn>
-              <IconBtn title="变更、任务与目标面板" onClick={() => setRightOpen((v) => !v)} active={rightOpen}>
+              <span className="mm-header-panel-divider" aria-hidden="true" />
+              <IconBtn
+                title="队列与后台任务"
+                onClick={() => {
+                  if (rightOpen && rightTab === "tasks") setRightOpen(false);
+                  else { setRightTab("tasks"); setRightOpen(true); }
+                }}
+                active={rightOpen && rightTab === "tasks"}
+              >
+                <IconList size={17} />
+              </IconBtn>
+              <IconBtn
+                title="变更与文件工作区"
+                onClick={() => {
+                  if (rightOpen && rightTab === "files") setRightOpen(false);
+                  else { setRightTab("files"); setRightOpen(true); }
+                }}
+                active={rightOpen && rightTab === "files"}
+              >
                 <IconPanelRight size={17} />
               </IconBtn>
             </div>
@@ -2117,6 +2147,7 @@ export function MinimaxWorkbench() {
             draftWorkspace={draftWorkspace}
             defaultWorkspace={serverStatus?.workspace || ""}
             onDraftWorkspaceChange={setDraftWorkspace}
+            recentWorkspaces={recentWorkspaces}
             onPickSuggestion={(t) => {
               setComposerText(t);
               window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".mm-textarea")?.focus(), 50);

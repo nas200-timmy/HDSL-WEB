@@ -6,7 +6,6 @@ import {
   buildTurnSegments,
   formatClockHHmm,
   formatDurationText,
-  pickHomeSlogan,
   toolActionLabel,
   toolInputDetail,
   toolLineSummary,
@@ -14,7 +13,8 @@ import {
   toolStatusText,
   type ActivityEntry,
 } from "./turnModel";
-import { HeroAvatarImage } from "./DefaultAvatars";
+import octopusHome from "./assets/octopus-home.png";
+import { MinimaxHeroPixelWordmark } from "./MinimaxHeroPixelWordmark";
 import {
   anchoredScrollTop,
   distanceToBottom,
@@ -251,7 +251,6 @@ export function MinimaxTimeline(props: Props) {
   const [showJump, setShowJump] = useState(false);
 
   const segments = useMemo(() => buildTurnSegments(props.messages, props.running), [props.messages, props.running]);
-  const slogan = useMemo(() => pickHomeSlogan(new Date()), [props.resetKey]);
   const isHome = props.isDraft && props.messages.length === 0;
 
   const syncJumpButton = useCallback((el: HTMLDivElement) => {
@@ -398,9 +397,18 @@ export function MinimaxTimeline(props: Props) {
           onPointerDown={onPointerDown}
         >
           {isHome && (
-            <div className="mm-hero">
-              <div className="mm-hero-avatar"><HeroAvatarImage size={56} /></div>
-              <h1 className="mm-hero-title">{slogan}</h1>
+            <div className="mm-hero webui-home-hero">
+              <MinimaxHeroPixelWordmark />
+              <div className="mm-hero-avatar webui-home-avatar">
+                <div className="mm-hero-avatar-ring webui-hero-avatar">
+                  <img src={octopusHome} alt="" aria-hidden="true" className="mm-hero-avatar-img" />
+                </div>
+              </div>
+              <h1 className="mm-hero-title webui-home-tagline">
+                <span className="mm-tagline-part">让灵感自由生长，</span>
+                <wbr />
+                <span className="mm-tagline-part">让创造触手可及</span>
+              </h1>
             </div>
           )}
 

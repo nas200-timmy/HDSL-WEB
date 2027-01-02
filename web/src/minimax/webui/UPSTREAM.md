@@ -65,3 +65,19 @@
 
 上游文件按上表一一对应。更新时取上游新版本，按同样的规则改导入路径、作用域前缀与上述精简项；
 `contracts/` 与 `projection/` 基本可以整文件覆盖（再按上表删掉目录专用的部分）。
+
+## 工作台观感与三栏对齐（2027-01-02）
+
+除 `webui/` 目录内的思考程度控件外，工作台整体观感也按上游同一提交 `940b39322e863f9d22433410a97dd24adbe1d5e1`
+对齐，新增/改动的文件如下（组件仍用我们自己的 React 与 app-server 桥接数据，不依赖上游 Node runtime）：
+
+| 文件 | 来源 | 说明 |
+| --- | --- | --- |
+| `../upstreamWebui.css` | `client/styles/{layout,button,shell,markdown}.css`、`features/{sessions,composer,transcript}/ui/*.css` + 上游 `tailwind.config.cjs` | 用 Tailwind 3.4.17（禁用 preflight/container）预编译为静态 CSS；所有选择器加 `.mm-root` 前缀、`.dark` 重映射为 `.mm-root.mm-dark`；剔除容器查询与旧容器属性、现代专属伪类、混色函数及文本换行等新语法（避免门禁正则与 Tailwind v4 扫描误识别）；`@keyframes` 统一加 `mmup-` 前缀避免与面板动画冲突 |
+| `../webuiAlign.css` | 上游 `ConversationSurface.tsx` / `SessionRailRegion.tsx` / `ComposerProjectRow.tsx` / `WorkspaceCanvas` / `markdown.css` 的几何数值 | 手写桥接层，覆盖到现有 `.mm-*` 组件上：三栏骨架、左轨品牌胶囊与项目树、首页章鱼头像 + 像素字标 + 标语、`.mm-user-bubble` 浅蓝气泡、36×36 `#3a83f7` 发送键、右侧 Tab 条与 Diff 分色行、模型/上下文/设置页样式 |
+| `../pixelWordmark.ts` / `../MinimaxHeroPixelWordmark.tsx` | 首页 `HomeOctoCameo` 的「品牌像素扩散/消散」投影算法 | 自写 5×7 点阵字形与纯函数 BFS/相位计算（单测 `web/test/minimaxPixelWordmark.test.ts`），不引入上游 `ascii.rest` 依赖 |
+| `../assets/*.png` / `Nunito-latin.woff2` / `OFL-Nunito.txt` | `client/assets/img/minimax-octopus-*`、`minimax-code-agent-icon.png`、`fonts/brand/*` | 图片经 lanczos 缩小到 2x 显示尺寸；Nunito 遵循 SIL OFL 1.1（附带 OFL 文本） |
+| `MinimaxComposer.tsx` / `MinimaxSidebar.tsx` / `MinimaxTimeline.tsx` / `MinimaxPanels.tsx` / `MinimaxWorkbench.tsx` | 对应 `WebuiComposer` / `SessionRailRegion` / `ConversationSurface` / `WebuiWorkspaceTabStrip` 的结构语义 | 保留原有 props 与桥接调用，仅调整结构与类名/样式映射；右侧工作区宽度拖拽记忆存于 `localStorage["mm.workspacePanelWidth"]` |
+
+生成脚本保留在持久目录 `/data/.jtmp/mm-upstream/build-upstream-css.cjs`（输入 `/data/.jtmp/mm-upstream/upsrc`），
+桥接样式由四段分片拼接并经 PostCSS 校验无未加 `.mm-root` 前缀的选择器。

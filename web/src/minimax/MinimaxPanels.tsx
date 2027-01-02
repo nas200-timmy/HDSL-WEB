@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { RefreshIcon, CloseIcon, FolderIcon } from "../components/icons";
 import { toast } from "../store";
 import type { MinimaxApi } from "./api";
@@ -7,7 +7,7 @@ import { isOfficialAccountSource, matchPanelAccount, officialAccountBadge } from
 import type { AccountState, ModelProviderRef, PanelAccountOption } from "./types";
 import { MmSettingsRow, MmSettingsSection, prettyJson } from "./MinimaxUi";
 import { MinimaxAppearancePanel } from "./MinimaxAppearancePanel";
-import { IconArrowLeft, IconSearch, IconSliders, IconSun, IconTerminal } from "./MinimaxIcons";
+import { IconArrowLeft, IconList, IconSearch, IconSliders, IconSun, IconTerminal } from "./MinimaxIcons";
 import { formatFileSize } from "./attachmentModel";
 import { withBase } from "../base";
 
@@ -22,6 +22,16 @@ function extractList(raw: unknown, keys: string[]): Record<string, unknown>[] {
 }
 
 export type RightTab = "files" | "tasks" | "goal";
+
+const WORKSPACE_WIDTH_KEY = "mm.workspacePanelWidth";
+
+function readWorkspaceWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(WORKSPACE_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= 360 && raw <= 900) return raw;
+  } catch { /* ignore storage errors */ }
+  return 520;
+}
 
 export function MinimaxRightDrawer({
   open,
@@ -40,27 +50,83 @@ export function MinimaxRightDrawer({
   sessionId: string | null;
   onQueueChanged?: () => void;
 }) {
+  const [width, setWidth] = useState<number>(readWorkspaceWidth);
+
+  useEffect(() => {
+    try { localStorage.setItem(WORKSPACE_WIDTH_KEY, String(width)); } catch { /* ignore */ }
+  }, [width]);
+
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    const onMove = (ev: PointerEvent) => {
+      const delta = startX - ev.clientX;
+      const maxW = Math.max(380, Math.min(900, window.innerWidth - 620));
+      const next = Math.max(360, Math.min(maxW, Math.round(startW + delta)));
+      setWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  };
+
   if (!open) return null;
+
+  const tabs: { key: RightTab; label: string; icon: ReactNode }[] = [
+    { key: "files", label: "变更与文件", icon: <FolderIcon size={15} /> },
+    { key: "tasks", label: "队列与任务", icon: <IconList size={15} /> },
+    { key: "goal", label: "目标", icon: <IconSliders size={15} /> },
+  ];
+
   return (
-    <aside className="mm-right-drawer open">
-      <div className="mm-right-head">
-        <div className="mm-right-tabs">
-          <button type="button" className={tab === "files" ? "active" : ""} onClick={() => onTabChange("files")}>变更与文件</button>
-          <button type="button" className={tab === "tasks" ? "active" : ""} onClick={() => onTabChange("tasks")}>队列与任务</button>
-          <button type="button" className={tab === "goal" ? "active" : ""} onClick={() => onTabChange("goal")}>目标</button>
+    <aside
+      className="mm-right-drawer webui-workspace-panel open"
+      style={{ "--mm-ws-width": `${width}px` } as CSSProperties}
+      data-webui-surface-tier="split"
+      aria-label="工作区面板"
+    >
+      <div className="mm-ws-resize-handle webui-workspace-panel-resize-handle" onPointerDown={startResize} title="拖动调整工作区宽度" />
+      <div className="mm-right-head webui-workspace-panel-header">
+        <div className="mm-right-tabs webui-workspace-tab-list" role="tablist" aria-label="工作区标签">
+          {tabs.map((t) => (
+            <div key={t.key} className={`mm-ws-tab-wrap webui-workspace-tab${tab === t.key ? " is-active" : ""}`} role="presentation">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === t.key}
+                className="mm-ws-tab-btn webui-workspace-tab-control"
+                onClick={() => onTabChange(t.key)}
+              >
+                <span className="mm-ws-tab-icon">{t.icon}</span>
+                <span className="webui-workspace-tab-label">{t.label}</span>
+              </button>
+            </div>
+          ))}
         </div>
-        <button type="button" className="mm-icon-btn" onClick={onClose} title="关闭面板"><CloseIcon size={16} /></button>
+        <button type="button" className="mm-ws-close-btn webui-icon-button webui-icon-button--bare" onClick={onClose} title="关闭工作区" aria-label="关闭工作区">
+          <CloseIcon size={15} />
+        </button>
       </div>
-      <div className="mm-right-body">
-        {!sessionId ? (
-          <div className="mm-empty-hint">打开一个会话后，可在此查看文件变更、后台任务和自治目标。</div>
-        ) : tab === "files" ? (
-          <FilesDiffPanel api={api} sessionId={sessionId} />
-        ) : tab === "tasks" ? (
-          <TasksQueuePanel api={api} sessionId={sessionId} onQueueChanged={onQueueChanged} />
-        ) : (
-          <GoalPanel api={api} sessionId={sessionId} />
-        )}
+      <div className="mm-right-body webui-workspace-panel-body">
+        <div className="mm-ws-body-inner">
+          {!sessionId ? (
+            <div className="mm-empty-hint">打开一个会话后，可在此查看文件变更、后台任务和自治目标。</div>
+          ) : tab === "files" ? (
+            <FilesDiffPanel api={api} sessionId={sessionId} />
+          ) : tab === "tasks" ? (
+            <TasksQueuePanel api={api} sessionId={sessionId} onQueueChanged={onQueueChanged} />
+          ) : (
+            <GoalPanel api={api} sessionId={sessionId} />
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -140,9 +206,16 @@ function FilesDiffPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string
           const patchObj = rec(d.patch);
           const patch = str(d.diff) || (typeof d.patch === "string" ? d.patch : "") || str(patchObj.diff ?? patchObj.text);
           const status = str(d.status, "");
+          const lines = patch ? patch.split("\n") : [];
+          const shown = lines.slice(0, 600);
           return (
-            <details className="mm-file-item" key={`d-${title}-${i}`}>
+            <details
+              className="mm-file-item mm-diff-card"
+              ref={(el) => { if (el && !el.dataset.initOpen) { el.open = i < 4; el.dataset.initOpen = "1"; } }}
+              key={`d-${title}-${i}`}
+            >
               <summary>
+                <span className="mm-diff-file-badge" aria-hidden="true">DIFF</span>
                 <span className="mm-file-summary-name" title={title}>{title}</span>
                 {(Number.isFinite(add) || Number.isFinite(del)) && (
                   <span className="mm-diff-stats">
@@ -152,7 +225,18 @@ function FilesDiffPanel({ api, sessionId }: { api: MinimaxApi; sessionId: string
                 )}
                 {status && <em className="mm-mini-tag">{status}</em>}
               </summary>
-              {patch ? <pre className="mm-diff-pre">{patch}</pre> : <div className="mm-file-meta">无文本补丁预览</div>}
+              {patch ? (
+                <div className="mm-diff-code" role="region" aria-label={`${title} 代码变更`}>
+                  {shown.map((line, li) => {
+                    const cls = line.startsWith("+") && !line.startsWith("+++") ? "is-add"
+                      : line.startsWith("-") && !line.startsWith("---") ? "is-del"
+                      : line.startsWith("@@") ? "is-hunk"
+                      : "is-ctx";
+                    return <div key={li} className={`mm-diff-code-line ${cls}`}>{line || " "}</div>;
+                  })}
+                  {lines.length > shown.length && <div className="mm-diff-more">其余 {lines.length - shown.length} 行已折叠省略</div>}
+                </div>
+              ) : <div className="mm-file-meta">无文本补丁预览</div>}
             </details>
           );
         })

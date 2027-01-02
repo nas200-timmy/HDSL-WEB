@@ -5,6 +5,8 @@ import { MmModal } from "./MinimaxUi";
 import { withBase } from "../base";
 import { buildSidebarSections, formatSidebarTime } from "./sidebarModel";
 import { UserAvatarImage } from "./DefaultAvatars";
+import octopusRail from "./assets/octopus-rail.png";
+import agentIcon from "./assets/agent-icon.png";
 import {
   IconArchive,
   IconArrowLeft,
@@ -289,7 +291,7 @@ export function MinimaxSidebar(props: Props) {
   const railMode = props.collapsed && !narrowViewport;
 
   return (
-    <aside className={`mm-sidebar${props.mobileOpen ? " is-open" : ""}${railMode ? " is-collapsed" : ""}`}>
+    <aside className={`mm-sidebar webui-rail${props.mobileOpen ? " is-open" : ""}${railMode ? " is-collapsed" : ""}`} data-webui-rail-width={railMode ? "64" : "240"}>
       {railMode ? (
         <div className="mm-rail">
           <button type="button" className="mm-rail-logo" title="展开侧栏" aria-label="展开侧栏" onClick={props.onToggleCollapse}>
@@ -330,42 +332,48 @@ export function MinimaxSidebar(props: Props) {
         </div>
       ) : (
         <>
-          <div className="mm-side-head">
-            <button type="button" className="mm-brand-icon-btn" title={`MiniMax Code · ${props.instanceName}（回到新任务首页）`} onClick={() => props.onNewTask()}>
-              <MmLogoIcon size={20} className="mm-brand-mark" />
-              <span className="mm-side-brand-name">MiniMax Code</span>
-            </button>
-            <div className="mm-side-head-actions">
-              <button type="button" className="mm-head-icon" title="搜索会话（Ctrl/⌘+K）" onClick={() => setSearchOpen(true)}>
-                <IconSearch size={17} />
+          <div className="mm-rail-brand-block">
+            <div className="webui-rail-primary-action px-4 pb-2">
+              <img className="webui-brand-create-mascot" src={octopusRail} alt="" aria-hidden="true" />
+              <button
+                type="button"
+                className="webui-mavis-button webui-mavis-button-plain webui-mavis-button-regular webui-nav-item webui-brand-pill webui-brand-create-button mm-brand-create-btn"
+                title={`MiniMax Code · ${props.instanceName}（新建任务）`}
+                data-webui-nav-active={activeSessionId ? "false" : "true"}
+                onClick={() => { props.onNewTask(); props.onCloseMobile(); }}
+              >
+                <img className="webui-brand-create-mark" src={agentIcon} alt="" aria-hidden="true" />
+                <span className="webui-brand-create-wordmark" aria-hidden="true">
+                  <span>MiniMax</span><span>Code</span>
+                </span>
+                <span className="webui-brand-create-action">
+                  <IconPlus size={16} />
+                  <span>新建</span>
+                </span>
               </button>
-              <span className="mm-desktop-only-inline">
-                <button type="button" className="mm-head-icon" title="收起侧栏（Ctrl/⌘+B）" onClick={props.onToggleCollapse}>
-                  <IconPanelLeft size={17} />
-                </button>
-              </span>
-              <span className="mm-mobile-only">
-                <button type="button" className="mm-head-icon" title="收起侧栏" onClick={props.onCloseMobile}>
-                  <IconClose size={17} />
-                </button>
-              </span>
             </div>
           </div>
 
-          <div className="mm-side-top">
-            <button type="button" className="mm-side-nav-btn" onClick={() => props.onNewTask()}>
-              <IconPlus size={16} />
-              <span className="mm-side-nav-label">新建任务</span>
-            </button>
-            <button type="button" className="mm-side-nav-btn" onClick={() => setSearchOpen(true)}>
-              <IconSearch size={15.5} />
-              <span className="mm-side-nav-label">搜索</span>
-              <kbd className="mm-keycap">⌘K</kbd>
-            </button>
-            <button type="button" className="mm-side-nav-btn" onClick={props.onOpenProviders}>
-              <IconSliders size={15.5} />
-              <span className="mm-side-nav-label">插件・模型</span>
-            </button>
+          <div className="mm-rail-nav-block px-4">
+            <div className="webui-rail-navigation-group">
+              <div className="mm-rail-group-head">
+                <span className="webui-rail-group-label">工作区</span>
+                <span className="mm-rail-group-tools">
+                  <button type="button" className="mm-head-icon webui-icon-button webui-icon-button--bare" title="收起侧栏（Ctrl/⌘+B）" onClick={props.onToggleCollapse}>
+                    <IconPanelLeft size={15} />
+                  </button>
+                </span>
+              </div>
+              <button type="button" className="mm-side-nav-btn webui-mavis-button webui-mavis-button-selectable-row webui-nav-item h-8 w-full px-2 text-sm" onClick={() => setSearchOpen(true)}>
+                <IconSearch size={16} />
+                <span className="mm-side-nav-label">搜索</span>
+                <kbd className="mm-keycap">⌘K</kbd>
+              </button>
+              <button type="button" className="mm-side-nav-btn webui-mavis-button webui-mavis-button-selectable-row webui-nav-item h-8 w-full px-2 text-sm" onClick={props.onOpenProviders}>
+                <IconSliders size={16} />
+                <span className="mm-side-nav-label">插件・模型</span>
+              </button>
+            </div>
           </div>
 
           <div className="mm-session-scroll" onScroll={() => menuState && setMenuState(null)}>

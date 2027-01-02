@@ -15,6 +15,8 @@ import {
 import { effortSelectExtra } from "./thinkingSelect.ts";
 import {
   IconArrowUp,
+  IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconClose,
   IconCode,
@@ -29,6 +31,13 @@ import {
   IconStopSquare,
   IconWrench,
 } from "./MinimaxIcons";
+import octopusComposer from "./assets/octopus-composer.png";
+
+function shortDirName(dir: string): string {
+  const norm = dir.replace(/[\\/]+$/, "");
+  const parts = norm.split(/[\\/]/);
+  return parts[parts.length - 1] || dir || "选择文件夹";
+}
 
 import { arrayBufferToBase64, attachmentTypeLabel, formatFileSize, guessMimeType, isImageMime, type PendingAttachment } from "./attachmentModel";
 export type { PendingAttachment } from "./attachmentModel";
@@ -77,6 +86,7 @@ interface Props {
   draftWorkspace: string;
   defaultWorkspace: string;
   onDraftWorkspaceChange: (v: string) => void;
+  recentWorkspaces?: string[];
   onPickSuggestion: (text: string) => void;
   showSuggestions: boolean;
   onStageFile: (fileName: string, mimeType: string, dataBase64: string) => Promise<{ filePath: string }>;
@@ -105,6 +115,8 @@ export function MinimaxComposer(props: Props) {
   const [plusOpen, setPlusOpen] = useState(false);
   const [ctxOpen, setCtxOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [wsPathDraft, setWsPathDraft] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const suggestScrollRef = useRef<HTMLDivElement>(null);
@@ -293,9 +305,26 @@ export function MinimaxComposer(props: Props) {
 
   const uploading = attachments.some((a) => a.uploading);
   const hasText = Boolean(props.text.trim()) || attachments.length > 0;
+  const wsLabel = props.draftWorkspace || props.defaultWorkspace
+    ? shortDirName(props.draftWorkspace || props.defaultWorkspace)
+    : "选择文件夹";
+  const recentDirs = useMemo(() => {
+    const out: string[] = [];
+    for (const raw of [props.draftWorkspace || props.defaultWorkspace, ...(props.recentWorkspaces ?? [])]) {
+      const v = (raw || "").trim();
+      if (v && !out.includes(v)) out.push(v);
+    }
+    return out.slice(0, 6);
+  }, [props.draftWorkspace, props.defaultWorkspace, props.recentWorkspaces]);
+
+  const commitManualWorkspace = () => {
+    props.onDraftWorkspaceChange(wsPathDraft.trim());
+    setWsMenuOpen(false);
+  };
 
   return (
-    <div className="mm-composer-outer">
+    <div className={`mm-composer-outer${props.isDraft ? " is-draft" : " is-session"}`}>
+      <div className={`mm-composer-band${props.isDraft ? " is-home" : " is-session"}`}>
       <div
         className={`mm-composer${dragOver ? " drag-over" : ""}`}
         onDragOver={(e) => {
@@ -313,6 +342,9 @@ export function MinimaxComposer(props: Props) {
           if (e.dataTransfer.files && e.dataTransfer.files.length > 0) pickFiles(e.dataTransfer.files);
         }}
       >
+        {!props.isDraft && (
+          <img className="webui-composer-mascot mm-composer-mascot" src={octopusComposer} alt="" aria-hidden="true" draggable={false} />
+        )}
         {dragOver && <div className="mm-drop-banner">松开鼠标添加文件或图片</div>}
         {attachments.length > 0 && (
           <div className="mm-attach-row">
@@ -491,21 +523,80 @@ export function MinimaxComposer(props: Props) {
       </div>
 
       {props.isDraft && (
-        <div className="mm-home-workspace">
-          <IconFolder size={13} />
-          <input
-            type="text"
-            className="mm-hw-path-input"
-            value={props.draftWorkspace}
-            placeholder={props.defaultWorkspace ? `默认 ${props.defaultWorkspace}` : "输入工作目录绝对路径"}
-            title={props.draftWorkspace || props.defaultWorkspace}
-            onChange={(e) => props.onDraftWorkspaceChange(e.target.value)}
-          />
+        <div className="mm-home-workspace webui-workspace-bar" data-webui-workspace-toolbar="true">
+          <div className="mm-ws-picker-wrap">
+            <button
+              type="button"
+              className="webui-workspace-bar-trigger mm-ws-trigger"
+              title={props.draftWorkspace || props.defaultWorkspace || "选择工作目录"}
+              aria-expanded={wsMenuOpen}
+              onClick={() => { setWsPathDraft(props.draftWorkspace); setWsMenuOpen((v) => !v); }}
+            >
+              <span className="mm-ws-folder-ic"><IconFolder size={16} /></span>
+              <span className="mm-ws-trigger-label">{wsLabel}</span>
+              <IconChevronDown size={13} className="mm-ws-caret" />
+            </button>
+            {wsMenuOpen && (
+              <>
+                <div className="mm-pop-backdrop" onClick={() => setWsMenuOpen(false)} />
+                <div className="mm-ws-menu webui-workspace-picker-menu mm-pop-surface" role="menu" aria-label="选择工作目录">
+                  {recentDirs.length > 0 && (
+                    <>
+                      <div className="webui-workspace-menu-header">最近</div>
+                      {recentDirs.map((dir) => {
+                        const active = dir === (props.draftWorkspace || props.defaultWorkspace);
+                        return (
+                          <button
+                            type="button"
+                            key={dir}
+                            role="menuitem"
+                            className="webui-workspace-option mm-ws-option"
+                            title={dir}
+                            onClick={() => { props.onDraftWorkspaceChange(dir); setWsMenuOpen(false); }}
+                          >
+                            <IconFolder size={16} />
+                            <span className="mm-ws-option-name">{shortDirName(dir)}</span>
+                            {active && <IconCheck size={15} className="mm-ws-check" />}
+                          </button>
+                        );
+                      })}
+                      <div className="webui-workspace-menu-separator" role="separator" />
+                    </>
+                  )}
+                  <div className="mm-ws-manual-row">
+                    <input
+                      type="text"
+                      className="mm-ws-manual-input"
+                      value={wsPathDraft}
+                      placeholder="输入工作目录绝对路径…"
+                      onChange={(e) => setWsPathDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") { e.preventDefault(); commitManualWorkspace(); }
+                        if (e.key === "Escape") setWsMenuOpen(false);
+                      }}
+                    />
+                    <button type="button" className="mm-ws-manual-ok" onClick={commitManualWorkspace}>确定</button>
+                  </div>
+                  <div className="webui-workspace-menu-separator" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="webui-workspace-option mm-ws-option"
+                    onClick={() => { props.onDraftWorkspaceChange(""); setWsMenuOpen(false); }}
+                  >
+                    <IconFolder size={16} />
+                    <span className="mm-ws-option-name">{props.defaultWorkspace ? `使用默认目录（${shortDirName(props.defaultWorkspace)}）` : "使用默认目录"}</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <span className="mm-hw-local"><IconLaptop size={12} /> 本地</span>
           <span className="mm-bar-spacer" />
           <span className="mm-hw-runtime">本地运行时</span>
         </div>
       )}
+      </div>
 
       {props.showSuggestions && (
         <div className="mm-suggest-strip">

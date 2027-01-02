@@ -1,0 +1,4651 @@
+/*
+ * Adapted from mcode-webui/minimax-code @ 940b3932 (MIT License, see LICENSE.mcode-webui).
+ * Files adapted: layout.css, button.css, shell.css, sessions.css, composer.css, transcript.css, markdown.css
+ * plus Tailwind 3.4.17 utilities compiled from upstream tailwind.config.cjs.
+ * Scoped to .mm-root (dark variants on .mm-root.mm-dark); container queries and modern-only CSS features removed
+ * to keep Chrome 109 / Firefox 115 / Safari 15.6 baseline.
+ * Regenerated with /data/.jtmp/mm-upstream/build-upstream-css.cjs.
+ */
+.mm-root .pointer-events-none {
+    pointer-events: none
+}
+.mm-root .visible {
+    visibility: visible
+}
+.mm-root .fixed {
+    position: fixed
+}
+.mm-root .absolute {
+    position: absolute
+}
+.mm-root .relative {
+    position: relative
+}
+.mm-root .mt-2 {
+    margin-top: 0.5rem
+}
+.mm-root .mt-4 {
+    margin-top: 1rem
+}
+.mm-root .block {
+    display: block
+}
+.mm-root .inline {
+    display: inline
+}
+.mm-root .flex {
+    display: flex
+}
+.mm-root .inline-flex {
+    display: inline-flex
+}
+.mm-root .table {
+    display: table
+}
+.mm-root .size-7 {
+    width: 1.75rem;
+    height: 1.75rem
+}
+.mm-root .size-8 {
+    width: 2rem;
+    height: 2rem
+}
+.mm-root .size-size_12 {
+    width: var(--size_12);
+    height: var(--size_12)
+}
+.mm-root .size-size_14 {
+    width: var(--size_14);
+    height: var(--size_14)
+}
+.mm-root .size-size_16 {
+    width: var(--size_16);
+    height: var(--size_16)
+}
+.mm-root .size-size_20 {
+    width: var(--size_20);
+    height: var(--size_20)
+}
+.mm-root .size-size_24 {
+    width: var(--size_24);
+    height: var(--size_24)
+}
+.mm-root .h-7 {
+    height: 1.75rem
+}
+.mm-root .h-8 {
+    height: 2rem
+}
+.mm-root .h-full {
+    height: 100%
+}
+.mm-root .min-h-0 {
+    min-height: 0px
+}
+.mm-root .w-7 {
+    width: 1.75rem
+}
+.mm-root .w-8 {
+    width: 2rem
+}
+.mm-root .w-full {
+    width: 100%
+}
+.mm-root .min-w-0 {
+    min-width: 0px
+}
+.mm-root .flex-1 {
+    flex: 1 1 0%
+}
+.mm-root .flex-shrink-0 {
+    flex-shrink: 0
+}
+.mm-root .shrink-0 {
+    flex-shrink: 0
+}
+.mm-root .grow {
+    flex-grow: 1
+}
+.mm-root .transform {
+    transform: translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))
+}
+.mm-root .resize {
+    resize: both
+}
+.mm-root .flex-row {
+    flex-direction: row
+}
+.mm-root .flex-col {
+    flex-direction: column
+}
+.mm-root .items-center {
+    align-items: center
+}
+.mm-root .justify-end {
+    justify-content: flex-end
+}
+.mm-root .justify-center {
+    justify-content: center
+}
+.mm-root .justify-between {
+    justify-content: space-between
+}
+.mm-root .gap-1 {
+    gap: 0.25rem
+}
+.mm-root .gap-2 {
+    gap: 0.5rem
+}
+.mm-root .gap-3 {
+    gap: 0.75rem
+}
+.mm-root .gap-4 {
+    gap: 1rem
+}
+.mm-root .gap-spacing_12 {
+    gap: var(--spacing_12)
+}
+.mm-root .gap-spacing_16 {
+    gap: var(--spacing_16)
+}
+.mm-root .gap-spacing_4 {
+    gap: var(--spacing_4)
+}
+.mm-root .gap-spacing_6 {
+    gap: var(--spacing_6)
+}
+.mm-root .gap-spacing_8 {
+    gap: var(--spacing_8)
+}
+.mm-root .overflow-hidden {
+    overflow: hidden
+}
+.mm-root .overflow-y-auto {
+    overflow-y: auto
+}
+.mm-root .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap
+}
+.mm-root .whitespace-nowrap {
+    white-space: nowrap
+}
+.mm-root .rounded-full {
+    border-radius: 9999px
+}
+.mm-root .rounded-lg {
+    border-radius: 0.5rem
+}
+.mm-root .rounded-radius_12 {
+    border-radius: var(--radius_12)
+}
+.mm-root .rounded-radius_16 {
+    border-radius: var(--radius_16)
+}
+.mm-root .rounded-radius_20 {
+    border-radius: var(--radius_20)
+}
+.mm-root .rounded-radius_24 {
+    border-radius: var(--radius_24)
+}
+.mm-root .rounded-radius_32 {
+    border-radius: var(--radius_32)
+}
+.mm-root .rounded-radius_4 {
+    border-radius: var(--radius_4)
+}
+.mm-root .rounded-radius_8 {
+    border-radius: var(--radius_8)
+}
+.mm-root .rounded-radius_full {
+    border-radius: var(--radius_full)
+}
+.mm-root .rounded-xl {
+    border-radius: 0.75rem
+}
+.mm-root .border {
+    border-width: 1px
+}
+.mm-root .border-border_default {
+    border-color: var(--border_default)
+}
+.mm-root .border-border_heavy {
+    border-color: var(--border_heavy)
+}
+.mm-root .border-border_light {
+    border-color: var(--border_light)
+}
+.mm-root .bg-bg_default_primary {
+    background-color: var(--bg_default_primary)
+}
+.mm-root .bg-bg_default_scrim {
+    background-color: var(--bg_default_scrim)
+}
+.mm-root .bg-bg_default_secondary {
+    background-color: var(--bg_default_secondary)
+}
+.mm-root .bg-bg_grouped_primary {
+    background-color: var(--bg_grouped_primary)
+}
+.mm-root .bg-bg_grouped_secondary {
+    background-color: var(--bg_grouped_secondary)
+}
+.mm-root .bg-bg_grouped_secondary_elevated {
+    background-color: var(--bg_grouped_secondary_elevated)
+}
+.mm-root .bg-bg_grouped_tertiary {
+    background-color: var(--bg_grouped_tertiary)
+}
+.mm-root .bg-bg_interaction_primary_default {
+    background-color: var(--bg_interaction_primary_default)
+}
+.mm-root .bg-bg_interaction_primary_hover {
+    background-color: var(--bg_interaction_primary_hover)
+}
+.mm-root .bg-bg_interaction_primary_selected {
+    background-color: var(--bg_interaction_primary_selected)
+}
+.mm-root .bg-bg_interaction_tertiary_hover {
+    background-color: var(--bg_interaction_tertiary_hover)
+}
+.mm-root .stroke {
+    stroke: currentColor
+}
+.mm-root .px-2 {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem
+}
+.mm-root .px-3 {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem
+}
+.mm-root .px-4 {
+    padding-left: 1rem;
+    padding-right: 1rem
+}
+.mm-root .py-1 {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem
+}
+.mm-root .py-2 {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem
+}
+.mm-root .pb-2 {
+    padding-bottom: 0.5rem
+}
+.mm-root .pt-1 {
+    padding-top: 0.25rem
+}
+.mm-root .pt-2 {
+    padding-top: 0.5rem
+}
+.mm-root .text-left {
+    text-align: left
+}
+.mm-root .font-mono {
+    font-family: "Hack", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "HarmonyOS Sans SC", "PingFang SC", monospace
+}
+.mm-root .text-base {
+    font-size: 1rem;
+    line-height: 1.5rem
+}
+.mm-root .text-sm {
+    font-size: 0.875rem;
+    line-height: 1.25rem
+}
+.mm-root .text-xs {
+    font-size: 0.75rem;
+    line-height: 1rem
+}
+.mm-root .font-medium {
+    font-weight: 500
+}
+.mm-root .font-semibold {
+    font-weight: 600
+}
+.mm-root .leading-line_height_16 {
+    line-height: var(--line_height_16)
+}
+.mm-root .leading-line_height_20 {
+    line-height: var(--line_height_20)
+}
+.mm-root .leading-line_height_22 {
+    line-height: var(--line_height_22)
+}
+.mm-root .leading-line_height_26 {
+    line-height: var(--line_height_26)
+}
+.mm-root .leading-line_height_28 {
+    line-height: var(--line_height_28)
+}
+.mm-root .text-text_default_accent {
+    color: var(--text_default_accent)
+}
+.mm-root .text-text_default_primary {
+    color: var(--text_default_primary)
+}
+.mm-root .text-text_default_secondary {
+    color: var(--text_default_secondary)
+}
+.mm-root .text-text_default_tertiary {
+    color: var(--text_default_tertiary)
+}
+.mm-root .text-text_label_accent_default {
+    color: var(--text_label_accent_default)
+}
+.mm-root .text-text_label_secondary_default {
+    color: var(--text_label_secondary_default)
+}
+.mm-root .shadow-shadow_default {
+    --tw-shadow: var(--shadow_default);
+    --tw-shadow-colored: var(--shadow_default);
+    box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)
+}
+.mm-root .outline {
+    outline-style: solid
+}
+.mm-root .ring {
+    --tw-ring-offset-shadow: var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);
+    --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);
+    box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)
+}
+.mm-root .filter {
+    filter: var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)
+}
+
+/*
+ * The layout threshold contract (ADR 0025).
+ *
+ * The widths the client adapts at are declared in `client/ui/layout-thresholds.ts`.
+ * The values below are the stylesheet's copy of them, and
+ * `test/unit/webui-layout-thresholds.test.ts` asserts that the two agree: a
+ * query condition cannot use `var()`, so the thresholds appear here as
+ * literals in the conditions and as custom properties everywhere else, and a
+ * drift between the two surfaces is a failing test rather than a layout that
+ * breaks quietly.
+ *
+ * The rules in this file are the shell skeleton's: the header row, the
+ * conversation column's floor and the rail's form. A business's own surfaces
+ * keep their own rules in their own stylesheet, and read these properties for
+ * the widths they share with the shell.
+ */
+
+.mm-root .webui-inline,
+.mm-root .webui-stack {
+    display: flex;
+  }
+
+.mm-root .webui-inline { flex-direction: row; }
+
+.mm-root .webui-inline--inline { display: inline-flex; }
+
+.mm-root .webui-stack { flex-direction: column; }
+
+.mm-root .webui-inline--wrap { flex-wrap: wrap; }
+
+.mm-root .webui-inline--justify-start,
+.mm-root .webui-stack--justify-start { justify-content: flex-start; }
+
+.mm-root .webui-inline--justify-center,
+.mm-root .webui-stack--justify-center { justify-content: center; }
+
+.mm-root .webui-inline--justify-end,
+.mm-root .webui-stack--justify-end { justify-content: flex-end; }
+
+.mm-root .webui-inline--justify-between,
+.mm-root .webui-stack--justify-between { justify-content: space-between; }
+
+.mm-root .webui-inline--align-start,
+.mm-root .webui-stack--align-start { align-items: flex-start; }
+
+.mm-root .webui-inline--align-center,
+.mm-root .webui-stack--align-center { align-items: center; }
+
+.mm-root .webui-inline--align-end,
+.mm-root .webui-stack--align-end { align-items: flex-end; }
+
+.mm-root .webui-inline--align-stretch,
+.mm-root .webui-stack--align-stretch { align-items: stretch; }
+
+.mm-root .webui-inline--align-baseline,
+.mm-root .webui-stack--align-baseline { align-items: baseline; }
+
+.mm-root .webui-inline--gap-none,
+.mm-root .webui-stack--gap-none { gap: 0; }
+
+.mm-root .webui-inline--gap-hairline,
+.mm-root .webui-stack--gap-hairline { gap: 1px; }
+
+.mm-root .webui-inline--gap-micro,
+.mm-root .webui-stack--gap-micro { gap: 2px; }
+
+.mm-root .webui-inline--gap-tight,
+.mm-root .webui-stack--gap-tight { gap: var(--spacing_4); }
+
+.mm-root .webui-inline--gap-compact,
+.mm-root .webui-stack--gap-compact { gap: var(--spacing_6); }
+
+.mm-root .webui-inline--gap-small,
+.mm-root .webui-stack--gap-small { gap: var(--spacing_8); }
+
+.mm-root .webui-inline--gap-medium,
+.mm-root .webui-stack--gap-medium { gap: var(--spacing_12); }
+
+.mm-root .webui-inline--gap-roomy,
+.mm-root .webui-stack--gap-roomy { gap: var(--spacing_16); }
+
+.mm-root .webui-inline--gap-large,
+.mm-root .webui-stack--gap-large { gap: var(--spacing_24); }
+
+.mm-root {
+    /*
+     * The smallest width at which each full form applies. The rail is a column
+     * at `shellCompact` and above, and a drawer below it; the workspace panel
+     * is a column beside the conversation at `surfaceSplit` and above, and an
+     * overlay below it.
+     */
+    --webui-shell-compact: 640px;
+    --webui-surface-split: 680px;
+    /*
+     * The conversation column is the reading surface, so it is the thing that
+     * keeps its space: it never gets narrower than this, and the tool regions
+     * give way instead.
+     */
+    --webui-conversation-min: 320px;
+    /* The workspace panel's floor while it is a column, and its cap as an overlay. */
+    --webui-panel-min: 360px;
+    --webui-panel-overlay-max: 560px;
+    /*
+     * The composer's own narrow forms. The composer's card does not fill the
+     * column it sits in, so the toolbar's width is its own business: below
+     * `composer-model-icon` the model name becomes an icon, and below
+     * `composer-permission-icon` the permission label does too.
+     */
+    --webui-composer-model-icon: 260px;
+    --webui-composer-permission-icon: 450px;
+    /*
+     * The rail's width.
+     */
+    --webui-rail-width: 240px;
+    --webui-rail-collapsed-width: 64px;
+  }
+
+/*
+   * The conversation column.
+   *
+   * The markup used to carry `min-w-0` here, which is a declaration that the
+   * content may be clipped to nothing: a flex child with `min-width: 0` gives
+   * up the browser's natural floor, and a column whose siblings have no floors
+   * of their own is then the narrowest thing that decides how much survives.
+   * The floor belongs to the shell, so it is declared here.
+   */
+
+.mm-root .webui-conversation-column {
+    min-width: var(--webui-conversation-min);
+    min-height: 0;
+  }
+
+/*
+   * The session header.
+   *
+   * One row: the rail's toggle and the search button, the session title, and
+   * the panel controls. The title is the only part that gives way, and it gives
+   * way by truncating.
+   *
+   * The toggle and the search button used to float over the window in their
+   * own absolutely positioned strip, and the title carried a second literal to
+   * clear them. Two numbers describing one geometry, and they disagreed: in the
+   * rail's drawer form the strip still sat where the rail's column used to be,
+   * on top of the title. In a row there is nothing to disagree about — the
+   * title simply starts after the buttons.
+   *
+   * The row is as tall as what is in it. It used to carry a fixed height of its
+   * own, which was the height of the floating strip it replaced.
+   */
+
+.mm-root .webui-session-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--spacing_8);
+    padding: 0 var(--spacing_12);
+  }
+
+.mm-root .webui-session-header-tools,
+.mm-root .webui-session-header-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--spacing_4);
+  }
+
+.mm-root .webui-session-header-title {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+/*
+   * The rail's brand.
+   *
+   * The rail's top used to hold nothing but the floating toolbar's empty
+   * shadow. It is the rail's own header now: the one place that says which
+   * product this is, and it is empty space in every form otherwise.
+   */
+
+.mm-root .webui-rail-brand {
+    display: flex;
+    height: 50px;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--spacing_8);
+    padding: 0 var(--spacing_16);
+  }
+
+.mm-root .webui-rail-brand-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text_default_primary);
+    font-size: var(--size_14);
+    font-weight: var(--weight_medium);
+  }
+
+/* The collapsed rail is narrower, and everything that measures the rail
+   * against the window follows it. */
+
+.mm-root [data-webui-shell="two-column"][data-webui-rail-collapsed="true"] {
+    --webui-rail-width: var(--webui-rail-collapsed-width);
+  }
+
+/*
+   * The rail's own width.
+   *
+   * It used to be a utility in the markup and a declaration in the models
+   * stylesheet, which meant two copies of one number and a rule about which
+   * one won. The width is the shell skeleton's, so it lives here with the
+   * thresholds it answers to.
+   */
+
+.mm-root .webui-rail {
+    width: 240px;
+    z-index: 50;
+  }
+
+.mm-root .webui-rail[data-webui-rail-width="64"] {
+    width: 64px;
+  }
+
+/*
+   * The rail as a drawer.
+   *
+   * Below the compact width the rail floats above the surface with a scrim
+   * instead of taking a column of it. A 240px column on a 360px screen would
+   * leave the conversation nothing, and the conversation is the thing the
+   * client is for.
+   *
+   * The rail keeps its width here — it is a drawer, not a narrower column — so
+   * the collapsed state does not apply to it: a collapsed drawer is a drawer
+   * that is closed.
+   */
+
+.mm-root [data-webui-shell="two-column"][data-webui-rail-mode="drawer"] .webui-rail {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 90;
+    width: min(280px, 80vw);
+    box-shadow: 12px 0 32px rgb(10 10 10 / 12%);
+  }
+
+/*
+   * The session skeleton.
+   *
+   * A session is a two-zone surface: one message viewport owns the scroll
+   * position, while the composer stays in the bottom zone. The DOM keeps the
+   * composer close to the home surface markup, so the explicit order here is
+   * the seam that prevents it from reappearing above the conversation.
+   *
+   * These three rules are the skeleton's, and they were the transcript's
+   * stylesheet's: the shell renders both of the elements they describe, and
+   * the shell is what owns their box. The transcript's own region — the scroll
+   * it owns and the message list inside it — stays with the transcript, as the
+   * composer's own overlay stays with the composer.
+   */
+
+.mm-root .webui-session-layout {
+    position: relative;
+    min-height: 0;
+    min-width: 0;
+    width: 100%;
+  }
+
+.mm-root .webui-session-layout .webui-session-scroll-viewport {
+    min-width: 0;
+    align-items: stretch;
+  }
+
+.mm-root .webui-session-layout .webui-session-bottom-padding {
+    order: 3;
+    height: var(--webui-composer-bottom-padding, 168px);
+  }
+
+/* The scrim behind an open drawer. It takes the surface's clicks, so the
+   * content behind a drawer is not reachable by tapping it. It dims the whole
+   * shell, so it sits above every shell surface — the composer's own overlay
+   * and the expanded workspace panel among them — and below the portalled
+   * menus and dialogs. */
+
+.mm-root .webui-rail-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 80;
+    border: 0;
+    padding: 0;
+    background: rgb(10 10 10 / 24%);
+    cursor: default;
+  }
+
+/* The shared button contract (ADR 0028 § Shared contracts).
+ *
+ * These declarations used to live in `features/settings/ui/settings.css`, which
+ * meant the settings business owned the appearance of a control that any
+ * business may render. They moved here unchanged: the same classes, the same
+ * values, the same order relative to the rest of the client's stylesheets, so a
+ * static render of every existing caller is identical. What changed is who owns
+ * them — the shared presentation layer does, and a feature stylesheet that
+ * re-declares these states is drift.
+ *
+ * The states a caller may rely on are the ones written here: the resting
+ * appearance, `:hover` where the variant has one, `:focus-visible`, and
+ * `:disabled`. A caller owns its layout — width, margin, alignment — and states
+ * a variant and a size, nothing else. `.webui-button--*` are the React
+ * contract's names; the `mavis-` names are kept because every existing caller
+ * and the design-token test already assert them.
+ */
+
+/* The base states structure and nothing else: no width, no height, no padding.
+ * A caller's layout decides how much room a button takes, and the size classes
+ * below are the three the client actually needs. A base that fixed a width would
+ * be a floor no caller's layout could satisfy. */
+
+.mm-root .webui-mavis-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing_8);
+    vertical-align: middle;
+    border: 0;
+    border-radius: var(--radius_8);
+    font-weight: var(--weight_medium);
+    cursor: pointer;
+  }
+
+/* The default size: the standalone action. */
+
+.mm-root .webui-mavis-button-regular {
+    min-width: 80px;
+    height: 36px;
+    padding: 0 var(--spacing_12);
+    font-size: var(--size_14);
+  }
+
+/* The filled grey button: the fill of the surface the button sits on,
+   * one step deeper than the page. */
+
+.mm-root .webui-mavis-button-gray {
+    background: var(--bg_interaction_secondary_default);
+    color: var(--text_default_primary);
+  }
+
+/* It deepens under the pointer. A filled button that does not answer the
+   * pointer reads as a label rather than as something to press. */
+
+.mm-root .webui-mavis-button-gray:hover:not(:disabled) {
+    background: var(--bg_interaction_secondary_hover);
+  }
+
+.mm-root .webui-mavis-button-black {
+    background: var(--bg_interaction_primary_default);
+    color: var(--text_label_primary_default);
+  }
+
+/* The filled primary lifts on hover, and in the dark theme it dims to 80%
+     rather than lifting. Both were stated by the settings business when it
+     owned the button; they belong to the variant now. */
+
+.mm-root .webui-mavis-button-black:hover:not(:disabled) {
+    background: var(--bg_interaction_primary_hover) !important;
+  }
+
+.mm-root.mm-dark .webui-mavis-button-black:hover:not(:disabled) {
+    opacity: 0.8 !important;
+  }
+
+/* The fill of the surface the button sits on. */
+
+.mm-root .webui-mavis-button-surface {
+    background: var(--bg_grouped_secondary);
+    color: var(--text_default_primary);
+  }
+
+/* The plugin forms' action row. */
+
+.mm-root .webui-mavis-button-panel {
+    min-width: 96px;
+    min-height: 44px;
+    border-radius: 10px;
+    padding: 0 18px;
+    font-size: inherit;
+  }
+
+/* The plugin dialogs' footer row. */
+
+.mm-root .webui-mavis-button-dialog {
+    min-width: 0;
+    height: 30px;
+    border-radius: 9px;
+    padding: 4px 12px;
+    font-size: 13px;
+    line-height: 18.57px;
+  }
+
+.mm-root .webui-mavis-button-muted {
+    background: #8f8f8f;
+    color: #fff;
+  }
+
+.mm-root .webui-mavis-button-danger {
+    background: var(--bg_interaction_danger_primary_default);
+    color: var(--text_label_danger_primary_default);
+  }
+
+.mm-root .webui-mavis-button-danger-soft {
+    background: var(--bg_interaction_secondary_default);
+    color: var(--text_label_danger_secondary_default);
+  }
+
+/* A button with no fill of its own: the caller's surface paints it, the shared
+   * layer still owns what happens when it is focused or disabled. */
+
+.mm-root .webui-mavis-button-plain {
+    min-width: 0;
+    height: auto;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+  }
+
+.mm-root .webui-mavis-button-danger:hover:not(:disabled) {
+    background: var(--bg_interaction_danger_primary_hover);
+  }
+
+.mm-root .webui-mavis-button-danger-soft:hover:not(:disabled) {
+    background: var(--bg_interaction_secondary_hover);
+    color: var(--text_label_danger_secondary_hover);
+  }
+
+.mm-root .webui-mavis-button-danger-soft:active:not(:disabled) {
+    background: var(--bg_interaction_secondary_press);
+    color: var(--text_label_danger_secondary_press);
+  }
+
+.mm-root .webui-mavis-button:focus-visible {
+    outline: 2px solid var(--border_accent);
+    outline-offset: 1px;
+  }
+
+.mm-root .webui-mavis-button:disabled {
+    cursor: default;
+    opacity: 0.45;
+  }
+
+/* The primary action's disabled state is a solid grey fill with white text,
+   * not a dimmed one: measured on the running 3.1.3 MCP editor as
+   * `rgb(173,173,173)` with `cursor: not-allowed` and no change of opacity.
+   * `--bg_interaction_primary_inactive` is that value in the shared vocabulary
+   * (`--gray_300`, #adadad); the dark palette supplies its own inactive step.
+   * Declared after the base rule because both selectors weigh the same. */
+
+.mm-root .webui-mavis-button-black:disabled {
+    background: var(--bg_interaction_primary_inactive);
+    color: var(--text_label_primary_default);
+    opacity: 1;
+    cursor: not-allowed;
+  }
+
+/* An icon-only button: the same ownership split, at the size a header or a row
+   * uses for a glyph. The geometry is the settings header's icon button, which is
+   * the one the client already measured; adopting it is what makes the icon
+   * button a shared contract rather than a per-surface class string. */
+
+.mm-root .webui-icon-button {
+    display: flex;
+    width: 26px;
+    height: 26px;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--radius_8);
+    padding: 0;
+    background: var(--bg_interaction_tertiary_default);
+    color: var(--text_default_tertiary);
+    cursor: pointer;
+  }
+
+.mm-root .webui-icon-button:hover:not(:disabled) {
+    background: var(--bg_interaction_tertiary_hover);
+    color: var(--icon_interaction_tertiary_hover);
+  }
+
+.mm-root .webui-icon-button:focus-visible {
+    outline: 2px solid var(--border_accent);
+    outline-offset: 1px;
+  }
+
+/* The bare tone: an icon-only control with no surface of its own, used inside a
+   * field row or a toolbar. It is a named variant of the same contract rather than
+   * a class string each caller writes, which is what the caller in
+   * `client/ui/form-atoms.tsx` used to do. */
+
+.mm-root .webui-icon-button--bare {
+    width: 28px;
+    height: 28px;
+    background: transparent;
+    color: var(--icon_default_tertiary);
+  }
+
+.mm-root .webui-icon-button--bare:hover:not(:disabled) {
+    background: transparent;
+    color: var(--icon_default_secondary);
+  }
+
+.mm-root .webui-icon-button--inverse {
+    background: rgb(0 0 0 / 28%);
+    color: #fff;
+  }
+
+.mm-root .webui-icon-button--inverse:hover:not(:disabled) {
+    background: rgb(0 0 0 / 44%);
+    color: #fff;
+  }
+
+.mm-root .webui-icon-button--compact {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius_full);
+  }
+
+/* The glyph control inside a 24px chip or a 32px model row: the two callers
+   * that used to override the base geometry with `size-4` or a bare `<button>`.
+   * It states the box only; the glyph's own size is the caller's icon. */
+
+.mm-root .webui-icon-button--micro {
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius_4);
+  }
+
+.mm-root .webui-icon-button--panel {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--icon_default_secondary);
+  }
+
+.mm-root .webui-icon-button--panel:hover:not(:disabled) {
+    background: var(--bg_interaction_tertiary_hover);
+    color: var(--icon_interaction_tertiary_hover);
+  }
+
+/* A pressed or expanded panel control states no fill of its own.
+   *
+   * Keeping a fill after the pointer leaves obscures hover feedback. It answers
+   * the pointer and nothing else. A surface that needs to show a state it owns
+   * says so with its own mark, not with the contract's hover fill. */
+
+.mm-root .webui-icon-button--panel[aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.72;
+  }
+
+.mm-root .webui-icon-button--panel[aria-disabled="true"]:hover:not(:disabled) {
+    background: transparent;
+    color: var(--icon_default_secondary);
+  }
+
+.mm-root .webui-icon-button--rail {
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius_4);
+  }
+
+.mm-root .webui-icon-button--rail > svg {
+    width: 16px;
+    height: 16px;
+  }
+
+.mm-root .webui-icon-button--rail:disabled {
+    cursor: default;
+  }
+
+.mm-root .webui-icon-button:disabled {
+    cursor: default;
+    opacity: 0.45;
+  }
+
+/* The row-action size. A settings row is 56px tall and its control sits on the
+   * right; the regular button's 80px minimum width makes a two-character action
+   * read as the row's headline. This drops the minimum, shortens the button and
+   * steps the type down one notch, so the action reads as an action. */
+
+.mm-root .webui-mavis-button-compact {
+    min-width: 0;
+    height: 30px;
+    padding: 0 var(--spacing_8);
+    font-size: var(--size_12);
+  }
+
+/* A size class replaces the default one rather than fighting it: the sizes are
+   * mutually exclusive, and a caller that states `compact` states it alone. */
+
+/* The settings header's action size. The account page's 分享 sits in the header
+   * next to the title: a 30px button on the secondary surface, carrying the icon and
+   * the label as one row.
+   *
+   * The geometry, read off the live page: 30px tall, 4px/12px of padding, 13px type
+   * on an 18.57px line, and no minimum width — the action button is 72px wide
+   * because of what it says, not because of a floor. */
+
+.mm-root .webui-mavis-button-header {
+    min-width: 0;
+    height: 30px;
+    padding: 4px var(--spacing_12);
+    font-size: 13px;
+    line-height: 18.57px;
+    font-weight: 430;
+  }
+
+/* ---------------------------------------------------------------------------
+   * The appearances the client states more than once.
+   *
+   * Each block below reproduces an appearance that used to be written out by a
+   * business in its own stylesheet, or spelled by a caller as a utility class
+   * string. The declarations are the ones those callers had — the ownership is
+   * the only thing that moved, which is what ADR 0028 § Shared contracts asks
+   * of an adoption.
+   *
+   * A variant owns the fill, the border, the label colour and the states that
+   * belong to that appearance. A size owns the geometry. They compose: the
+   * variants that had a fixed shape of their own are paired with the size that
+   * states it, and the inline sizes state the 6px radius the inline callers
+   * used.
+   * ------------------------------------------------------------------------- */
+
+/* The bordered inline action: a hairline ring and the primary label. */
+
+.mm-root .webui-mavis-button-outline {
+    border: 1px solid var(--border_default);
+    background: transparent;
+    color: var(--text_default_primary);
+  }
+
+/* The same ring with a quieter label. */
+
+.mm-root .webui-mavis-button-outline-secondary {
+    border: 1px solid var(--border_default);
+    background: transparent;
+    color: var(--text_default_secondary);
+  }
+
+/* The ring with a quieter label that comes forward on hover. */
+
+.mm-root .webui-mavis-button-outline-highlight {
+    border: 1px solid var(--border_default);
+    background: transparent;
+    color: var(--text_default_secondary);
+  }
+
+.mm-root .webui-mavis-button-outline-highlight:hover:not(:disabled) {
+    color: var(--text_default_primary);
+  }
+
+/* The ringless action: a quiet label that comes forward on hover. */
+
+.mm-root .webui-mavis-button-quiet-highlight {
+    border: 0;
+    background: transparent;
+    color: var(--text_default_secondary);
+  }
+
+.mm-root .webui-mavis-button-quiet-highlight:hover:not(:disabled) {
+    color: var(--text_default_primary);
+  }
+
+/* The ringless action with a quiet label that stays quiet on hover. */
+
+.mm-root .webui-mavis-button-quiet-secondary {
+    border: 0;
+    background: transparent;
+    color: var(--text_default_secondary);
+  }
+
+/* The ringless action with the quietest label. */
+
+.mm-root .webui-mavis-button-quiet-subtle {
+    border: 0;
+    background: transparent;
+    color: var(--text_default_tertiary);
+  }
+
+.mm-root .webui-mavis-button-accent-toggle {
+    border: 0;
+    background: transparent;
+    color: var(--icon_default_accent);
+  }
+
+.mm-root .webui-mavis-button-accent-toggle:hover:not(:disabled),
+.mm-root .webui-mavis-button-accent-toggle[aria-pressed="true"] {
+    background: rgb(0 132 255 / 10%);
+  }
+
+.mm-root .webui-mavis-button-send-action {
+    border: 0;
+    border-radius: var(--radius_full);
+    background-color: #3a83f7;
+    color: #fff;
+  }
+
+.mm-root .webui-mavis-button-send-action:hover:not(:disabled) {
+    background-color: #3579e3;
+  }
+
+.mm-root .webui-mavis-button-send-action:disabled {
+    background-color: rgb(58 131 247 / 40%);
+    color: #fff;
+    cursor: not-allowed;
+  }
+
+.mm-root .webui-mavis-button-surface-quiet {
+    border: 0;
+    background: transparent;
+    color: var(--text_default_secondary);
+  }
+
+.mm-root .webui-mavis-button-surface-quiet:hover:not(:disabled) {
+    background: var(--bg_interaction_tertiary_hover);
+    color: var(--text_label_tertiary_hover);
+  }
+
+.mm-root .webui-mavis-button-quiet-action {
+    border: 0;
+    background: transparent;
+    color: var(--icon_default_secondary);
+  }
+
+.mm-root .webui-mavis-button-quiet-action:hover:not(:disabled) {
+    background: var(--bg_interaction_tertiary_hover);
+    color: var(--text_label_tertiary_hover);
+  }
+
+.mm-root .webui-mavis-button-quiet-action[aria-pressed="true"] {
+    background: var(--bg_interaction_tertiary_selected);
+    color: var(--icon_default_primary);
+  }
+
+/* The segmented control's segment.
+   *
+   * The pressed segment is the surface's own tint, one step deeper than
+   * whatever it sits on: a flat grey block, with no edge of its own and
+   * nothing lifted off the surface below it. A tint belongs to the surface it
+   * lies on rather than to a shape, so it reads the same over the grey track a
+   * group may paint and over a bare page — and a group that has no track at
+   * all, the marketplace's category filter, gets a selected state that is
+   * still visible. */
+
+.mm-root .webui-mavis-button-segmented {
+    border: 0;
+    background: transparent;
+    color: var(--text_default_secondary);
+  }
+
+.mm-root .webui-mavis-button-segmented:hover:not(:disabled) {
+    color: var(--text_default_primary);
+  }
+
+.mm-root .webui-mavis-button-segmented[aria-pressed="true"] {
+    background: var(--bg_interaction_tertiary_selected);
+    color: var(--text_default_primary);
+  }
+
+.mm-root .webui-mavis-button-selectable-row {
+    justify-content: flex-start;
+    border: 0;
+    background: transparent;
+    color: var(--text_default_primary);
+    text-align: left;
+    /* The separation from the row below. A row that carries a fill sat
+     * directly against its neighbour, so a hovered row and the row beside it
+     * painted one continuous block: the reader could not tell two rows from
+     * one, and the hover read as stuck to the row it sat against. The gap
+     * belongs to the row, so a list separates the same way wherever it is
+     * drawn — a rail, a settings list, a file tree. */
+    margin-block-end: var(--spacing_2);
+  }
+
+.mm-root .webui-mavis-button-selectable-row:hover:not(:disabled) {
+    background: var(--bg_interaction_tertiary_hover);
+    color: var(--text_label_tertiary_hover);
+  }
+
+/* The fill of the row that is in a chosen state: the destination the
+   * reader is at, a pressed toggle, a selected option.
+   *
+   * An expanded row is not one of them. A folder that is open says so with
+   * its own disclosure, and painting it as if it were the chosen destination
+   * made every level of an expanded tree carry a fill — a stack of grey
+   * blocks that read as one shape, and that left the reader unable to tell
+   * which row was actually the one they had chosen. */
+
+.mm-root .webui-mavis-button-selectable-row[aria-current="page"] {
+    color: var(--text_label_tertiary_hover);
+  }
+
+.mm-root .webui-mavis-button-selectable-row[aria-pressed="true"],
+.mm-root .webui-mavis-button-selectable-row[aria-current="page"],
+.mm-root .webui-mavis-button-selectable-row[aria-current="true"],
+.mm-root .webui-mavis-button-selectable-row[aria-selected="true"] {
+    background: var(--bg_interaction_tertiary_selected);
+  }
+
+/* The filled call to action: one per surface, and the accent fill the whole
+   * client answers to. It used to be the interactions business's
+   * `.webui-button-primary`, which four other businesses also rendered. */
+
+.mm-root .webui-mavis-button-accent {
+    border: 1px solid transparent;
+    background-color: var(--bg_interaction_primary_default);
+    color: var(--text_default_inverted);
+  }
+
+.mm-root .webui-mavis-button-accent:hover:not(:disabled) {
+    background-color: var(--bg_interaction_primary_hover);
+  }
+
+/* A disabled accent keeps its fill and dims the label: in the light theme the
+   * inactive fill and the inactive label are the same grey, so swapping the fill
+   * made the label disappear into its own background. */
+
+.mm-root .webui-mavis-button-accent:disabled {
+    color: var(--text_label_secondary_inactive);
+    cursor: not-allowed;
+  }
+
+.mm-root .webui-mavis-button-accent:focus-visible {
+    outline: 2px solid var(--border_accent);
+    outline-offset: 2px;
+  }
+
+/* The grouped pill: the quiet action on a grouped surface. It used to be the
+   * interactions business's `.webui-button-secondary`, which four other
+   * businesses also rendered. */
+
+.mm-root .webui-mavis-button-grouped {
+    gap: var(--spacing_6);
+    border: 1px solid var(--border_default);
+    background-color: var(--bg_grouped_secondary);
+    color: var(--text_default_secondary);
+  }
+
+.mm-root .webui-mavis-button-grouped:hover:not(:disabled) {
+    border-color: var(--border_heavy);
+    background-color: var(--bg_grouped_primary);
+    color: var(--text_default_primary);
+  }
+
+.mm-root .webui-mavis-button-grouped:disabled {
+    color: var(--text_default_tertiary);
+    cursor: not-allowed;
+    opacity: 0.7;
+  }
+
+.mm-root .webui-mavis-button-grouped:focus-visible {
+    outline: 2px solid var(--border_accent);
+    outline-offset: 2px;
+  }
+
+/* ---------------------------------------------------------------------------
+   * The inline sizes.
+   *
+   * They state no height: the callers that used these sizes sized the control
+   * by its label, its padding and its border, and a stated height would have
+   * squeezed the bordered ones by the two pixels their border takes.
+   * ------------------------------------------------------------------------- */
+
+/* The inline action: a 14px label between 4px and 8px of padding. */
+
+.mm-root .webui-mavis-button-inline {
+    min-width: 0;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: var(--size_14);
+    line-height: 20px;
+  }
+
+/* The same action with a 12px label. */
+
+.mm-root .webui-mavis-button-inline-dense {
+    min-width: 0;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: var(--size_12);
+    line-height: 16px;
+  }
+
+/* The tightest inline action: a 12px label between 2px and 8px of padding. */
+
+.mm-root .webui-mavis-button-inline-tiny {
+    min-width: 0;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: var(--size_12);
+    line-height: 16px;
+  }
+
+/* The filled call to action's geometry. It pairs with the `accent` variant.
+   * The 14px label is part of the size: every caller stated it as a
+   * `text-size_14` utility before the size owned it. */
+
+.mm-root .webui-mavis-button-action {
+    min-width: 0;
+    border-radius: var(--radius_12);
+    padding: var(--spacing_8) var(--spacing_16);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+
+/* The grouped pill's geometry. It pairs with the `grouped` variant. */
+
+.mm-root .webui-mavis-button-pill {
+    min-width: 0;
+    min-height: 36px;
+    border-radius: var(--radius_full);
+    padding: var(--spacing_6) var(--spacing_12);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+
+/* The same pill with a 12px label: the row action inside a menu. */
+
+.mm-root .webui-mavis-button-pill-compact {
+    min-width: 0;
+    min-height: 36px;
+    border-radius: var(--radius_full);
+    padding: var(--spacing_6) var(--spacing_12);
+    font-size: var(--size_12);
+    line-height: var(--line_height_20);
+  }
+
+.mm-root .webui-mavis-button-row {
+    min-width: 0;
+    min-height: 44px;
+    padding: 7px 10px;
+  }
+
+.mm-root .webui-mavis-button-option {
+    min-width: 0;
+    min-height: 38px;
+    border-radius: 9px;
+    padding: 8px 10px;
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+
+.mm-root .webui-mavis-button-content {
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    font: inherit;
+  }
+
+.mm-root .webui-mavis-button-composer-action {
+    display: flex;
+    width: 36px;
+    height: 36px;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+
+.mm-root .webui-mavis-button-menu-trigger {
+    display: flex;
+    min-width: 0;
+    width: 100%;
+    height: 48px;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 0 8px;
+    text-align: left;
+  }
+
+.mm-root .webui-mavis-button-heatmap-cell {
+    display: block;
+    width: 10px;
+    height: 10px;
+    min-width: 0;
+    padding: 0;
+    border-radius: 2px;
+  }
+
+.mm-root .webui-mavis-button-rail {
+    min-width: 0;
+    height: 36px;
+    padding: 0 8px;
+  }
+
+.mm-root .webui-mavis-button--content-gap-hairline { gap: 1px; }
+
+.mm-root .webui-mavis-button--content-gap-micro { gap: 2px; }
+
+.mm-root .webui-mavis-button--content-gap-tight { gap: var(--spacing_4); }
+
+.mm-root .webui-mavis-button--content-gap-compact { gap: var(--spacing_6); }
+
+.mm-root .webui-mavis-button--content-gap-small { gap: var(--spacing_8); }
+
+.mm-root .webui-mavis-button--content-gap-medium { gap: var(--spacing_12); }
+
+.mm-root .webui-mavis-button--content-gap-roomy { gap: var(--spacing_16); }
+
+.mm-root .webui-mavis-button--content-gap-large { gap: var(--spacing_24); }
+
+/*
+ * Shell-level component styles.
+ *
+ * Tailwind's @layer components slot sits between preflight (base) and the
+ * generated utilities (utilities). Rules here carry the parts of a component a
+ * utility composition cannot state — a state hook, a compound shape, a
+ * descendant — while geometry already expressed as utilities stays a utility,
+ * so a class composition reads the same here.
+ *
+ * Every token referenced below must resolve to a definition in tokens.css — the
+ * compiled-stylesheet closure check in webui-design-tokens.test.ts enforces that
+ * contract. Values that are plain geometry the token scale does not carry (the
+ * `rounded-[10px]` pills, the 3px grip) are written literally.
+ *
+ * Rail, composer card and type hierarchy come from
+ * `minimax-code-webui-work/webui-visual-align-spec.md`.
+ */
+
+.mm-root .webui-rail-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+.mm-root .webui-rail-scroll::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+/* Bottom fade for the rail's scroll region. */
+
+.mm-root .webui-scroll-fade {
+    background-image: linear-gradient(
+      to top,
+      var(--bg_default_scrim),
+      transparent
+    );
+  }
+
+/* The hero avatar's soft halo. It is written as a literal
+   * `rgba(10,10,10,0.08)`; `--shadow_default` (#0a0a0a14) carries the same
+   * colour and keeps the value closed against tokens.css. Shadows belong in this
+   * layer rather than in an arbitrary-value utility: the utility form compiles
+   * the token's underscore into a space (an invalid custom-property reference)
+   * and emits a shadow-colour reference that this stylesheet never defines. */
+
+.mm-root .webui-hero-avatar {
+    box-shadow: 0 0 20px 0 var(--shadow_default);
+  }
+
+.mm-root .webui-home-avatar {
+    width: 94px;
+    height: 94px;
+  }
+
+.mm-root .webui-home-tagline {
+    margin: 0;
+    font-size: var(--size_24);
+    font-weight: var(--weight_medium);
+    line-height: var(--line_height_36);
+    text-align: center;
+  }
+
+@media (min-width: 768px) {
+    .mm-root .webui-home-tagline {
+      font-size: var(--size_32);
+      line-height: var(--line_height_40);
+    }
+  }
+
+/* Resizer affordance: a 48px pill that appears on rail hover. */
+
+.mm-root .webui-rail-grip {
+    width: 3px;
+    height: var(--spacing_48);
+    border-radius: var(--radius_full);
+    background-color: var(--text_default_tertiary);
+  }
+
+/* The context menu is a dropdown now: the shared layer places it at the
+   * pointer, gives it the surface and the motion, and dismisses it. What is
+   * left here is the menu's own box — its width, its rows and its rhythm. */
+
+.mm-root .webui-context-menu {
+    display: flex;
+    width: 208px;
+    flex-direction: column;
+    gap: 1px;
+    padding: 6px;
+  }
+
+.mm-root .webui-context-menu-item-wrap { position: relative; }
+
+/* The row itself is the shared menu-item contract (styles/menu-item.css).
+   * What is left here is the context menu's own box: the chevron it puts in
+   * the trailing slot, and the width of the popup. */
+
+.mm-root .webui-context-menu-chevron { flex: 0 0 16px; }
+
+/* The submenu is a fly-out that opens on hover rather than on a click, so it
+   * is not a dropdown — but it is the same surface, and it says so by carrying
+   * the shared surface class. What is left here is its own box. */
+
+.mm-root .webui-context-menu-submenu {
+    position: absolute;
+    top: -7px;
+    left: calc(100% + 5px);
+    z-index: 121;
+    display: flex;
+    width: 190px;
+    flex-direction: column;
+    gap: 1px;
+    padding: 6px;
+  }
+
+/* The model menu is a dropdown now: the shared layer places it against the
+   * trigger, gives it the surface and the motion and dismisses it. What is
+   * left here is only what the list itself needs — and NOT the positioning:
+   * the popup is placed in viewport coordinates, so a `right`/`bottom` offset
+   * here would fight the placement instead of describing the panel. */
+
+.mm-root .webui-model-menu {
+    display: flex;
+    min-width: 220px;
+    flex-direction: column;
+  }
+
+.mm-root .webui-model-menu--two-column {
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.4fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: var(--spacing_12);
+    min-width: 460px;
+    max-width: 560px;
+    height: min(320px, calc(100dvh - 112px));
+    max-height: min(320px, calc(100dvh - 112px));
+    padding: var(--spacing_8);
+    overflow: visible;
+  }
+
+.mm-root .webui-model-menu-detail {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    flex-direction: column;
+    gap: 0;
+    padding: var(--spacing_4);
+    overflow-y: auto;
+  }
+
+.mm-root .webui-model-context-option.is-active {
+    background: transparent;
+  }
+
+.mm-root .webui-model-option,
+.mm-root .webui-workspace-option {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: var(--spacing_8);
+    border-radius: var(--radius_8);
+    padding: var(--spacing_8) var(--spacing_12);
+    color: var(--text_default_primary);
+    text-align: left;
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+
+.mm-root .webui-model-option:hover,
+.mm-root .webui-workspace-option:hover,
+.mm-root .webui-model-option[aria-selected="true"],
+.mm-root .webui-workspace-option[aria-selected="true"] {
+    background-color: var(--bg_interaction_tertiary_hover);
+    color: var(--text_label_tertiary_hover);
+  }
+
+/* The session title, in the header row.
+   *
+   * The title used to sit in its own row that carried a left padding chosen
+   * to clear the floating toolbar: two literals describing one geometry, and
+   * they disagreed — in the rail's drawer form the toolbar still sat where the
+   * rail's column used to be, on top of the title. The title now sits in a
+   * row with the buttons themselves, so it starts after them by construction
+   * and gives way by truncating (ADR 0025). */
+
+.mm-root .webui-session-title {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text_default_primary);
+    font-size: var(--size_14);
+    font-weight: var(--weight_medium);
+    line-height: var(--line_height_20);
+  }
+
+.mm-root .webui-session-scroll-viewport {
+    min-height: 0;
+    min-width: 0;
+    flex: 1 1 auto;
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    align-items: stretch;
+  }
+
+.mm-root .webui-user-menu-quota-row--first {
+    padding-top: 8px;
+  }
+
+.mm-root .webui-user-menu-quota-row--last,
+.mm-root .webui-user-menu-quota-row--solo {
+    padding-bottom: 8px;
+  }
+
+.mm-root .webui-signin-credits-tooltip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 120;
+    /* 250, not the 340 this used to carry. The value follows antd's
+     * `Tooltip`, whose documented `maxWidth` default is 250, and it is never
+     * overridden — only `.ant-tooltip-inner` typography is touched. The 6px
+     * radius and the 8/12 padding here are antd's `borderRadius` /
+     * `paddingSM`+`paddingXS` defaults for the same reason, so 340 was the
+     * one number on this bubble that came from nowhere. Unlike its two
+     * siblings below, this one wraps (`white-space: normal`), so the width is
+     * live and the old value was showing.
+     *
+     * The shape itself — the fill, the radius, the type and the arrow — is
+     * the shared tooltip contract's (`styles/tooltip.css`), which this
+     * renders through `WebuiTooltip`. */
+    max-width: 250px;
+    padding: var(--spacing_8) var(--spacing_12);
+    line-height: var(--line_height_18);
+    box-shadow: var(--elevation_lg);
+    white-space: normal;
+    text-align: left;
+    /* The credits note carries a link, so the pointer has to reach it; the
+     * shared bubble turns the pointer off for the bubbles that carry text
+     * only. */
+    pointer-events: auto;
+  }
+
+.mm-root .webui-plugin-categories {
+    max-width: 960px;
+    margin: 0 auto 24px;
+    background: transparent;
+  }
+
+.mm-root .webui-plugin-market-skill-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+.mm-root .webui-plugin-market-skill-grid article {
+    min-width: 0;
+    position: relative;
+    min-height: 100px;
+    border: 1px solid var(--border_default);
+    border-radius: 12px;
+    padding: 12px;
+  }
+
+.mm-root .webui-plugin-market-skill-grid article > div {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    border-radius: 9px;
+    background: var(--bg_grouped_secondary);
+    color: var(--text_default_secondary);
+  }
+
+.mm-root .webui-plugin-market-skill-grid h3 {
+    overflow: hidden;
+    margin: 10px 0 3px;
+    font-size: 14px;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+.mm-root .webui-plugin-market-skill-grid p {
+    overflow: hidden;
+    margin: 0;
+    color: var(--text_default_tertiary);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+.mm-root .webui-plugin-market-skill-grid button {
+    position: absolute;
+    top: 14px;
+    right: 12px;
+    border: 1px solid var(--border_default);
+    border-radius: 8px;
+    background: var(--bg_default_primary);
+    padding: 5px 11px;
+    color: var(--text_default_primary);
+  }
+
+.mm-root .webui-plugin-toolbar {
+    max-width: 960px;
+    justify-content: flex-end;
+    margin: 0 auto 12px;
+  }
+
+.mm-root .webui-agent-prompt-field {
+    grid-column: 1 / -1;
+  }
+
+.mm-root .webui-agent-prompt {
+    height: min(300px, 38vh);
+    min-height: 180px;
+    max-height: 38vh;
+    overflow-y: auto;
+    resize: vertical;
+    white-space: pre-wrap;
+    line-height: 1.55;
+    scrollbar-width: none;
+  }
+
+.mm-root .webui-agent-prompt::-webkit-scrollbar {
+    display: none;
+  }
+
+.mm-root .webui-agent-prompt::placeholder {
+    color: var(--text_default_tertiary);
+  }
+
+.mm-root .webui-plugin-json {
+    box-sizing: border-box;
+    width: calc(100% - 60px);
+    min-height: 340px;
+    margin: 18px 30px;
+    border: 1px solid var(--border_default);
+    border-radius: 9px;
+    background: var(--bg_default_secondary);
+    padding: 12px;
+    color: var(--text_default_primary);
+    font:
+      13px/1.55 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      monospace;
+    resize: vertical;
+  }
+
+.mm-root .webui-mcp-json-panel {
+    display: flex;
+    min-height: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 14px;
+    overflow: auto;
+    scrollbar-gutter: stable;
+    padding: 18px 30px 0;
+  }
+
+.mm-root .webui-mcp-json-panel > p {
+    flex: 0 0 auto;
+    margin: 0;
+    color: var(--text_default_secondary);
+    font-size: 13px;
+  }
+
+.mm-root .webui-mcp-json-panel code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+.mm-root .webui-mcp-json-editor {
+    width: 100%;
+    min-height: 300px;
+    flex: 1 1 auto;
+    margin: 0;
+    border-radius: 12px;
+    background: var(--bg_default_primary);
+    padding: 18px 20px;
+    line-height: 1.6;
+    resize: vertical;
+  }
+
+.mm-root .webui-mcp-enabled {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 66px;
+    box-sizing: border-box;
+    border: 1px solid var(--border_default);
+    border-radius: 14px;
+    padding: 10px 14px;
+  }
+
+.mm-root .webui-mcp-enabled > div {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+.mm-root .webui-mcp-enabled strong,
+.mm-root .webui-mcp-advanced strong {
+    color: var(--text_default_primary);
+    font-size: 15px;
+    font-weight: 500;
+  }
+
+.mm-root .webui-mcp-enabled > div > span {
+    color: var(--text_default_tertiary);
+    font-size: 13px;
+  }
+
+.mm-root .webui-mcp-advanced > button {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    border: 0;
+    background: transparent;
+    padding: 2px 0;
+    cursor: pointer;
+  }
+
+.mm-root .webui-mcp-advanced > button > span {
+    color: var(--text_default_secondary);
+    font-size: 20px;
+    line-height: 1;
+  }
+
+.mm-root .webui-mcp-advanced-fields {
+    padding: 0;
+  }
+
+.mm-root .webui-mcp-advanced-fields textarea {
+    min-height: 100px;
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+/* The settings page skeleton: the one frame every settings page renders in.
+   *
+   * This block is shared rather than business-owned because the settings panel
+   * shows pages from more than one business — the settings pages and the code
+   * review page — and the point of the skeleton is that they cannot drift
+   * apart again. The general page's look is the reference: a centred 704px
+   * column, a 14px medium section title, and a grouped-surface card with a
+   * 16px radius.
+   *
+   * The content inside a card is the page's own business. What lives here is
+   * only the frame: the column, the title row, the card, the row and the
+   * hairline between two rows. */
+
+.mm-root .webui-settings-page { display: flex; width: 100%; min-height: 0; max-width: 704px; flex: 1; margin: 0 auto; flex-direction: column; gap: var(--spacing_16); padding: 0 0 var(--spacing_32); }
+
+.mm-root .webui-settings-section { display: flex; width: 100%; flex-direction: column; gap: var(--spacing_12); }
+
+.mm-root .webui-settings-section-header { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: var(--spacing_12); padding: 0 var(--spacing_16); }
+
+.mm-root .webui-settings-section-title { display: flex; min-width: 0; align-items: center; gap: var(--spacing_4); }
+
+.mm-root .webui-settings-section-title h3 { display: flex; min-width: 0; align-items: center; gap: var(--spacing_4); margin: 0; color: var(--text_default_primary); font-size: var(--size_14); font-weight: var(--weight_medium); line-height: var(--line_height_20); }
+
+.mm-root .webui-settings-section-actions { display: flex; flex: none; align-items: center; gap: var(--spacing_8); }
+
+/* The card is the grouped surface the rows sit on. A section whose content
+   * brings its own surface — a row of mode cards, a form — opts out of it
+   * with `is-bare` rather than nesting a second surface inside a third. */
+
+.mm-root .webui-settings-card { display: flex; width: 100%; flex-direction: column; border-radius: var(--radius_16); background: var(--bg_grouped_tertiary); padding: var(--spacing_4); }
+
+.mm-root .webui-settings-card.is-bare { background: transparent; padding: 0; }
+
+.mm-root .webui-settings-row { display: flex; width: 100%; min-height: 56px; flex-direction: column; align-items: stretch; justify-content: center; gap: var(--spacing_4); overflow: hidden; border-radius: var(--radius_12); padding: var(--spacing_8) var(--spacing_8) var(--spacing_8) var(--spacing_12); }
+
+.mm-root .webui-settings-row-main { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: space-between; gap: var(--spacing_24); }
+
+.mm-root .webui-settings-row.is-disabled { opacity: 0.5; }
+
+.mm-root .webui-settings-row-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: var(--spacing_4); }
+
+.mm-root .webui-settings-row-copy strong { display: flex; min-width: 0; align-items: center; gap: var(--spacing_4); overflow: hidden; color: var(--text_default_primary); font-size: var(--size_14); font-weight: var(--weight_regular); line-height: var(--line_height_20); text-overflow: ellipsis; white-space: nowrap; }
+
+.mm-root .webui-settings-row-copy span { color: var(--text_default_secondary); font-size: var(--size_12); font-weight: var(--weight_regular); line-height: var(--line_height_16); }
+
+.mm-root .webui-settings-row-body { display: flex; width: 100%; min-width: 0; flex-direction: column; }
+
+.mm-root .webui-settings-row-control { display: flex; flex: none; align-items: center; }
+
+.mm-root .webui-settings-divider { display: flex; width: 100%; align-items: center; justify-content: center; padding: 6px var(--spacing_12); }
+
+.mm-root .webui-settings-divider span { display: block; width: 100%; height: 1px; background: var(--border_light); }
+
+/* The section title's help affordance. A real bubble rather than a native
+   * `title`: `title` cannot match the dark bubble with an arrow this hangs
+   * above the glyph — the browser draws its own surface, delays it about a
+   * second, and paints no arrow. The shape itself is not new —
+   * `.webui-signin-credits-tooltip` and `.webui-context-usage-label` already
+   * carry it, and this is another call site against the same object rather
+   * than another design. */
+
+.mm-root .webui-settings-info-hint-anchor { position: relative; display: inline-flex; flex: none; }
+
+/* Reset as a button: a native one brings a border, a background and its own
+   * font, and this control is a 14px circle drawn over the section title. */
+
+.mm-root .webui-settings-info-hint { display: inline-flex; width: 14px; height: 14px; flex: none; align-items: center; justify-content: center; border: 1px solid var(--border_light); border-radius: 50%; background: transparent; padding: 0; color: var(--text_default_tertiary); font-size: 9px; font-style: normal; font-weight: var(--weight_medium); line-height: 1; cursor: help; }
+
+.mm-root .webui-settings-info-hint:hover { border-color: var(--border_accent); color: var(--text_default_secondary); }
+
+.mm-root .webui-settings-info-hint:focus-visible { outline: 2px solid var(--border_accent); outline-offset: 1px; }
+
+/* The bubble's own box: where it sits and how wide it may grow. The shape
+   * — the fill, the radius, the type and the arrow — is the shared tooltip
+   * contract's (`styles/tooltip.css`), which this renders through
+   * `WebuiTooltip`.
+   *
+   * The 250 is antd's `Tooltip` `maxWidth` default, which is not overridden.
+   * `position: absolute` against the anchor, NOT `fixed`: absolute travels
+   * with the section when the panel scrolls, which is what a tooltip attached
+   * to a heading has to do. The shared bubble turns the pointer off for the
+   * same reason the context-usage label does — otherwise the pointer leaving
+   * the glyph toward the bubble drops the hover that is showing it. */
+
+.mm-root .webui-settings-info-hint-bubble { position: absolute; bottom: calc(100% + var(--spacing_8)); left: 50%; z-index: 60; max-width: 250px; padding: var(--spacing_8) var(--spacing_12); transform: translateX(-50%); box-shadow: var(--elevation_lg); line-height: var(--line_height_18); white-space: normal; text-align: left; }
+
+/* The Mini App view (ADR 0020).
+   *
+   * The frame takes the height its host gives it and nothing else: the workspace
+   * tab and the standalone page are both column hosts, and an iframe with no size
+   * of its own collapses to the browser's 300x150 default instead of showing the
+   * page a person came for. `min-height: 0` is what lets the flex item shrink
+   * below its content in both hosts. */
+
+.mm-root .webui-miniapp-view {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: var(--spacing_8);
+    min-height: 0;
+    height: 100%;
+  }
+
+.mm-root .webui-miniapp-view-frame {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bg_grouped_secondary);
+  }
+
+.mm-root .webui-miniapp-view-frame-placeholder {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+  }
+
+/**
+   * The question a page's `ask` is waiting on.
+   *
+   * Above the frame rather than over it: the page's own document is opaque and owned by
+   * another origin, so the panel states what is being asked instead of drawing on it.
+   */
+
+.mm-root .webui-miniapp-approvals {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: var(--spacing_8);
+    padding: var(--spacing_12);
+    border: 1px solid var(--border_light);
+    border-radius: var(--radius_12);
+    background: var(--bg_default_primary);
+  }
+
+.mm-root .webui-miniapp-approvals-question {
+    margin: 0;
+    color: var(--text_default_primary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+
+.mm-root .webui-miniapp-approvals-arguments {
+    overflow: auto;
+    max-height: 120px;
+    margin: 0;
+    padding: var(--spacing_8);
+    border-radius: var(--radius_8);
+    background: var(--bg_grouped_secondary);
+    color: var(--text_default_secondary);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+.mm-root .webui-miniapp-approvals-more {
+    margin: 0;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+  }
+
+.mm-root .webui-miniapp-approvals-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing_8);
+    justify-content: flex-end;
+  }
+
+/**
+   * The same frame, floating over the page.
+   *
+   * Position and size come from the page's own request, so this rule draws only what
+   * those numbers describe: an edge, a shadow, and a stacking level above the panel's
+   * content. No transition — a page moves itself once per pointer move, and an eased box
+   * would trail the pointer that is dragging it.
+   */
+
+.mm-root .webui-miniapp-window-frame {
+    /* Above the workspace panel's expanded tier (70) and below the launcher (150): a
+       floating page is a window over the whole app, not a layer inside the panel that
+       happens to hold its tab. */
+    z-index: 140;
+    border: 1px solid var(--border_heavy);
+    border-radius: var(--radius_12);
+    background: var(--bg_default_primary);
+    box-shadow: var(--shadow_default);
+  }
+
+.mm-root .webui-miniapp-view-state {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    text-align: center;
+    color: var(--text_default_secondary);
+    font-size: var(--size_20);
+    line-height: var(--line_height_28);
+  }
+
+.mm-root .webui-miniapp-view-state .webui-feedback {
+    align-items: center;
+  }
+
+.mm-root .webui-miniapp-view-state .webui-feedback-title {
+    font-size: var(--size_20);
+    line-height: var(--line_height_28);
+  }
+
+.mm-root .webui-miniapp-view-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing_8);
+    margin: 0;
+  }
+
+/* The Mini App's toolbar: what the runtime is doing, the refresh that
+   * reloads the page, the stop that ends the run, and the move to a tab of its
+   * own. One row, so the controls never take height the page needs. */
+
+.mm-root .webui-miniapp-view-move {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--spacing_8);
+  }
+
+.mm-root .webui-miniapp-view-badge {
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_20);
+  }
+
+/* The standalone page: one Mini App and nothing else, so the document is the
+   * host — full viewport, with the session notice (if any) above the frame. */
+
+.mm-root .webui-miniapp-standalone {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100vh;
+    min-height: 0;
+    background: var(--bg_default_scrim);
+  }
+
+.mm-root .webui-miniapp-standalone-notice {
+    margin: 0;
+    padding: var(--spacing_8) var(--spacing_12);
+    border-bottom: 1px solid var(--border_light);
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_20);
+  }
+
+
+/* sessions — moved out of styles/shell.css; rules kept in their original relative order. */
+/* --------------------------------------------------------------- rail rows */
+/* Navigation rows. The row's geometry, its hover fill, the fill of the
+   * row the reader is at and the gap that keeps a filled row from touching the
+   * row beside it are the shared button contract's `selectable-row`
+   * appearance (`styles/button.css`); what is left here is the rail's own
+   * brand pill, which is not a navigation row. The create-task control and
+   * the Design control are two different buttons that share that pill's
+   * appearance, so the pill carries a class of its own and each button keeps
+   * a class of its own: a class named after the create button must never
+   * select the Design button too. */
+.mm-root .webui-brand-pill {
+    box-sizing: border-box;
+    display: flex;
+    width: 100%;
+    height: 48px;
+    align-items: center;
+    gap: var(--spacing_8);
+    border: 1px solid var(--border_status_blue);
+    border-radius: var(--radius_full);
+    background: var(--bg_status_blue);
+    padding: 0 var(--spacing_12);
+    text-align: left;
+  }
+.mm-root .webui-brand-create-button:hover {
+    border-color: var(--border_accent);
+    background: var(--bg_interaction_accent_hover);
+  }
+.mm-root .webui-nav-item.webui-brand-create-button[data-webui-nav-active="true"] {
+    background: var(--bg_status_blue);
+  }
+.mm-root .webui-nav-item.webui-brand-create-button[data-webui-nav-active="true"]:hover {
+    background: var(--bg_interaction_accent_hover);
+  }
+.mm-root .webui-brand-create-button:active { background: var(--bg_interaction_accent_press); }
+.mm-root .webui-brand-create-mascot {
+    width: 56px;
+    height: 39px;
+    object-fit: contain;
+    pointer-events: none;
+  }
+.mm-root .webui-brand-create-mascot {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    right: var(--spacing_8);
+  }
+.mm-root .webui-brand-create-mark { width: 20px; height: 20px; flex: 0 0 20px; }
+.mm-root .webui-brand-create-wordmark {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: baseline;
+    gap: var(--spacing_4);
+    overflow: hidden;
+    color: var(--text_default_primary);
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+.mm-root .webui-brand-create-wordmark > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.mm-root .webui-brand-create-wordmark > span:last-child { color: var(--text_label_accent_default); }
+.mm-root .webui-brand-create-action {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--spacing_4);
+    color: var(--text_label_accent_default);
+    font-size: var(--size_12);
+    font-weight: 500;
+    line-height: var(--line_height_16);
+  }
+.mm-root .webui-brand-create-action > svg { width: 16px; height: 16px; }
+.mm-root .webui-rail-primary-action {
+    position: relative;
+    padding-top: var(--spacing_24);
+  }
+.mm-root .webui-rail-design-action {
+    padding-top: var(--spacing_4);
+    padding-bottom: var(--spacing_12);
+  }
+.mm-root .webui-brand-design-button {
+    position: relative;
+    overflow: hidden;
+    padding-right: var(--spacing_64);
+  }
+.mm-root .webui-brand-design-button:hover {
+    border-color: var(--purple_300);
+  }
+.mm-root .webui-brand-design-wordmark { overflow: visible; }
+.mm-root .webui-brand-design-wordmark > span:last-child { color: var(--text_default_primary); }
+.mm-root .webui-brand-design-mascot {
+    position: absolute;
+    right: 0;
+    bottom: calc(-1 * var(--spacing_8));
+    width: 56px;
+    height: 52px;
+    object-fit: contain;
+    opacity: 0.85;
+    pointer-events: none;
+  }
+.mm-root .webui-rail-navigation-group {
+    border-top: 1px solid var(--border_light);
+    padding-top: var(--spacing_8);
+  }
+.mm-root .webui-rail-group-label {
+    padding: 0 var(--spacing_8) var(--spacing_4);
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+  }
+/* The right-hand end of a rail row: how long ago the session last did
+   * something, and a spinner while a turn holds it. The runtime runs sessions
+   * in parallel, so without this a task that finished in the background is
+   * indistinguishable from one that never ran.
+   *
+   * The spinner reuses the signin claim keyframes rather than declaring its
+   * own. Same rotation, and a second copy would be a second thing to keep in
+   * step when the timing changes. */
+.mm-root .webui-rail-session-meta {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--spacing_4);
+    /* The type scale, not a size of its own: 11px was off the scale, and a
+     * rail whose meta text is set apart from the scale drifts from the rest
+     * of the shell the first time the scale moves. */
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+    color: var(--text_default_tertiary);
+  }
+/* The home rail is project-first. A project row uses the same quiet
+   * navigation treatment as the fixed rows, but keeps the folder glyph and
+   * label aligned as one navigation target. */
+.mm-root .webui-project-row,
+.mm-root .webui-pinned-session-row,
+.mm-root .webui-pinned-agent-row,
+.mm-root .webui-project-session-row,
+.mm-root .webui-project-child-session-row { position: relative; min-width: 0; }
+.mm-root .webui-project-row { display: flex; }
+.mm-root .webui-pinned-session-row {
+    display: flex;
+    min-height: 36px;
+    align-items: center;
+    border-radius: var(--radius_8);
+  }
+.mm-root .webui-pinned-agent-row {
+    display: flex;
+    min-height: 36px;
+    align-items: center;
+    border-radius: var(--radius_8);
+  }
+.mm-root .webui-pinned-session-row:hover,
+.mm-root .webui-pinned-session-row[data-webui-session-active="true"],
+.mm-root .webui-pinned-agent-row:hover,
+.mm-root .webui-pinned-agent-row[data-webui-agent-active="true"] {
+    background-color: var(--bg_interaction_tertiary_hover);
+  }
+.mm-root .webui-pinned-session-card {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    height: 36px;
+    align-items: center;
+    gap: var(--spacing_12);
+    border-radius: var(--radius_8);
+    padding: 0 var(--spacing_8);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+.mm-root .webui-pinned-session-card > span:first-of-type {
+    padding-right: 0;
+  }
+.mm-root .webui-pinned-agent-card {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    height: 36px;
+    align-items: center;
+    gap: var(--spacing_8);
+    border-radius: var(--radius_8);
+    padding: 0 var(--spacing_8);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+    text-align: left;
+  }
+.mm-root .webui-pinned-session-card,
+.mm-root .webui-pinned-agent-card,
+.mm-root .webui-project-session-card,
+.mm-root .webui-project-child-session-card {
+    color: var(--text_default_primary);
+  }
+.mm-root .webui-project-session-row:hover .webui-project-session-card,
+.mm-root .webui-project-child-session-row:hover .webui-project-child-session-card,
+.mm-root .webui-pinned-session-card:hover,
+.mm-root .webui-pinned-session-row:hover .webui-pinned-session-card,
+.mm-root .webui-pinned-agent-card:hover,
+.mm-root .webui-pinned-agent-row:hover .webui-pinned-agent-card {
+    color: var(--text_label_tertiary_hover);
+  }
+.mm-root .webui-pinned-session-row:hover .webui-pinned-session-card > span:first-of-type {
+    /* Reserve the row actions with padding, not clip-path: a clip cuts the
+     * text away outright, so a title narrower than the reserve (88px) was
+     * erased entirely and only the floating buttons were left. */
+    padding-right: 88px;
+  }
+.mm-root .webui-pinned-agent-row:hover .webui-pinned-agent-name {
+    padding-right: 60px;
+  }
+.mm-root .webui-project-section-content { min-width: 0; }
+.mm-root .webui-project-section-content-inner { min-height: 0; overflow: hidden; }
+/* The base layer sets `scrollbar-gutter: stable` on every div/ul/section,
+   * so each of these nested rail containers reserved a 17px scrollbar slot.
+   * Five levels of nesting ate 85px and squeezed the session list down to
+   * 123px — narrower than the three inline row actions (90px), which left
+   * the session name nowhere to go. These levels never scroll, so the slot
+   * is pure loss; opt out the way the plugin and transcript panels do. */
+.mm-root .webui-disclosure-content,
+.mm-root .webui-project-section-content,
+.mm-root .webui-project-section-content-inner {
+    scrollbar-gutter: auto;
+  }
+.mm-root [data-webui-pinned-sessions="true"] { margin-bottom: var(--spacing_4); }
+/* The section header is a full-width disclosure row, so its label belongs at
+   * the start of the row. The shared button base centres its content, and
+   * `text-align` alone cannot undo that — the label and the chevron are flex
+   * items, so the distribution is what places them. */
+.mm-root .webui-project-section-toggle {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--spacing_8);
+    padding: 0 var(--spacing_8);
+    text-align: left;
+    /* The two section headers name groups the same way the 工作区 label above
+     * them does, so they are set at that label's size and the chevron scales
+     * with the text. Only the header text and its glyph follow that size: the
+     * row's own height and every row it discloses keep theirs. */
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+  }
+.mm-root .webui-project-section-toggle > svg {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 12px;
+  }
+.mm-root .webui-project-section-toggle[data-webui-rail-section-id="projects"] {
+    margin-top: var(--spacing_8);
+  }
+.mm-root .webui-project-section-header {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--spacing_4);
+  }
+.mm-root .webui-project-section-header .webui-project-section-toggle {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+  }
+.mm-root .webui-project-sections {
+    margin-top: var(--spacing_4);
+    border-top: 1px solid var(--border_light);
+    padding-top: var(--spacing_8);
+  }
+.mm-root .webui-project-list-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing_8);
+    padding: var(--spacing_8) 0;
+  }
+.mm-root .webui-pinned-session-card:focus-visible {
+    outline: 2px solid var(--border_accent);
+    outline-offset: 1px;
+  }
+.mm-root .webui-project-session-row {
+    z-index: 1;
+    display: flex;
+    min-height: 30px;
+    align-items: center;
+    border-radius: var(--radius_8);
+  }
+.mm-root .webui-project-session-row:hover,
+.mm-root .webui-project-session-row[data-webui-session-active="true"] {
+    background-color: var(--bg_interaction_tertiary_hover);
+  }
+.mm-root .webui-project-card {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    gap: var(--spacing_12);
+    padding: 0 68px 0 var(--spacing_8);
+  }
+.mm-root .webui-project-folder-icon {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    color: inherit;
+  }
+.mm-root .webui-project-row-actions,
+.mm-root .webui-session-row-actions {
+    position: absolute;
+    top: 50%;
+    right: 2px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    transform: translateY(-50%);
+    opacity: 0;
+    pointer-events: none;
+  }
+.mm-root .webui-project-row:hover .webui-project-row-actions,
+.mm-root .webui-pinned-session-row:hover .webui-session-row-actions,
+.mm-root .webui-pinned-agent-row:hover .webui-session-row-actions,
+.mm-root .webui-project-session-row:hover .webui-session-row-actions,
+.mm-root .webui-project-child-session-row:hover .webui-session-row-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+.mm-root .webui-pinned-session-row:hover .webui-rail-spinner,
+.mm-root .webui-project-session-row:hover .webui-rail-spinner,
+.mm-root .webui-project-child-session-row:hover .webui-rail-spinner {
+    visibility: hidden;
+  }
+.mm-root .webui-project-session-list {
+    padding: 1px 0 var(--spacing_4) 2px;
+  }
+.mm-root .webui-project-session-more {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    padding: 0 10px 0 32px;
+    text-align: left;
+  }
+.mm-root .webui-session-leading-marker {
+    display: flex;
+    /* The disclosure inside it is a 24px target; an 18px column clipped the one
+       place a session row is opened from. */
+    width: 24px;
+    height: 30px;
+    flex: 0 0 24px;
+    align-items: center;
+    justify-content: center;
+    color: var(--icon_default_tertiary);
+  }
+.mm-root .webui-session-leading-line {
+    display: block;
+    height: 30px;
+    border-left: 0.5px solid var(--border_default);
+  }
+.mm-root .webui-session-disclosure {
+    display: flex;
+    /* 24px is the smallest target a pointer may be asked to hit (WCAG 2.2 AA);
+       18px was below it in the one place a session row is opened from. */
+    width: 24px;
+    height: 30px;
+    min-width: 24px;
+    min-height: 24px;
+    flex: 0 0 24px;
+    /* The row it opens sits directly beside it; the margin is the space the
+       target rule asks for when two targets touch. */
+    margin-right: var(--spacing_2);
+    align-items: center;
+    justify-content: center;
+  }
+.mm-root .webui-project-session-card,
+.mm-root .webui-project-child-session-card {
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+  }
+.mm-root .webui-project-session-card {
+    display: flex;
+    width: auto;
+    min-width: 0;
+    flex: 1;
+    height: 30px;
+    align-items: center;
+    gap: var(--spacing_4);
+    border-radius: var(--radius_8);
+    padding: 0 var(--spacing_8);
+  }
+.mm-root .webui-project-session-card > span:first-child {
+    padding-right: 0;
+  }
+.mm-root .webui-project-session-row:hover .webui-project-session-card > span:first-child {
+    /* Reserve the row actions with padding, not clip-path: a clip cuts the
+     * text away outright, so a title narrower than the reserve (88px) was
+     * erased entirely and only the floating buttons were left. */
+    padding-right: 88px;
+  }
+.mm-root .webui-pinned-session-row:hover .webui-rail-session-meta,
+.mm-root .webui-project-session-row:hover .webui-rail-session-meta,
+.mm-root .webui-project-child-session-row:hover .webui-rail-session-meta {
+    display: none;
+  }
+/* Subagent rows retain the nested-session geometry: a compact
+   * 30px row, 2px spacing between siblings, and a 34px leading indent that
+   * makes the parent/child relationship visible without changing the data
+   * projection. */
+.mm-root .webui-project-child-session-list {
+    padding-top: 1px;
+  }
+.mm-root .webui-project-child-session-card {
+    display: flex;
+    width: 100%;
+    height: 30px;
+    align-items: center;
+    gap: var(--spacing_8);
+    border-radius: var(--radius_8);
+    padding-left: 34px;
+    padding-right: var(--spacing_8);
+    text-align: left;
+  }
+.mm-root .webui-project-child-session-title {
+    padding-right: 0;
+  }
+.mm-root .webui-project-child-session-row:hover .webui-project-child-session-title {
+    /* Reserve the row action with padding, not clip-path: a clip cuts the
+     * text away outright instead of letting it end in an ellipsis. */
+    padding-right: 28px;
+  }
+.mm-root .webui-project-child-session-card:hover,
+.mm-root .webui-project-child-session-row:hover .webui-project-child-session-card,
+.mm-root .webui-project-child-session-card[data-webui-session-active="true"] {
+    background-color: var(--bg_interaction_tertiary_hover);
+  }
+/* ---------------------------------------------------------------- composer */
+.mm-root .webui-project-empty {
+    display: flex;
+    min-height: 36px;
+    align-items: center;
+    gap: var(--spacing_8);
+    margin: 0 var(--spacing_2);
+    border-radius: var(--radius_8);
+    padding: 0 var(--spacing_8);
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+  }
+.mm-root .webui-project-empty > svg {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    color: var(--icon_default_tertiary);
+  }
+/* Touch and other non-hover pointers cannot discover row actions by
+   * hovering: keep them visible, reserve the title's room for them so a long
+   * name never runs under the buttons, and drop the trailing metadata that
+   * would otherwise share the same edge. Keyboard focus keeps the actions
+   * visible on hover-capable pointers through the rules above. */
+@media (hover: none), (pointer: coarse) {
+    .mm-root .webui-project-row-actions,
+.mm-root .webui-session-row-actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .mm-root .webui-pinned-session-row .webui-pinned-session-card > span:first-of-type {
+      padding-right: 88px;
+    }
+    .mm-root .webui-pinned-agent-row .webui-pinned-agent-name {
+      padding-right: 60px;
+    }
+    .mm-root .webui-project-session-row .webui-project-session-card > span:first-child {
+      padding-right: 88px;
+    }
+    .mm-root .webui-project-child-session-row .webui-project-child-session-title {
+      padding-right: 28px;
+    }
+    .mm-root .webui-pinned-session-row .webui-rail-session-meta,
+.mm-root .webui-project-session-row .webui-rail-session-meta,
+.mm-root .webui-project-child-session-row .webui-rail-session-meta {
+      display: none;
+    }
+  }
+
+/* composer — moved out of styles/shell.css; rules kept in their original relative order. */
+/* The floating composer card. Same layer as `.webui-card`, at the 20px
+   * radius, with the shadow added from `sm` upward. Same reason
+   * as `.webui-hero-avatar` for living here instead of in the markup.
+   *
+   * The card is a size container: the toolbar's own form follows the width of
+   * the card it is in, not the width of the window (ADR 0025). */
+.mm-root .webui-composer-card {
+    position: relative;
+    min-width: 0;
+    box-shadow: 0 0 10px 0 var(--shadow_default);
+  }
+/* The goal / plan mode pill's leading glyph.
+   *
+   * At rest it is the mode's own mark — that is what tells the reader which
+   * mode is running. While the pointer is over the pill, or it holds keyboard
+   * focus, it becomes the close mark, because leaving the mode is the pill's
+   * only action. Both glyphs share one 18px grid cell: swapping them cannot
+   * move the label, and the pill keeps its size under the pointer. */
+.mm-root .webui-composer-mode-pill-glyph {
+    display: grid;
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    place-items: center;
+  }
+.mm-root .webui-composer-mode-pill {
+    flex: none;
+    white-space: nowrap;
+  }
+.mm-root .webui-composer-mode-pill-glyph > svg { grid-area: 1 / 1; }
+.mm-root .webui-composer-mode-pill-close { display: none; }
+.mm-root .webui-composer-mode-pill:hover .webui-composer-mode-pill-close,
+.mm-root .webui-composer-mode-pill:focus-visible .webui-composer-mode-pill-close { display: block; }
+.mm-root .webui-composer-mode-pill:hover .webui-composer-mode-pill-mark,
+.mm-root .webui-composer-mode-pill:focus-visible .webui-composer-mode-pill-mark { display: none; }
+.mm-root .webui-composer-mascot {
+    position: absolute;
+    z-index: 1;
+    bottom: 100%;
+    right: var(--spacing_24);
+    width: var(--webui-composer-mascot-width, 100px);
+    height: auto;
+    pointer-events: none;
+    user-select: none;
+  }
+/*
+   * The composer's toolbar.
+   *
+   * One row, always.
+   *
+   * The toolbar used to wrap, and whether it wrapped was decided by a
+   * threshold that had nothing to do with what the row needed. At 1024px the
+   * composer's card was 406px — enough for every control — and the model
+   * button and the permission control still ended up on two lines, because
+   * 406px was under a limit set at 419px. The limit was the column's width
+   * wearing the row's clothes.
+   *
+   * The row cannot wrap now. A control that does not fit gives up its text
+   * instead: the model name becomes an icon, and the permission label becomes
+   * a shield (ADR 0025).
+   */
+.mm-root [data-webui-composer-toolbar] {
+    min-width: 0;
+    flex-wrap: nowrap;
+  }
+.mm-root [data-webui-composer-toolbar] > * {
+    min-width: 0;
+  }
+.mm-root .webui-composer-toolbar-actions {
+    min-width: 0;
+    max-width: 100%;
+    /* The cluster sits at the right of the toolbar. */
+    margin-left: auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: var(--spacing_6);
+  }
+.mm-root [data-webui-composer-toolbar] > .webui-dropdown {
+    flex: none;
+  }
+.mm-root .webui-composer-toolbar-actions > [data-webui-composer-submit],
+.mm-root .webui-composer-toolbar-actions > [data-webui-composer-stop] {
+    flex: none;
+  }
+/* Reserve space for the model name before shrinking it to a source icon. */
+/* The surface — the background, the border, the radius, the shadow and the
+   * motion — belongs to the shared dropdown layer. What is left here is the
+   * content's own box. The mention list is still the composer's own surface
+   * (it hangs off the caret, not off a trigger), so it keeps its own. */
+.mm-root .webui-composer-menu,
+.mm-root .webui-composer-mention-menu {
+    min-width: 220px;
+    max-width: min(360px, calc(100vw - 32px));
+    padding: var(--spacing_6);
+  }
+/* The `+` trigger's wrap: the button plus the panel it opens. It is the
+   * positioning context for `.webui-composer-menu` and the container the
+   * outside-close test uses, so both anchoring and dismissal follow the button
+   * rather than the composer region. */
+.mm-root .webui-composer-add-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+/* Anchored to the `+` button's wrap, so the panel always clears it. The old
+   * `bottom: 56px` was measured from the composer region instead, which made
+   * the panel grow over the `+` and the permission pill as soon as anything
+   * below the card changed height. */
+.mm-root .webui-composer-menu {
+    max-height: min(420px, calc(100dvh - 112px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+/* Keep the root menu mounted beside its active flyout, matching the
+   * hover navigation. The stack is also the shared pointer/focus surface, so
+   * moving between the root and submenu does not collapse the flyout. */
+/* The stack is the dropdown's popup: the shared layer places it against the
+   * `+` button and gives it the surface and the motion.
+   *
+   * It declares NO position of its own. The shared layer's `position: fixed`
+   * is what puts it on screen: a `position: relative` here would win the
+   * cascade over the shared rule, and the popup would then be laid out in the
+   * page flow — at the bottom of the document, a viewport-height below where
+   * the reader is looking — with the shared placement's `top`/`left` added to
+   * it as an offset. The panel was there all along, off screen. */
+.mm-root .webui-composer-menu-stack {
+    width: max-content;
+  }
+.mm-root .webui-composer-menu-stack > .webui-composer-menu[data-webui-composer-menu="root"] {
+    position: relative;
+    inset: auto;
+    max-height: min(420px, calc(100dvh - 112px));
+    width: max-content;
+  }
+/* The flyout is pinned with `top: 0`. A `max-height` instead of a second
+   * offset let a long skill list grow past the stack and off the viewport, so
+   * the trailing rows were unreachable; `top`+`bottom: 0` pins both ends to the
+   * stack, whose height is the root menu's. */
+.mm-root .webui-composer-menu-stack > .webui-composer-menu[data-webui-composer-submenu] {
+    position: absolute;
+    top: 0;
+    right: auto;
+    bottom: 0;
+    left: calc(100% + var(--spacing_4));
+    width: max-content;
+    min-width: 240px;
+    max-width: min(320px, calc(100vw - 244px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+@media (max-width: 600px) {
+    .mm-root .webui-composer-menu-stack {
+      max-width: calc(100vw - 24px);
+    }
+
+    .mm-root .webui-composer-menu-stack > .webui-composer-menu[data-webui-composer-submenu] {
+      top: calc(100% - 1px);
+      right: auto;
+      bottom: auto;
+      left: 0;
+      max-height: min(320px, calc(100dvh - 180px));
+      min-width: 220px;
+      max-width: min(360px, calc(100vw - 32px));
+    }
+  }
+/* The row itself is the shared menu-item contract (styles/menu-item.css).
+   * What is left here is the composer's own arrangement: its menus are roomier
+   * than a context menu's, so the rows are taller, the gap is wider and the
+   * padding is deeper. */
+.mm-root .webui-composer-menu-item {
+    min-height: 38px;
+    gap: 10px;
+    padding: var(--spacing_8) 10px;
+    border-radius: 9px;
+  }
+/* The mention list is not a menu — its rows are options in a listbox, so it
+   * is the composer's own row rather than the shared menu row. */
+.mm-root .webui-composer-mention-option {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 10px;
+  }
+.mm-root .webui-composer-menu-back {
+    font-weight: 600;
+  }
+.mm-root .webui-composer-menu-empty {
+    padding: 10px;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+  }
+.mm-root .webui-composer-permission-wrap {
+    position: relative;
+    flex: 0 0 auto;
+  }
+.mm-root .webui-composer-permission-button:hover:not(:disabled) {
+    background: var(--bg_grouped_tertiary);
+    color: var(--text_default_primary);
+  }
+/* `完全访问权限` is the one mode whose own row is orange in the popover, so
+   * the trigger matches it: the label, the glyph and the chevron all take the
+   * warning ramp. Without this the trigger would be the only place the selected
+   * mode is not signalled. Only the colour is overridden — the base rule
+   * already supplies the transparent rest state and the grouped hover fill. The
+   * explicit `:hover` is required, not redundant: the base hover selector
+   * outranks a bare modifier class. */
+.mm-root .webui-composer-permission-button.webui-composer-permission-button--warning {
+    padding-right: var(--spacing_4);
+    color: var(--text_status_warning);
+  }
+.mm-root .webui-composer-permission-button--warning .webui-composer-permission-label {
+    color: var(--text_status_warning);
+  }
+.mm-root .webui-composer-permission-button--warning .webui-composer-permission-icon {
+    color: var(--icon_status_warning);
+  }
+.mm-root .webui-composer-permission-button.webui-composer-permission-button--warning:hover:not(:disabled) {
+    color: var(--text_status_warning);
+  }
+.mm-root .webui-composer-permission-button--warning .webui-composer-permission-chevron {
+    color: var(--icon_status_warning);
+  }
+.mm-root .webui-composer-permission-icon {
+    display: block;
+    width: var(--size_16);
+    height: var(--size_16);
+    flex: 0 0 var(--size_16);
+  }
+.mm-root .webui-composer-permission-chevron {
+    display: block;
+    width: var(--size_12);
+    height: var(--size_12);
+    flex: 0 0 var(--size_12);
+    margin-left: var(--spacing_2);
+    color: var(--icon_default_tertiary);
+  }
+/* The popover is a question plus three answers: a header row, then one
+   * two-line row per mode. These rows carry their own button reset rather than
+   * joining the single-line `.webui-composer-menu button` rule above — that
+   * rule's `min-height: 38px` and centred alignment are the wrong shape for a
+   * stacked label, and its compound selector would outrank a single class
+   * anyway. Only the selected full-access row uses the warning color; the
+   * other selected modes keep the normal text color. */
+.mm-root .webui-composer-permission-menu {
+    /* The minimum is a preferred width, not a floor the viewport has to
+     * accommodate: at 320px the old floor won over the max-width and pushed
+     * the menu out of the screen. */
+    min-width: min(320px, calc(100vw - 32px));
+    max-width: min(360px, calc(100vw - 32px));
+    max-height: min(420px, calc(100dvh - 16px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--spacing_6);
+  }
+.mm-root .webui-composer-permission-option {
+    display: flex;
+    width: 100%;
+    align-items: flex-start;
+    gap: var(--spacing_12);
+    padding: var(--spacing_8);
+    border: 0;
+    border-radius: var(--radius_8);
+    background: transparent;
+    color: var(--text_default_primary);
+    text-align: left;
+    cursor: pointer;
+  }
+.mm-root .webui-composer-permission-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--spacing_12);
+    padding: var(--spacing_4) var(--spacing_8) var(--spacing_8);
+  }
+.mm-root .webui-composer-permission-question {
+    min-width: 0;
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_18);
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-composer-permission-learn-more {
+    flex: 0 0 auto;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_18);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    white-space: nowrap;
+  }
+.mm-root .webui-composer-permission-learn-more:hover {
+    color: var(--text_default_secondary);
+  }
+.mm-root .webui-composer-permission-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: var(--spacing_2);
+  }
+.mm-root .webui-composer-permission-label {
+    color: var(--text_default_primary);
+    font-size: var(--size_14);
+    font-weight: var(--weight_medium);
+    line-height: var(--line_height_20);
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-composer-permission-description {
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_18);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-composer-permission-check {
+    width: var(--size_16);
+    height: var(--size_16);
+    flex: 0 0 var(--size_16);
+    align-self: center;
+  }
+.mm-root .webui-composer-permission-option[data-permission-mode="bypassPermissions"][aria-checked="true"] .webui-composer-permission-icon,
+.mm-root .webui-composer-permission-option[data-permission-mode="bypassPermissions"][aria-checked="true"] .webui-composer-permission-label,
+.mm-root .webui-composer-permission-option[data-permission-mode="bypassPermissions"][aria-checked="true"] .webui-composer-permission-description,
+.mm-root .webui-composer-permission-option[data-permission-mode="bypassPermissions"][aria-checked="true"] .webui-composer-permission-check {
+    color: var(--text_status_warning);
+  }
+/* The mention list is a dropdown now: the shared layer places it against
+   * the composer's input box and gives it the surface and the motion, so what
+   * is left here is only the list's own box. */
+.mm-root .webui-composer-mention-menu {
+    width: min(360px, calc(100vw - 32px));
+    max-height: 320px;
+    overflow-y: auto;
+  }
+.mm-root .webui-composer-mention-section {
+    padding: 8px 10px 4px;
+    color: var(--text_default_tertiary);
+    font-size: 11px;
+  }
+.mm-root .webui-composer-mention-option {
+    align-items: center;
+    flex-direction: row;
+    gap: var(--spacing_8);
+  }
+.mm-root .webui-composer-mention-icon {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    color: var(--icon_default_secondary);
+  }
+.mm-root .webui-composer-mention-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--spacing_2);
+  }
+.mm-root .webui-composer-mention-option small {
+    overflow: hidden;
+    max-width: 100%;
+    color: var(--text_default_tertiary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+.mm-root .webui-composer-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    order: -1;
+    padding: 4px 4px 10px;
+  }
+.mm-root .webui-composer-attachment {
+    position: relative;
+    display: flex;
+    width: 116px;
+    min-height: 96px;
+    flex-direction: column;
+    gap: 5px;
+    overflow: hidden;
+    padding: var(--spacing_8);
+    border-radius: 14px;
+    background: var(--bg_grouped_tertiary);
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+  }
+.mm-root .webui-composer-attachment.is-image {
+    padding: 0;
+  }
+.mm-root .webui-composer-attachment img {
+    width: 100%;
+    height: 76px;
+    object-fit: cover;
+  }
+.mm-root .webui-composer-attachment-type {
+    display: grid;
+    height: 46px;
+    place-items: center;
+    border-radius: var(--radius_8);
+    background: var(--bg_default_primary);
+    color: var(--text_default_accent);
+  }
+.mm-root .webui-composer-attachment-name {
+    overflow: hidden;
+    padding: 0 var(--spacing_8);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+.mm-root .webui-composer-attachment-remove {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+  }
+.mm-root .webui-composer-attachment-loading {
+    align-self: center;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+  }
+.mm-root .webui-composer-url-reference {
+    display: inline-flex;
+    max-width: min(420px, 100%);
+    min-height: 32px;
+    align-items: center;
+    gap: var(--spacing_6);
+    padding: 0 6px 0 10px;
+    border-radius: 10px;
+    background: var(--bg_grouped_tertiary);
+    color: var(--text_default_secondary);
+  }
+.mm-root .webui-composer-url-reference .webui-control {
+    width: 300px;
+    max-width: min(300px, calc(100vw - 112px));
+  }
+/* Only the model selector needs a positioning context here. The workspace
+   * menu is `position: absolute` in the composer shell, and it was in that
+   * original order too: this grouped rule sat *before* the absolute one, so the
+   * relative declaration never applied to the workspace menu. After the split
+   * the two rules ended up in different files and the compiled stylesheet put this one last,
+   * which made `relative` win and pushed the panel into the document flow —
+   * the home composer grew by the panel's height. Dropping the selector keeps
+   * the effective result the split was supposed to preserve. */
+.mm-root .webui-model-selector {
+    position: relative;
+    width: auto;
+    max-width: 100%;
+    min-width: 0;
+    flex: 0 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--spacing_6);
+  }
+/* Slash palette rows use an icon, bold title, dim
+     description pattern. The leading icon is the command glyph; the trailing
+     "/name" suffix is dim and shows the literal slash form. */
+.mm-root .webui-command-option {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: var(--spacing_12);
+  }
+.mm-root .webui-command-option-icon {
+    flex-shrink: 0;
+  }
+/* Label column. The label is the skill/command name and the user's first
+     anchor — it must always render fully. It takes its natural width up to
+     a sensible cap so a long name like `docker-container-ops` never
+     collapses to `d...`. A `max-w-[50%]` here fights
+     the description's `flex-1` and crushes long skill names; pin the label
+     to its content + a 220px ceiling so descriptions can wrap or shrink
+     instead. */
+.mm-root .webui-command-option-label {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 220px;
+    min-width: 0;
+    font-weight: 500;
+    color: var(--text_default_primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+/* Description column. Takes whatever horizontal space the label leaves,
+     dim text, single line with ellipsis. `min-width: 0` is what lets the
+     flex item shrink below its content size instead of overflowing. */
+.mm-root .webui-command-option-description {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--text_default_tertiary);
+    font-weight: var(--weight_regular);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+/* Section header inside the popover. A small dim
+     divider separates the default section from the skills section; this rule
+     gives it a fixed slot above the first skill row, with the same
+     type-size + line-height the rest of the popover has. */
+.mm-root .webui-command-section-header {
+    padding: var(--spacing_8) var(--spacing_12) var(--spacing_4);
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+    font-weight: var(--weight_regular);
+  }
+/* Inert palette rows render with the same shape as live rows (1:1)
+     but show as unavailable: muted icon, dimmer label/description, no hover
+     tint, and a not-allowed cursor so the user can tell the row is unavailable.
+     The harness port wires the supported commands
+     (compact, new); unsupported entries wait for the matching feature. The
+     selected highlight stays so keyboard navigation is still legible. */
+.mm-root .webui-command-option[data-webui-command-option-inert="true"] {
+    cursor: not-allowed;
+  }
+.mm-root .webui-command-option[data-webui-command-option-inert="true"]:hover {
+    background-color: transparent;
+  }
+.mm-root .webui-command-option[data-webui-command-option-inert="true"]
+    .webui-command-option-icon,
+.mm-root .webui-command-option[data-webui-command-option-inert="true"]
+    .webui-command-option-label,
+.mm-root .webui-command-option[data-webui-command-option-inert="true"]
+    .webui-command-option-description {
+    color: var(--text_default_tertiary);
+    opacity: 0.55;
+  }
+/* Layout for the project menu's recent directories and commands. */
+.mm-root .webui-workspace-picker-menu {
+    display: flex;
+    min-width: 220px;
+    max-width: 320px;
+    max-height: 320px;
+    flex-direction: column;
+    overflow-y: auto;
+    gap: var(--spacing_2);
+    padding: var(--spacing_8);
+  }
+.mm-root .webui-workspace-menu-header {
+    padding: var(--spacing_4) var(--spacing_12) var(--spacing_6);
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+  }
+.mm-root .webui-workspace-option {
+    width: 100%;
+    min-height: 40px;
+    justify-content: flex-start;
+    gap: var(--spacing_8);
+    border-radius: var(--radius_8);
+    padding: 0 var(--spacing_12);
+    text-align: left;
+  }
+.mm-root .webui-workspace-menu-separator {
+    height: 1px;
+    flex: 0 0 auto;
+    margin: var(--spacing_4) var(--spacing_8);
+    background: var(--border_default);
+  }
+/* The command palette is a dropdown now: the shared layer places it against
+   * the composer's input box and gives it the surface and the motion. Which
+   * side it opens on is the placement rule's own decision — it is made from
+   * the panel's measured height and the viewport, because those are the two
+   * numbers that say whether it fits. What is left here is the list's own box. */
+.mm-root .webui-command-menu {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: var(--spacing_4);
+    max-height: 320px;
+  }
+/* The composer's own size for the shared icon-button contract
+     (styles/button.css): a 28px square rather than the contract's 26px.
+     The contract owns the surface, the states and the name; the size is this
+     surface's own. */
+.mm-root .webui-composer-add-button {
+    width: 28px;
+    height: 28px;
+  }
+/* The composer field sits inside the card rather than on the surface: no
+   * border of its own, no resize handle, and a floor so the card keeps its
+   * height while the field is empty. The shared field contract owns the resting
+   * appearance and the placeholder, so these rules name this surface's class and
+   * nothing else. */
+.mm-root .webui-composer-input {
+    width: 100%;
+    min-height: 56px;
+    border: 0;
+    border-radius: var(--radius_20);
+    background-color: transparent;
+    color: var(--text_default_primary);
+    padding: var(--spacing_12) var(--spacing_16);
+    line-height: var(--line_height_22);
+    resize: none;
+    outline: none;
+  }
+/* The composer is already framed by its card; do not add the generic blue
+   * input focus ring around the message field. Keep focus styling on the
+   * send/action controls where it remains useful. */
+.mm-root .webui-composer-input:focus,
+.mm-root .webui-composer-input:focus-visible {
+    border: 0;
+    outline: none;
+    box-shadow: none;
+  }
+/* Inline next-message suggestion, over the empty field at the same padding
+   * and line height. The text is non-interactive so a click lands on the
+   * textarea behind it; only the "Tab 填入" hint is a button. */
+.mm-root .webui-composer-prompt-suggestion {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    padding: var(--spacing_12) var(--spacing_16);
+    overflow: hidden;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_22);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    user-select: none;
+  }
+.mm-root .webui-composer-prompt-suggestion-text {
+    color: inherit;
+  }
+.mm-root .webui-composer-prompt-suggestion-hint {
+    display: inline-block;
+    margin-inline-start: 6px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 6px;
+    color: inherit;
+    font: inherit;
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+    white-space: nowrap;
+    vertical-align: 1px;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+/* The composer stays in the bottom zone while the transcript owns the
+   * complete message list, including the active turn. */
+.mm-root .webui-session-layout .webui-session-composer {
+    display: contents;
+  }
+/* The composer overlays the bottom of the session reading column. Its
+   * measured height is exported by SessionComposer and consumed by the
+   * explicit spacer at the end of the shared message viewport. */
+.mm-root .webui-session-layout .webui-session-composer-overlay {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* 60, not 20, and not for the transcript: because this is a POSITIONED
+     * element with a z-index it is a STACKING CONTEXT, so everything the
+     * composer opens is ranked inside it and can never outrank the rail's
+     * z-50 outside it — however high its own z-index says. The context-usage
+     * panel is what exposed that: it is 480px wide and right-aligned to a ring
+     * near the middle of the column, so it reaches left over the rail, and at
+     * 20 the rail painted straight over its heading, its figures and the label
+     * of every plan meter. Raising the panel to 1000 changed nothing, which is
+     * the signature of a trapped context rather than a missing one.
+     *
+     * 60 is the next layer up that the sheet already uses, and it changes
+     * nothing where the two do not overlap — which is everywhere except a panel
+     * the composer deliberately grew over the rail. */
+    z-index: 60;
+    padding: 0 24px 16px;
+    background: linear-gradient(
+      to top,
+      var(--bg_default_primary) 0%,
+      var(--bg_default_primary) 60%,
+      rgb(0 0 0 / 0%) 100%
+    );
+    pointer-events: none;
+  }
+.mm-root .webui-session-layout .webui-session-composer-overlay > * {
+    pointer-events: auto;
+    width: 100%;
+    max-width: 768px;
+    margin-right: auto;
+    margin-left: auto;
+  }
+.mm-root .webui-session-layout
+    .webui-session-composer-overlay
+    > *
+    .message-input-home-container {
+    gap: 0;
+    padding-bottom: 0;
+  }
+.mm-root .webui-session-layout .webui-goal-composer-panel .message-input-home-container {
+    border-radius: 0;
+    background: transparent;
+  }
+.mm-root .webui-session-layout .webui-goal-composer-panel .webui-composer-card {
+    box-shadow: 0 0 20px 0 var(--shadow_default);
+  }
+.mm-root .webui-queue-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+.mm-root .webui-queue-model-label {
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+.mm-root .webui-send-stop-square {
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    background: #fff;
+  }
+
+/* transcript — feature stylesheet; rules rely on their relative order. */
+.mm-root .webui-context-usage-anchor { position: relative; display: inline-flex; flex: 0 0 auto; align-items: center; }
+.mm-root .webui-context-usage-trigger { display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: transparent; color: var(--icon_default_tertiary); }
+.mm-root .webui-context-usage-trigger:hover,
+.mm-root .webui-context-usage-trigger[aria-expanded="true"] { background: var(--bg_interaction_tertiary_hover); color: var(--icon_default_secondary); }
+.mm-root .webui-context-usage-trigger svg { display: block; width: 18px; height: 18px; transform: rotate(-90deg); }
+/* Hover label: the ring's NAME, and the whole of what hovering produces.
+   * The dark bubble with an arrow is the shell's existing tooltip shape (see
+   * `.webui-signin-credits-tooltip`), reused rather than re-invented so a
+   * tooltip here and a tooltip there are the same object.
+   *
+   * `left: 50%` with a translate centres the bubble on the ring; the popover
+   * below is right-anchored, because a 480px panel centred on a 28px control
+   * would hang off the left edge of a narrow window.
+   *
+   * The 220 is a ceiling nothing reaches: `white-space: nowrap` below means the
+   * text never wraps, `width: max-content` sizes the box to the unwrapped run,
+   * and there is no `overflow: hidden` to clip it, so this label can only
+   * overflow its own max-width rather than being shaped by it. It is left at
+   * 220 because changing an inert number would only hide where it came from.
+   * The live width on this shape is the 250 on
+   * `.webui-settings-info-hint-bubble` and `.webui-signin-credits-tooltip`,
+   * which is antd's `Tooltip` `maxWidth`. */
+.mm-root .webui-context-usage-label { position: absolute; bottom: calc(100% + 8px); left: 50%; z-index: 60; max-width: 220px; padding: 4px 8px; transform: translateX(-50%); line-height: var(--line_height_16); white-space: nowrap; }
+.mm-root .webui-context-usage-track,
+.mm-root .webui-context-usage-value { fill: none; stroke-width: 2; }
+.mm-root .webui-context-usage-track { stroke: var(--border_light); }
+.mm-root .webui-context-usage-value { stroke: var(--text_default_accent); stroke-linecap: round; }
+/* The panel is a dropdown now: the shared layer places it against the ring
+   * in viewport coordinates and gives it the surface and the motion, so this
+   * rule says only what the panel itself needs. What it must NOT say is a
+   * `position` or a `right`/`bottom` offset — those resolve against the
+   * nearest POSITIONED ancestor, not against the ring, and the session column
+   * above the composer is `overflow: hidden`: a 480px panel right-aligned to a
+   * ring a third of the way across that column reaches past the column's own
+   * left edge and the clip silently takes the rest. The coordinates are
+   * measured instead; see `projection/context-usage-popover.ts`.
+   *
+   * `width` stays on `100vw` rather than the column: the panel is free to sit
+   * over the rail, which is what makes it a panel rather than a card. */
+.mm-root .webui-context-usage-popover { width: min(480px, calc(100vw - 32px)); max-height: min(70vh, 520px); overflow: auto; padding: 16px 18px; color: var(--text_default_primary); transform-origin: bottom right; }
+.mm-root .webui-context-usage-popover::before { position: absolute; top: -10px; right: 0; left: 0; height: 10px; content: ""; }
+.mm-root .webui-context-usage-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing_12); font-size: var(--size_14); line-height: 20px; }
+/* The heading doubles as the panel's disclosure control, so it is a real
+   * button and has to be reset as one: a native button brings a border, a
+   * background and its own font, and the panel's heading is a line of text. */
+.mm-root .webui-context-usage-disclosure { width: 100%; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mm-root .webui-context-usage-disclosure:focus-visible { outline: 2px solid var(--border_accent); outline-offset: 2px; border-radius: 4px; }
+.mm-root .webui-context-usage-heading-value { display: inline-flex; align-items: center; gap: var(--spacing_4); }
+/* A rotation rather than two glyphs: the same arrow is both the promise that
+   * there is more below and the report that there now is. */
+.mm-root .webui-context-usage-chevron { display: inline-flex; width: 16px; height: 16px; color: var(--icon_default_tertiary); }
+.mm-root .webui-context-usage-chevron svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.mm-root .webui-context-usage-bar { display: flex; height: 4px; margin-top: 12px; overflow: hidden; border-radius: 999px; background: var(--border_light); }
+.mm-root .webui-context-usage-bar .webui-feedback-progress-track { width: 100%; background: var(--border_light); }
+.mm-root .webui-context-usage-bar .webui-feedback-progress-track > span { display: block; height: 100%; flex: 0 0 auto; background: var(--text_default_accent); }
+.mm-root .webui-context-usage-tokens { margin-top: 8px; color: var(--text_default_tertiary); font-size: var(--size_12); line-height: 16px; }
+.mm-root .webui-context-usage-components { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; }
+.mm-root .webui-context-usage-component,
+.mm-root .webui-context-usage-component-label { display: flex; align-items: center; }
+.mm-root .webui-context-usage-component { justify-content: space-between; gap: var(--spacing_12); font-size: var(--size_14); line-height: 20px; }
+.mm-root .webui-context-usage-component-label { min-width: 0; gap: 7px; }
+.mm-root .webui-context-usage-swatch { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 3px; background: var(--text_default_accent); }
+.mm-root .webui-context-usage-divider { height: 1px; margin: 16px 0; background: var(--border_default); }
+.mm-root .webui-context-usage-plan { margin-bottom: 8px; color: var(--text_default_secondary); font-size: var(--size_14); line-height: 20px; }
+.mm-root .webui-context-usage-quota { display: flex; flex-direction: column; gap: var(--spacing_6); padding: 7px 0; }
+.mm-root .webui-context-usage-quota .webui-context-usage-heading { font-size: var(--size_14); }
+.mm-root .webui-context-usage-quota-bar { height: 4px; overflow: hidden; border-radius: 999px; background: var(--border_light); }
+.mm-root .webui-context-usage-quota-bar span { display: block; height: 100%; border-radius: inherit; background: var(--text_default_accent); }
+.mm-root .webui-context-usage-reset { color: var(--text_default_tertiary); font-size: var(--size_12); line-height: 16px; }
+/* Popover and tooltip motion use the shared surface and tooltip families. */
+/* The approval trigger. A pill with the current mode's own glyph, its label,
+   * and a chevron — the same three-part affordance the model picker uses, so
+   * both read as dropdowns. The fill is a hover affordance, not a resting
+   * state: a permanent grey chip read as "always on" for what is only a passive
+   * selector, so the pill rests transparent like the `目标` button beside it and
+   * takes the grouped grey only under the pointer. */
+.mm-root .webui-composer-permission-button {
+    display: inline-flex;
+    flex: 0 0 auto;
+    min-height: 32px;
+    align-items: center;
+    gap: var(--spacing_4);
+    padding: 0 var(--spacing_6) 0 var(--spacing_8);
+    border: 0;
+    border-radius: var(--radius_full);
+    background: transparent;
+    color: var(--text_default_secondary);
+    font-size: var(--size_14);
+    font-weight: var(--weight_medium);
+    line-height: var(--line_height_20);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+/* ------------------------------------------------------ conversation */
+/* Every message, either role. `mb-4` is the inter-message gap. */
+.mm-root .webui-message {
+    width: 100%;
+    margin-bottom: var(--spacing_16);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 180px;
+  }
+/* Turn-navigator jump highlight: the message a tick jumped to flashes once
+   * so the destination is findable. The surface token is the accent
+   * focus-highlight the composer's selection already uses, so both themes
+   * rebind it through tokens.css and nothing here is theme-specific. */
+.mm-root .webui-turn-jump-flash {
+    border-radius: var(--radius_12);
+    animation: mmup-webui-turn-jump-flash 1.2s ease-out both;
+  }
+@keyframes mmup-webui-turn-jump-flash {
+    0% { background-color: var(--bg_interaction_accent_focus_highlight); }
+    100% { background-color: transparent; }
+  }
+@media (prefers-reduced-motion: reduce) {
+    .mm-root .webui-turn-jump-flash {
+      animation: none;
+      background-color: var(--bg_interaction_accent_focus_highlight);
+    }
+  }
+/* The transcript's own region inside the session skeleton: the scroll it
+   * owns and the message list inside it. The skeleton's own three rules live
+   * in `styles/layout.css`, with the shell that renders them. */
+.mm-root .webui-session-layout .webui-session-transcript-scroll {
+    order: 1;
+    min-height: 0;
+    min-width: 0;
+    flex: 0 0 auto;
+    width: 100%;
+    align-self: stretch;
+    box-sizing: border-box;
+    padding-right: var(--spacing_16);
+    padding-left: var(--spacing_16);
+    overflow: visible;
+  }
+.mm-root .webui-session-layout
+    .webui-session-transcript-scroll[data-webui-transcript-empty="true"] {
+    flex: 1 1 auto;
+  }
+.mm-root .webui-session-layout .message-list {
+    width: 100%;
+    min-width: 0;
+    max-width: 736px;
+    margin-right: auto;
+    margin-left: auto;
+    align-items: stretch;
+  }
+.mm-root .webui-session-layout
+    .webui-session-transcript-scroll[data-webui-transcript-empty="true"]
+    .message-list {
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+  }
+.mm-root .webui-session-layout .message-list > .webui-session-stream-status {
+    width: 100%;
+    min-width: 0;
+    align-self: stretch;
+  }
+.mm-root .webui-session-layout .webui-message {
+    min-width: 0;
+    max-width: 100%;
+  }
+.mm-root .webui-transcript-empty-state {
+    display: flex;
+    width: 100%;
+    min-height: clamp(180px, 28vh, 280px);
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    text-align: center;
+  }
+/* The user's turn: a 16px-radius pale blue bubble, right-aligned and capped
+   * at 80% of the reading column; the user body reads 15px/24px. */
+.mm-root .webui-user-bubble {
+    max-width: 80%;
+    padding: var(--spacing_8) var(--spacing_12);
+    border-radius: var(--radius_16);
+    background-color: #e8f3fe;
+    text-align: left;
+  }
+/* The text token follows the theme; the bubble did not, so in the dark theme the
+     user's own message was pale grey on pale blue — 1.04:1, invisible. The bubble
+     takes a dark tint of the same blue instead. */
+.mm-root.mm-dark .webui-user-bubble {
+    background-color: #1f2a37;
+  }
+.mm-root .webui-user-text {
+    margin: 0;
+    font-size: 15px;
+    line-height: 24px;
+    letter-spacing: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text_default_primary);
+  }
+.mm-root .webui-user-goal-label {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    gap: var(--spacing_4);
+    margin-right: var(--spacing_6);
+    color: var(--icon_default_accent);
+    font-weight: 500;
+  }
+.mm-root .webui-user-goal-label svg {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+  }
+.mm-root .webui-user-text-clamp {
+    max-height: 240px;
+    overflow: hidden;
+  }
+/* The inline editor stretches across the whole reading column (736px),
+   * not the user bubble's 80%. */
+.mm-root .webui-user-inline-editor {
+    width: 100%;
+    max-width: 736px;
+    margin-left: auto;
+  }
+/* The assistant's process disclosure: a summary line, a hairline, and the
+   * collapsible body that carries the thinking and the tool steps. */
+/* Assistant rows are a plain reading flow. Thinking and tool work
+   * sit in that flow as activity rows; the assistant is never rendered as a
+   * generic card. */
+.mm-root .webui-assistant-body {
+    display: flex;
+    min-width: 0;
+    width: 100%;
+    flex-direction: column;
+    gap: var(--spacing_16);
+    color: var(--text_default_primary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+.mm-root .webui-assistant-answer {
+    min-width: 0;
+  }
+.mm-root .activity-group {
+    min-width: 0;
+    color: var(--text_default_tertiary);
+  }
+.mm-root .activity-group-header {
+    display: flex;
+    min-width: 0;
+    width: fit-content;
+    align-items: center;
+    gap: var(--spacing_8);
+    cursor: pointer;
+    color: var(--text_default_secondary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_22);
+    font-weight: 400;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+  }
+/* The category glyph is a viewBox-only <svg> with no width/height, so this
+   * wrapper collapses to a 0x0 box and paints nothing — the title carries
+   * no leading glyph either. A flex `gap` still reserves its 8px beside that
+   * empty box, which pushed the title 8px right of the detail rows it heads.
+   * Taking the node out of layout drops the phantom gap and leaves the title
+   * flush with the row icons below it. */
+.mm-root .activity-group-icon {
+    display: none;
+  }
+.mm-root .activity-group-header:hover { color: var(--text_default_primary); }
+.mm-root .activity-group-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-root .activity-group-chevron {
+    width: 16px;
+    height: 16px;
+    color: var(--text_default_tertiary);
+  }
+.mm-root .activity-group-body {
+    position: relative;
+    margin-top: var(--spacing_8);
+    padding-left: 0;
+  }
+.mm-root .activity-group-items {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 0;
+  }
+/* A timeline step is a fixed 28px row whether it is thinking or a tool.
+   * Tool runs arrive in their own list wrapper, so remove that wrapper's gap
+   * here to avoid spacing tools differently from adjacent thinking steps. */
+.mm-root .activity-group-items > .webui-tool-list {
+    gap: 0;
+  }
+.mm-root .activity-group-items .webui-tool-row {
+    min-height: 28px;
+  }
+.mm-root .activity-group-items .webui-tool-row-summary,
+.mm-root .activity-group-items .webui-activity-row-chevron {
+    min-height: 28px;
+  }
+.mm-root .timeline-spine {
+    position: absolute;
+    top: 18px;
+    bottom: 2px;
+    left: 7.5px;
+    width: 1px;
+    border-radius: var(--radius_8);
+    background: var(--border_light);
+  }
+.mm-root .timeline-connector { margin-left: 7.5px; height: 8px; width: 1px; background: var(--border_light); }
+.mm-root .activity-group-content { min-width: 0; }
+.mm-root .text-activity-body-small { font-size: var(--size_12); line-height: 16px; }
+.mm-root .webui-tool-chevron {
+    width: 14px;
+    height: 14px;
+    color: var(--text_default_tertiary);
+  }
+.mm-root .webui-turn-live-activity {
+    display: flex;
+    min-width: 0;
+    min-height: 28px;
+    align-items: center;
+    gap: var(--spacing_8);
+    margin-top: var(--spacing_16);
+    color: var(--text_default_tertiary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_22);
+  }
+.mm-root .webui-turn-live-activity-copy { color: var(--text_default_secondary); }
+.mm-root .webui-thinking-detail-content {
+    /* Align the text with the activity label after the icon and gap. */
+    margin-inline-start: var(--spacing_24);
+    margin-top: var(--spacing_4);
+    max-height: min(220px, 32dvh);
+    overflow: auto;
+    overscroll-behavior-y: contain;
+    overflow-anchor: none;
+  }
+.mm-root .webui-thinking-detail { display: flow-root; }
+.mm-root .webui-thinking-detail .webui-markdown {
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+    color: var(--text_default_tertiary);
+  }
+.mm-root .webui-turn-process-segments {
+    min-width: 0;
+  }
+.mm-root .webui-turn-process-segment {
+    display: contents;
+  }
+.mm-root .webui-thinking-detail .webui-markdown :is(strong, b) {
+    font-weight: 400;
+  }
+.mm-root .webui-tool-list {
+    min-width: 0;
+  }
+.mm-root .webui-activity-row {
+    min-width: 0;
+  }
+.mm-root .webui-activity-row-head {
+    display: flex;
+    min-width: 0;
+    width: fit-content;
+    max-width: 80%;
+    align-items: center;
+    gap: var(--spacing_8);
+  }
+.mm-root .webui-activity-row-head > .webui-tool-row-summary,
+.mm-root .webui-activity-row-head > .webui-activity-row-chevron {
+    max-width: 100%;
+  }
+.mm-root .webui-activity-row-head > .webui-tool-resource-path {
+    flex: 0 1 auto;
+    max-width: 50%;
+  }
+.mm-root .webui-activity-row-head > .webui-activity-row-chevron {
+    flex: 0 0 auto;
+  }
+.mm-root .webui-tool-row,
+.mm-root .webui-thinking-block {
+    min-width: 0;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_22);
+  }
+.mm-root .webui-tool-row-summary,
+.mm-root .webui-activity-row-chevron {
+    display: flex;
+    min-width: 0;
+    width: fit-content;
+    max-width: 80%;
+    align-items: center;
+    gap: var(--spacing_8);
+    color: var(--text_default_tertiary);
+    text-align: left;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+  }
+.mm-root .webui-tool-icon {
+    display: inline-flex;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    align-items: center;
+    justify-content: center;
+    color: var(--text_default_tertiary);
+    font-size: var(--size_16);
+    line-height: var(--line_height_16);
+  }
+.mm-root .webui-tool-icon > svg { width: 16px; height: 16px; }
+.mm-root .webui-tool-icon--command { color: var(--text_default_secondary); }
+.mm-root .webui-tool-icon--file,
+.mm-root .webui-tool-icon--code { color: var(--text_default_tertiary); }
+.mm-root .webui-tool-icon--web,
+.mm-root .webui-tool-icon--browser,
+.mm-root .webui-tool-icon--command { color: var(--text_default_secondary); }
+.mm-root .webui-tool-row[data-webui-tool-status="error"] .webui-tool-icon { color: var(--text_status_error); }
+.mm-root .webui-tool-detail-section { min-width: 0; }
+.mm-root .webui-tool-detail-label { overflow: hidden; color: var(--text_default_tertiary); font-size: var(--size_14); line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.mm-root .webui-tool-detail-label.is-error { color: var(--text_status_error); }
+.mm-root .webui-tool-detail-section pre { max-height: 180px; overflow: auto; margin: 0; color: var(--text_default_secondary); font-size: var(--size_14); line-height: 20px; white-space: pre-wrap; word-break: break-all; }
+.mm-root .webui-runtime-warning { display: flex; min-width: 0; flex-direction: column; gap: var(--spacing_4); border-left: 1px solid var(--orange_200); padding-left: var(--spacing_12); color: var(--text_default_secondary); font-size: var(--size_14); line-height: 20px; }
+.mm-root .webui-runtime-warning-title { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: var(--spacing_4); color: var(--orange_500); font-size: var(--size_14); line-height: 20px; }
+.mm-root .webui-runtime-warning-icon { flex: 0 0 14px; }
+.mm-root .webui-runtime-warning-meta { color: var(--text_default_tertiary); font-size: var(--size_12); line-height: 16px; }
+.mm-root .webui-runtime-warning .webui-tool-label { overflow: visible; white-space: normal; text-overflow: clip; }
+.mm-root .webui-runtime-warning .webui-tool-icon { align-self: flex-start; }
+.mm-root .webui-agent-delegation { display: flex; min-width: 0; flex-direction: column; gap: var(--spacing_4); border-left: 1px solid var(--border_default); padding-left: var(--spacing_12); color: var(--text_default_secondary); font-size: var(--size_14); line-height: 20px; }
+.mm-root .webui-agent-joined-group { width: 100%; max-width: 524px; max-height: 240px; overflow: hidden; border: 0.5px solid var(--border_default); border-radius: 16px; padding: 12px 8px; }
+.mm-root .webui-agent-joined-list { display: flex; max-height: 188px; flex-direction: column; gap: var(--spacing_8); overflow-y: auto; margin-top: 8px; padding-right: 8px; }
+.mm-root .webui-agent-joined-row { display: flex; width: 100%; min-width: 0; flex-direction: column; gap: var(--spacing_2); border-radius: 12px; background: var(--bg_default_scrim); padding: 10px; text-align: left; }
+.mm-root .webui-agent-joined-group > .webui-activity-row-head { max-width: 100%; }
+.mm-root .webui-agent-joined-name { display: flex; height: 24px; align-items: center; gap: var(--spacing_6); color: var(--text_default_secondary); font-size: var(--size_14); line-height: 20px; }
+.mm-root .webui-agent-joined-title { padding-left: 26px; color: var(--text_default_primary); font-size: var(--size_14); line-height: 20px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.mm-root .webui-tool-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+.mm-root .webui-tool-resource-path {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text_default_tertiary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+.mm-root .webui-activity-resource-list {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--spacing_4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+.mm-root .webui-activity-resource-list-item {
+    min-width: 0;
+  }
+.mm-root .webui-tool-detail {
+    max-width: 100%;
+    overflow: hidden;
+    margin: 6px 0 0 7.5px;
+    border-left: 0.5px solid var(--border_default);
+    padding: 4px 0 8px 13px;
+  }
+.mm-root .webui-tool-detail-surface {
+    min-width: 0;
+    border-radius: var(--radius_12);
+    background-color: var(--bg_grouped_tertiary);
+    padding: var(--spacing_4);
+  }
+.mm-root .webui-tool-detail-body {
+    min-width: 0;
+    border-radius: 10px;
+    background-color: var(--bg_grouped_secondary);
+    padding: 10px var(--spacing_16);
+    color: var(--text_default_secondary);
+    font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas,
+      Liberation Mono, monospace;
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+  }
+.mm-root .webui-tool-detail-title {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+.mm-root .webui-tool-detail-divider {
+    height: 0.5px;
+    flex: 0 0 0.5px;
+    background-color: var(--border_default);
+  }
+.mm-root .webui-tool-detail-content {
+    min-width: 0;
+  }
+.mm-root .webui-tool-detail-running { color: var(--text_default_secondary); }
+.mm-root .webui-tool-detail pre {
+    max-height: 180px;
+    overflow: auto;
+    margin: 0;
+    color: var(--text_default_secondary);
+    font-family: inherit;
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+/* A 26px square action under a message. These and the
+   * timestamp stay hidden until the message is hovered or focused; the WebUI's
+   * message model carries neither a per-message timestamp nor clipboard
+   * actions, so this row is not rendered yet and the rule is not carried. */
+/* --------------------------------------------------------- markdown */
+/* The delivered-assets list is the assistant's own attachments, not the
+   * renderer's output. The renderer itself — its body, its fenced block, its
+   * diagram panel and its table shell — is the shared layer's
+   * (`styles/markdown.css`), because three businesses render it. */
+.mm-root .webui-delivered-assets { margin: var(--spacing_8) 0; padding-left: var(--spacing_24); list-style: disc; }
+.mm-root .webui-delivered-asset { color: var(--text_default_secondary); }
+.mm-root .webui-delivered-asset-icon { flex-shrink: 0; }
+.mm-root .webui-delivered-asset-caption { color: var(--text_default_secondary); }
+.mm-root .webui-delivered-asset-deleted { margin-left: var(--spacing_8); color: var(--text_default_tertiary); font-size: var(--size_12); }
+/* ===== message rendering: thinking pulse, turn clock, stop
+     button, questionnaire card, edited-files card ===== */
+.mm-root .webui-thinking-elapsed {
+    color: var(--text_default_secondary);
+    font-variant-numeric: tabular-nums;
+  }
+.mm-root .webui-turn-elapsed {
+    margin: 0;
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+    font-variant-numeric: tabular-nums;
+  }
+.mm-root .webui-diff-card {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    /* The card clips overflow instead of scrolling; the global stable gutter
+     * would otherwise reserve a blank scrollbar track beside its header. */
+    scrollbar-gutter: auto;
+    border: 0.5px solid var(--border_default);
+    border-radius: var(--radius_12);
+    /* The diff card sits inside the reading column and inherits the
+     * grouped surface tint through `transparent`. */
+    background: transparent;
+  }
+.mm-root .webui-diff-card--neutral {
+    min-height: 48px;
+    justify-content: center;
+    gap: var(--spacing_4);
+    padding: var(--spacing_8) var(--spacing_12);
+  }
+.mm-root .webui-diff-neutral-copy {
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+  }
+.mm-root .webui-diff-icon {
+    display: inline-flex;
+    width: 38px;
+    height: 38px;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    border-radius: var(--radius_8);
+    background: var(--bg_grouped_tertiary);
+    color: var(--text_default_secondary);
+  }
+.mm-root .webui-diff-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+.mm-root .webui-diff-header {
+    display: flex;
+    /* The header is the card's one band: it fills the card's width rather
+     * than the width of what it happens to contain, so the hover fill is a
+     * full row instead of a patch that stops where the summary stops. */
+    width: 100%;
+    align-items: center;
+    gap: var(--spacing_12);
+    min-height: 70px;
+    padding: var(--spacing_12) var(--spacing_16);
+  }
+.mm-root .webui-diff-header:hover {
+    background: var(--bg_interaction_secondary_default);
+  }
+/* The divider separates the summary from the actions. On a filled header it
+   * would read as a slit cut through the fill, so it takes the fill's own
+   * colour and the hovered row reads as one surface. */
+.mm-root .webui-diff-header:hover .webui-diff-header-divider {
+    background: transparent;
+  }
+.mm-root .webui-diff-summary {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    gap: var(--spacing_12);
+    padding-right: var(--spacing_12);
+    text-align: left;
+  }
+.mm-root .webui-diff-header-content {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    gap: var(--spacing_4);
+  }
+.mm-root .webui-diff-header-divider {
+    width: 0.5px;
+    height: 13px;
+    flex: none;
+    background: var(--border_default);
+  }
+.mm-root .webui-diff-header-title {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    color: var(--text_default_primary);
+    font-size: var(--size_14);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+.mm-root .webui-diff-header-stats,
+.mm-root .webui-diff-file-stats {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--spacing_4);
+    color: var(--text_default_primary);
+    font-size: var(--size_12);
+    font-variant-numeric: tabular-nums;
+  }
+/* Measured against the surface these counters sit on. The status tokens they
+   * used carried 2.72:1 (green_400) and 3.77:1 (red_400) on white, and 3.62:1
+   * (red_500) on the dark surface — under the 4.5:1 a 12px counter needs, which
+   * the accessibility scan reports as colour-contrast. Same palette, one step
+   * darker in the light theme and one step lighter in the dark one: 6.88:1 and
+   * 6.24:1 light, 7.45:1 and 5.74:1 dark. */
+.mm-root .webui-diff-add {
+    color: var(--green_700);
+  }
+.mm-root .webui-diff-del {
+    color: var(--red_600);
+  }
+.mm-root.mm-dark .webui-diff-add {
+    color: var(--green_300);
+  }
+.mm-root.mm-dark .webui-diff-del {
+    color: var(--red_300);
+  }
+.mm-root .webui-diff-files {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    border-top: 0.5px solid var(--border_default);
+    list-style: none;
+  }
+.mm-root .webui-diff-files-expanded { border-top: 0; }
+.mm-root .webui-diff-file {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing_8);
+    min-height: 36px;
+    padding: 0 var(--spacing_12);
+    border-bottom: 0.5px solid var(--border_default);
+    font-size: 13px;
+  }
+.mm-root .webui-diff-file:last-child {
+    border-bottom: 0;
+  }
+.mm-root .webui-diff-file:hover {
+    background: var(--bg_interaction_secondary_default);
+  }
+.mm-root .webui-diff-file-icon {
+    display: inline-flex;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    color: var(--text_default_tertiary);
+  }
+.mm-root .webui-diff-file-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+/* The file name fills the row between the icon and the counts, and it reads
+   * from the start of that space. The shared button base centres its content,
+   * and `text-align` alone cannot undo that — the name is the button's flex
+   * content, so the distribution is what places it. */
+.mm-root .webui-diff-file-name {
+    min-width: 0;
+    flex: 1;
+    justify-content: flex-start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: left;
+    white-space: nowrap;
+  }
+.mm-root .webui-diff-expand {
+    display: flex;
+    width: 100%;
+    min-height: 36px;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 0 var(--spacing_12);
+    text-align: left;
+  }
+.mm-root .webui-diff-card .webui-tool-list {
+    padding: var(--spacing_4) var(--spacing_8);
+  }
+.mm-root .webui-diff-actions {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: var(--spacing_8);
+  }
+.mm-root .webui-diff-review,
+.mm-root .webui-diff-revert,
+.mm-root .webui-diff-reapply {
+    display: inline-flex;
+    height: 32px;
+    align-items: center;
+    padding: 0 var(--spacing_8);
+    white-space: nowrap;
+  }
+.mm-root .webui-diff-review {
+    padding: 0 var(--spacing_12);
+  }
+.mm-root .webui-diff-review-panel {
+    padding: var(--spacing_8) var(--spacing_12);
+    border-top: 0.5px solid var(--border_default);
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+  }
+.mm-root .webui-diff-file-review-toggle {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+  }
+.mm-root .webui-diff-review-panel pre {
+    max-height: 240px;
+    margin: 6px 0 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: var(--text_default_primary);
+  }
+.mm-root .webui-diff-revert,
+.mm-root .webui-diff-reapply {
+    min-width: 0;
+    padding: var(--spacing_4) var(--spacing_8);
+  }
+/* A revert/reapply that did not apply. Deliberately a footnote on the live
+     card rather than a replacement for it: the file list above is stale, but
+     hiding the card would also hide the control that retries. */
+.mm-root .webui-diff-error {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--spacing_12);
+    padding: var(--spacing_8) var(--spacing_12);
+    border-top: 0.5px solid var(--border_default);
+    background: var(--bg_interaction_secondary_default);
+    font-size: var(--size_12);
+  }
+.mm-root .webui-diff-error-copy {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--spacing_2);
+  }
+.mm-root .webui-diff-error-title {
+    color: var(--text_default_primary);
+  }
+/* The reason is whatever the runtime reported, so it can be long and will
+     often be a path; wrapping it keeps the dismiss control on the card. */
+.mm-root .webui-diff-error-reason {
+    color: var(--text_label_danger_secondary_default);
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-diff-error-dismiss {
+    flex: none;
+  }
+/* ===== Message actions, goal banner, and questionnaire states ===== */
+.mm-root .webui-message-actions {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--spacing_6);
+    min-height: 28px;
+    margin-top: var(--spacing_4);
+    color: var(--text_default_tertiary);
+    font-size: 13px;
+    line-height: 19.5px;
+  }
+.mm-root .webui-message-action svg {
+    display: block;
+  }
+.mm-root .webui-user-message-actions {
+    justify-content: flex-end;
+  }
+/* Timestamps sit inside the action row: trailing on an assistant
+     message, leading (right-aligned) on a user message. */
+.mm-root .webui-message-timestamp {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    flex: 0 1 auto;
+    font-size: 13px;
+    line-height: 19.5px;
+    color: var(--text_default_tertiary);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+/* Hide actions only where a precise hover can bring them back; touch and
+   * keyboard users always get a visible control row. While hidden the row
+   * accepts no clicks, and focus-within restores both visibility and pointer
+   * events as the keyboard reaches it. */
+@media (hover: hover) and (pointer: fine) {
+    .mm-root .webui-message-actions {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .mm-root .webui-message:hover .webui-message-actions,
+.mm-root .webui-message-actions:focus-within {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+.mm-root .webui-message-action {
+    display: inline-flex;
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius_8);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: var(--size_12);
+    cursor: pointer;
+  }
+.mm-root .webui-message-action:hover:not(:disabled) {
+    background: var(--bg_interaction_tertiary_hover);
+    color: var(--text_default_primary);
+  }
+.mm-root .webui-message-feedback {
+    display: inline-flex;
+    gap: var(--spacing_2);
+    margin-left: var(--spacing_2);
+    padding-left: var(--spacing_4);
+    border-left: 1px solid var(--border_default);
+  }
+.mm-root .webui-user-inline-editor {
+    padding: var(--spacing_16);
+    border: 1px solid var(--border_default);
+    border-radius: var(--radius_16);
+    background: var(--bg_default_secondary);
+    color: var(--text_default_primary);
+  }
+.mm-root .webui-user-inline-editor-control { width: 100%; resize: vertical; }
+.mm-root .webui-inline-editor-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--spacing_8);
+  }
+.mm-root .webui-rewind-file-row {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--spacing_12);
+    padding: var(--spacing_6) 0;
+    border-top: 1px solid var(--border_default);
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+  }
+.mm-root .webui-message-mutation-error {
+    margin: 4px 0 0;
+    color: var(--text_status_error);
+    font-size: var(--size_12);
+  }
+/* ===== Mini App suggestion card ===== */
+.mm-root .webui-miniapp-suggestion {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    flex-direction: column;
+    gap: var(--spacing_12);
+    padding: var(--spacing_12) var(--spacing_16);
+  }
+.mm-root .webui-miniapp-suggestion-head {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--spacing_4);
+  }
+.mm-root .webui-miniapp-suggestion-title {
+    color: var(--text_default_primary);
+    font-size: var(--size_14);
+    font-weight: var(--weight_medium);
+    line-height: var(--line_height_22);
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-miniapp-suggestion-reason {
+    color: var(--text_default_secondary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-miniapp-suggestion-details {
+    display: grid;
+    min-width: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing_8) var(--spacing_12);
+    margin: 0;
+  }
+.mm-root .webui-miniapp-suggestion-details > div {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--spacing_2);
+  }
+.mm-root .webui-miniapp-suggestion-details dt {
+    color: var(--text_default_tertiary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_16);
+  }
+.mm-root .webui-miniapp-suggestion-details dd {
+    min-width: 0;
+    margin: 0;
+    color: var(--text_default_secondary);
+    font-size: var(--size_14);
+    line-height: var(--line_height_20);
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-miniapp-suggestion-created {
+    margin: 0;
+    color: var(--text_default_secondary);
+    font-size: var(--size_12);
+    line-height: var(--line_height_20);
+    overflow-wrap: anywhere;
+  }
+.mm-root .webui-miniapp-suggestion-actions {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing_8);
+  }
+.mm-root .webui-miniapp-suggestion-actions > * { max-width: 100%; }
+@media (max-width: 520px) {
+    .mm-root .webui-miniapp-suggestion-details { grid-template-columns: minmax(0, 1fr); }
+  }
+
+/*
+ * The published markdown renderer's appearance (ADR 0028 § Shared contracts).
+ *
+ * `MarkdownDocument` is a published module: the transcript renders it, and so do
+ * the interactions panel and the workspace's file preview. Its appearance was
+ * the transcript's stylesheet's, so two of its three callers were drawing a
+ * surface another business owned.
+ *
+ * The body, the fenced block, the diagram panel and the table shell are one
+ * surface, and they are stated once here.
+ *
+ * The code palette is the other half of it. The workspace's file viewer shows
+ * highlighted source too, and it carried its own copy of the same seven
+ * rules, so a fence and a file read as one surface only by coincidence. Both
+ * surfaces name the palette below; a surface that shows highlighted source
+ * and is not in that list has to be added, which is the point of writing it
+ * down once.
+ */
+
+/* Assistant and thinking content renders through
+   * `.matrix-markdown`. In the chat reading column the body resolves to
+   * 15px/24px. */
+
+.mm-root .webui-markdown {
+    font-size: 15px;
+    line-height: 24px;
+    color: var(--text_default_primary);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+.mm-root .webui-message-file-link { display: inline-flex; align-items: center; gap: 5px; color: var(--text_default_code_link); text-decoration: none; }
+
+/* A code reference underlines dotted on hover: the file is a thing to open,
+   * not a link out of the conversation, and the dotted rule says so. */
+
+.mm-root .webui-message-file-link:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+
+.mm-root .webui-message-file-media { display: block; margin-block-start: 6px; max-width: min(100%, 420px); }
+
+.mm-root .webui-message-file-media img,
+.mm-root .webui-message-file-media video { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+
+.mm-root .webui-message-file-media audio { display: block; max-width: 100%; }
+
+.mm-root .webui-markdown > * {
+    min-width: 0;
+    margin-block-start: 0;
+    margin-block-end: 0;
+  }
+
+.mm-root .webui-markdown > * + * {
+    margin-block-start: var(--spacing_12);
+  }
+
+.mm-root .webui-markdown > p + :is(ul, ol) {
+    margin-block-start: 10px;
+  }
+
+.mm-root .webui-markdown > p + .webui-code-block {
+    margin-block-start: 14px;
+  }
+
+.mm-root .webui-markdown p {
+    margin: 0;
+  }
+
+/* The `--thinking` variant: a step down from the chat body, and
+   * never bolded. */
+
+.mm-root .webui-markdown :is(h1, h2, h3, h4, h5, h6):first-child {
+    margin-block-start: 0;
+  }
+
+.mm-root .webui-markdown h1,
+.mm-root .webui-markdown h2 {
+    font-size: var(--size_20);
+    font-weight: 600;
+    line-height: 26px;
+    margin-block-start: var(--spacing_12);
+  }
+
+.mm-root .webui-markdown h3 {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 24px;
+    margin-block-start: var(--spacing_12);
+  }
+
+.mm-root .webui-markdown h4,
+.mm-root .webui-markdown h5 {
+    font-size: var(--size_16);
+    font-weight: 500;
+    line-height: 22px;
+    margin-block-start: var(--spacing_8);
+  }
+
+.mm-root .webui-markdown h6 {
+    font-size: var(--size_14);
+    font-weight: 500;
+    line-height: 22px;
+    margin-block-start: var(--spacing_8);
+  }
+
+.mm-root .webui-markdown strong,
+.mm-root .webui-markdown b {
+    font-weight: var(--weight_medium);
+  }
+
+.mm-root .webui-markdown a {
+    color: var(--text_default_primary);
+    text-decoration: none;
+  }
+
+.mm-root .webui-markdown a.webui-message-file-link {
+    color: var(--text_default_code_link);
+    align-items: baseline;
+  }
+
+.mm-root .webui-markdown a.webui-message-file-link:hover {
+    color: var(--text_default_code_link);
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+
+.mm-root .webui-markdown a.webui-message-file-link > [aria-hidden="true"] { align-self: center; }
+
+.mm-root .webui-markdown a:hover {
+    color: var(--text_default_accent);
+    text-decoration: underline;
+  }
+
+.mm-root .webui-markdown ul {
+    margin: 0 0 0 1.8em;
+    padding: 0;
+    list-style-type: disc;
+  }
+
+.mm-root .webui-markdown ol {
+    margin: 0 0 0 1.8em;
+    padding: 0;
+    list-style-type: decimal;
+  }
+
+.mm-root .webui-markdown ul ul {
+    list-style-type: circle;
+  }
+
+.mm-root .webui-markdown ul ul ul {
+    list-style-type: square;
+  }
+
+.mm-root .webui-markdown li {
+    line-height: 24px;
+    padding-bottom: var(--spacing_4);
+  }
+
+.mm-root .webui-markdown li:last-of-type {
+    padding-bottom: 0;
+  }
+
+.mm-root .webui-markdown li > p {
+    margin: 0;
+  }
+
+.mm-root .webui-markdown li :is(ul, ol) {
+    margin: 0 0 0 1.2em;
+  }
+
+.mm-root .webui-markdown hr {
+    border: none;
+    border-top: 0.5px solid var(--border_default);
+    margin: var(--spacing_16) 0;
+  }
+
+.mm-root .webui-markdown blockquote {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing_12);
+    margin: 0;
+    padding: var(--spacing_8) 0 var(--spacing_8) var(--spacing_16);
+  }
+
+.mm-root .webui-markdown blockquote::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: var(--spacing_8);
+    bottom: var(--spacing_8);
+    width: 4px;
+    border-radius: var(--radius_full);
+    background-color: var(--border_tertiary_inactive);
+  }
+
+.mm-root .webui-markdown blockquote * {
+    color: var(--text_default_primary);
+  }
+
+.mm-root .webui-markdown blockquote :is(p, ul, ol) {
+    margin: 0;
+  }
+
+/* Inline code carries its own surface; the fenced block gets the wrapper. */
+
+.mm-root .webui-markdown code {
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+.mm-root .webui-markdown :not(pre) > code {
+    padding: 0.18em 0.5em;
+    border-radius: 6px;
+    background-color: var(--bg_grouped_tertiary);
+  }
+
+.mm-root .webui-code-block {
+    background-color: var(--bg_grouped_tertiary);
+    border-radius: var(--radius_16);
+    overflow: hidden;
+  }
+
+.mm-root .webui-code-block pre {
+    margin: 0;
+    max-height: 400px;
+    overflow: auto;
+    padding: var(--spacing_12) var(--spacing_16);
+    background-color: transparent;
+  }
+
+/* C-2: the gutter is a sibling of the `pre` so that selecting and copying the
+     code carries no line numbers, which also means the `pre` owns the scroll
+     and the gutter holds its place beside it. The selectors carry
+     `.webui-markdown` because the gutter is an `<ol>` rendered inside the
+     transcript, and `.webui-markdown ol` above sets `list-style-type: decimal`
+     and a 1.8em indent. Both rules sit in the same layer, so the tie is broken
+     by specificity, not by order: at `.webui-code-gutter` (0,1,0) the markdown
+     rule (0,1,1) won and every fence rendered as `1. 1` / `2. 2`. */
+
+.mm-root .webui-code-block--numbered {
+    display: flex;
+    align-items: stretch;
+  }
+
+.mm-root .webui-code-block--numbered pre {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+.mm-root .webui-markdown .webui-code-gutter {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: var(--spacing_12) 0 var(--spacing_12) var(--spacing_16);
+    border-right: 1px solid var(--border_light);
+    color: var(--text_default_tertiary);
+    font-variant-numeric: tabular-nums;
+    list-style: none;
+    text-align: right;
+    user-select: none;
+  }
+
+.mm-root .webui-markdown .webui-code-gutter li {
+    padding: 0 var(--spacing_8);
+  }
+
+/* The code palette: the syntax colours, declared once for every surface
+   * that shows highlighted source. The fence and the workspace's file viewer
+   * each carried their own copy of these seven rules, so the two read as one
+   * surface only by coincidence. */
+
+.mm-root .webui-code-block .hljs-comment,
+.mm-root .webui-code-block .hljs-quote,
+.mm-root .webui-file-code .hljs-comment,
+.mm-root .webui-file-code .hljs-quote { color: var(--text_default_tertiary); font-style: italic; }
+
+.mm-root .webui-code-block .hljs-keyword,
+.mm-root .webui-code-block .hljs-meta .hljs-keyword,
+.mm-root .webui-file-code .hljs-keyword,
+.mm-root .webui-file-code .hljs-meta .hljs-keyword { color: var(--text_label_accent_default); }
+
+.mm-root .webui-code-block .hljs-string,
+.mm-root .webui-code-block .hljs-doctag,
+.mm-root .webui-file-code .hljs-string,
+.mm-root .webui-file-code .hljs-doctag { color: var(--text_label_positive_secondary_default); }
+
+.mm-root .webui-code-block .hljs-number,
+.mm-root .webui-code-block .hljs-literal,
+.mm-root .webui-file-code .hljs-number,
+.mm-root .webui-file-code .hljs-literal { color: var(--text_label_warning_secondary_default); }
+
+.mm-root .webui-code-block .hljs-title,
+.mm-root .webui-code-block .hljs-title.function_,
+.mm-root .webui-code-block .hljs-function,
+.mm-root .webui-code-block .hljs-section,
+.mm-root .webui-file-code .hljs-title,
+.mm-root .webui-file-code .hljs-title.function_,
+.mm-root .webui-file-code .hljs-function,
+.mm-root .webui-file-code .hljs-section { color: var(--text_label_accent_default); }
+
+.mm-root .webui-code-block .hljs-type,
+.mm-root .webui-code-block .hljs-built_in,
+.mm-root .webui-code-block .hljs-title.class_,
+.mm-root .webui-file-code .hljs-type,
+.mm-root .webui-file-code .hljs-built_in,
+.mm-root .webui-file-code .hljs-title.class_ { color: var(--text_label_danger_secondary_default); }
+
+.mm-root .webui-code-block .hljs-attr,
+.mm-root .webui-code-block .hljs-variable,
+.mm-root .webui-code-block .hljs-property,
+.mm-root .webui-file-code .hljs-attr,
+.mm-root .webui-file-code .hljs-variable,
+.mm-root .webui-file-code .hljs-property { color: var(--text_default_secondary); }
+
+/* Mermaid diagrams: the container the rendered SVG lands in, and the raw
+     diagram text before the render settles. The surface tokens mirror
+     `.webui-code-block` so a diagram and a fence read as one panel. The SVG
+     itself carries Mermaid's own inline styles — drawn with the app's
+     current theme, so a diagram on a dark page is a dark diagram — and only
+     its scaling is pinned here. The `pre` covers the pending state, which
+     shows the diagram source while the library chunk loads. */
+
+.mm-root .webui-mermaid {
+    background-color: var(--bg_grouped_tertiary);
+    border-radius: var(--radius_16);
+    overflow: hidden;
+    padding: var(--spacing_12) var(--spacing_16);
+  }
+
+.mm-root .webui-mermaid pre {
+    margin: 0;
+    max-height: 400px;
+    overflow: auto;
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+.mm-root .webui-mermaid svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+
+/* The table shell scrolls sideways only, so it does not reserve the base
+   * layer's stable vertical gutter. */
+
+.mm-root .webui-table-shell {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    padding: var(--spacing_4) 0;
+    scrollbar-gutter: auto;
+  }
+
+.mm-root .webui-markdown table {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+.mm-root .webui-markdown table tr {
+    border-bottom: 1px solid var(--border_light);
+  }
+
+.mm-root .webui-markdown table thead tr {
+    border-bottom: 1px solid var(--border_tertiary_press);
+  }
+
+.mm-root .webui-markdown table th,
+.mm-root .webui-markdown table td {
+    padding: 10px var(--spacing_16) 10px 0;
+    text-align: left;
+    vertical-align: top;
+  }
+
+.mm-root .webui-markdown table th {
+    min-width: 60px;
+    font-weight: var(--weight_medium);
+  }
+
+/* One animation owns both properties, so completing the fade cannot clear
+   * the marker while the halo is still settling. Backfill only the delay. */
+
+.mm-root [data-webui-reply-run][data-webui-reply-reveal] {
+    animation: mmup-webui-markdown-reveal-glow 480ms ease-in-out backwards;
+  }
+
+@keyframes mmup-webui-markdown-reveal-glow {
+    from { opacity: 0; }
+    0%, 24% {
+      color: var(--reply-ink);
+      text-shadow: 0 0 8px rgb(117 119 255 / 35%);
+    }
+    30% { opacity: 1; }
+    to {
+      opacity: 1;
+      text-shadow: 0 0 8px transparent;
+    }
+  }
+
+@keyframes mmup-webui-markdown-reveal-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+.mm-root .webui-markdown-block-enter {
+    animation: mmup-webui-markdown-reveal-fade var(--webui-motion-duration-surface) var(--webui-motion-ease-enter) both;
+  }
+
+@media (prefers-reduced-motion: reduce) {
+    .mm-root [data-webui-reply-run][data-webui-reply-reveal],
+.mm-root .webui-markdown-block-enter { animation: none; }
+  }
+
