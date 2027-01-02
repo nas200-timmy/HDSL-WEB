@@ -56,6 +56,9 @@ async function parseErrorResponse(res: Response): Promise<MinimaxApiError> {
   } catch {
     // 非 JSON 错误体直接用原文。
   }
+  if (res.status === 413 || message.toLowerCase() === "payload too large") {
+    message = "附件或请求内容超过接口大小上限（413）。图片/文件会尝试先落盘暂存，若仍出现请减少单次附件数量或压缩后再试。";
+  }
   if (res.status === 403 && message.includes("developer_elevation_required")) {
     message = `developer_elevation_required: ${message}`;
   }

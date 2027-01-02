@@ -854,8 +854,7 @@ MiniMax 虽然 `kind` 仍为 `tui`（品牌区 `launch` 仍回 `409 tui_only`）
 - **任意文件上传（非图片暂存 + 上游资产注册）**：非图片文件在选中/拖入/粘贴时先调面板本地接口 `POST /api/minimax/{id}/stage-attachment`（body `{fileName, mimeType, dataBase64}`），
   `MiniMaxAttachmentStaging` 校验文件名（只取 basename、消毒特殊字符与长度 ≤120）与大小（非图片单个 ≤16MB，图片 ≤8MB，空文件拒绝），写入实例私有目录
   `<home>/.minimax/staged-attachments/attachment-*/file-<safeName>`（0700 目录、0600 文件，属主交接到 agent uid，不使用调用方给定路径，并顺手清理超 24h 的暂存目录）。
-  上传中附件卡显示 spinner 且禁止发送；发送时图片仍走 `attachment_type: "image"` + `local.data_url`，非图片走 `attachment_type: "file"` + `local.file_path`
-  由上游资产注册器复制进 `v2/assets/` 并注入模型上下文（已用真实 DeepSeek 模型实测模型能读到 txt 内容代号）。`MessageItem.attachments` 归一化用户消息附件并在气泡上方渲染附件卡。
+  上传中附件卡显示 spinner 且禁止发送（图片与非图片一样先调 `stage-attachment` 落盘暂存，图片仅在本地用 `dataUrl` 预览缩略图）；发送时**图片与非图片统一走 `local.file_path` + 对应 `attachment_type`**（图片 `image`、非图片 `file`，上游 `registerMessageAttachments` 按 `type === "image"` 给磁盘文件注册 `v2/assets`），不再把 base64 `data_url` 内联进 `/message` JSON——否则两张 400KB 图片就会让请求体超过 1MiB 撞 `ApiGuardFilter` 的 413 `payload too large`。同时 `ApiGuardFilter.streamed()` 按路径正则放行 `/api/minimax/{id}/stage-attachment`（子路径挂载也匹配），其大小由 `MiniMaxWebApiServlet` 32MB 读流上限与 `MiniMaxAttachmentStaging` 16MB 解码上限各自兜底；MiniMax 桥接仍对 1MiB JSON 上限内的 `/message` 等接口受保护。`MessageItem.attachments` 归一化用户消息附件并在气泡上方渲染附件卡。
   该接口位于 `/api/minimax/*` 下，自动继承机器票封闭、开发者提权 `PROXY` 与紧急停机冻结（`stage-attachment` 不在 stop 例外内）。
 - **会话回合聚合与模型选择器易用性**：`turnModel.ts` 把连续非 user 消息合并为逻辑回合（`共执行 X 分 Y 秒` + `0.5px` 分割线的折叠头，点击一键展开/收起全部活动明细），
   回合内思考与工具段聚合成一行 `思考 X 次, 查看 Y 个文件, 执行 Z 条命令`（默认收起），展开工具显示灰圆角卡的「输入/输出」纯文本（提取命令字符串与 result content/stdout 文本，不再裸摆 JSON 大括号）；

@@ -26,6 +26,7 @@ export function MinimaxPanelAccounts(props: Props) {
         onManage={props.onManage}
         onAdd={() => { window.open(withBase("/accounts"), "_blank", "noopener,noreferrer"); }}
         emptyLabel="面板账号"
+        triggerLabel="面板账号"
         popupClassName="mm-panel-tree-popup"
       />
     </div>

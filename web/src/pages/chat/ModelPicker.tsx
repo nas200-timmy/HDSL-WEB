@@ -72,7 +72,7 @@ function familyKey(source: string, family: string): string {
 /** 模型选择器：资源管理器式树，来源（盘符）→ 品牌（文件夹）→ 模型（文件）。 */
 export function ModelPicker({
   groups, account, model, disabled, onPick, onManage, onAdd, popupClassName, emptyLabel = "选择模型",
-  flat = false, defaultExpanded = false, emptyText, popupFooter,
+  flat = false, defaultExpanded = false, emptyText, popupFooter, triggerLabel,
 }: {
   groups: ModelGroup[];
   account: string | null;
@@ -95,6 +95,8 @@ export function ModelPicker({
   emptyText?: string;
   /** 追加在模型列表下面、底部按钮行上面的自定义内容。 */
   popupFooter?: ReactNode;
+  /** 固定触发器文字（如「面板账号」），避免与主模型选择器并排时重复显示同一模型名；不影响弹层内选中高亮。 */
+  triggerLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -216,8 +218,8 @@ export function ModelPicker({
         title={current ? `${current.id} · 上下文 ${current.capabilities.maxContext}` : "选择模型"}
       >
         <span className="chat-model-button-main">
-          <span className="chat-model-button-label">{current?.id ?? emptyLabel}</span>
-          {currentGroup && <span className="chat-model-button-provider">{currentGroup.label}</span>}
+          <span className="chat-model-button-label">{triggerLabel ?? current?.id ?? emptyLabel}</span>
+          {!triggerLabel && currentGroup && <span className="chat-model-button-provider">{currentGroup.label}</span>}
         </span>
         <KeyboardArrowDownIcon size={14} />
       </button>

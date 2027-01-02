@@ -145,6 +145,8 @@ export function MinimaxComposer(props: Props) {
   const pickFiles = (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
+    const seen = new Set(attachments.map((a) => `${a.fileName}:${a.size}`));
+    let total = attachments.length;
     for (const file of list) {
       const mime = guessMimeType(file.name, file.type);
       const img = isImageMime(mime, file.name);
@@ -164,13 +166,34 @@ export function MinimaxComposer(props: Props) {
 
       if (img) {
         const reader = new FileReader();
+        reader.onerror = () => {
+          toast("error", `读取图片 ${file.name} 失败`);
+          setAttachments((prev) => prev.filter((a) => a.id !== id));
+        };
         reader.onload = () => {
           const dataUrl = typeof reader.result === "string" ? reader.result : "";
-          if (!dataUrl) return;
-          setAttachments((prev) => {
-            if (prev.length >= 10 || prev.some((a) => a.fileName === file.name && a.size === file.size)) return prev;
-            return [...prev, { id, fileName: file.name, mimeType: mime, dataUrl, size: file.size }];
-          });
+          const comma = dataUrl.indexOf(",");
+          if (!dataUrl || comma < 0) return;
+          const dataBase64 = dataUrl.slice(comma + 1);
+          if (total >= 10) {
+            toast("info", "单次最多附加 10 个文件");
+            return;
+          }
+          if (seen.has(`${file.name}:${file.size}`)) return;
+          seen.add(`${file.name}:${file.size}`);
+          total += 1;
+          setAttachments((prev) => prev.length >= 10 || prev.some((a) => a.id === id)
+            ? prev
+            : [...prev, { id, fileName: file.name, mimeType: mime, dataUrl, size: file.size, uploading: true }]);
+          // 图片也先落盘暂存：发送时只带 file_path，不把几百 KB~8MB 的 base64 塞进 /message JSON 撞 413。
+          props.onStageFile(file.name, mime, dataBase64)
+            .then((res) => {
+              setAttachments((prev) => prev.map((a) => (a.id === id ? { ...a, uploading: false, stagedPath: res.filePath } : a)));
+            })
+            .catch((e) => {
+              toast("error", `上传图片 ${file.name} 失败：` + (e as Error).message);
+              setAttachments((prev) => prev.filter((a) => a.id !== id));
+            });
         };
         reader.readAsDataURL(file);
         continue;

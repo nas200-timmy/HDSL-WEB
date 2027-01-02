@@ -10,19 +10,24 @@ import {
   type PendingAttachment,
 } from "../src/minimax/attachmentModel.ts";
 
-test("非图片与图片附件分别映射为 file_path 与 data_url 上游协议", () => {
+test("已落盘暂存的文件与图片都走 file_path（图片仍标 attachment_type=image），未暂存 dataUrl 仅作兜底", () => {
   const list: PendingAttachment[] = [
     { id: "1", fileName: "notes.txt", mimeType: "text/plain", size: 12, stagedPath: "/data/.minimax/staged-attachments/attachment-abc/file-notes.txt" },
-    { id: "2", fileName: "pic.png", mimeType: "image/png", size: 100, dataUrl: "data:image/png;base64,AAAA" },
+    { id: "2", fileName: "pic.png", mimeType: "image/png", size: 100, dataUrl: "data:image/png;base64,AAAA", stagedPath: "/data/.minimax/staged-attachments/attachment-def/file-pic.png" },
+    { id: "3", fileName: "legacy.png", mimeType: "image/png", size: 100, dataUrl: "data:image/png;base64,BBBB" },
   ];
   const up = attachmentsToUpstreamPayload(list);
-  assert.equal(up?.length, 2);
+  assert.equal(up?.length, 3);
   const first = up?.[0] as { meta: Record<string, unknown>; local: Record<string, unknown> };
   assert.equal(first.meta.attachment_type, "file");
   assert.equal(first.local.file_path, "/data/.minimax/staged-attachments/attachment-abc/file-notes.txt");
   const second = up?.[1] as { meta: Record<string, unknown>; local: Record<string, unknown> };
   assert.equal(second.meta.attachment_type, "image");
-  assert.equal(second.local.data_url, "data:image/png;base64,AAAA");
+  assert.equal(second.local.file_path, "/data/.minimax/staged-attachments/attachment-def/file-pic.png");
+  assert.equal("data_url" in second.local, false);
+  const third = up?.[2] as { meta: Record<string, unknown>; local: Record<string, unknown> };
+  assert.equal(third.meta.attachment_type, "image");
+  assert.equal(third.local.data_url, "data:image/png;base64,BBBB");
 });
 
 test("上传中的附件不会被当成可发送附件漏发", () => {

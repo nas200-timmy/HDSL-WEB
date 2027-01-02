@@ -24,7 +24,7 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.Set;
 
-/// Stages browser-uploaded non-image attachment bytes into an app-owned directory
+/// Stages browser-uploaded attachment bytes (images and non-images) into an app-owned directory
 /// under the instance's `.minimax/staged-attachments/`, mirroring official Electron
 /// `stageAttachment`: per-upload random subdirectory, sanitized basename, 0700 dirs
 /// and 0600 file handed to the agent uid. The upstream runtime copies the file into

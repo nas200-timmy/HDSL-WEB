@@ -65,14 +65,15 @@ export function attachmentsToUpstreamPayload(list: PendingAttachment[]): Record<
   const ready = list.filter((a) => !a.uploading && (a.stagedPath || a.dataUrl));
   if (ready.length === 0) return undefined;
   return ready.map((a) => {
+    const image = isImageMime(a.mimeType, a.fileName);
     if (a.stagedPath) {
       return {
-        meta: { file_name: a.fileName, mime_type: a.mimeType, size_bytes: a.size, attachment_type: "file" },
+        meta: { file_name: a.fileName, mime_type: a.mimeType, size_bytes: a.size, attachment_type: image ? "image" : "file" },
         local: { file_path: a.stagedPath },
       };
     }
     return {
-      meta: { file_name: a.fileName, mime_type: a.mimeType, size_bytes: a.size, attachment_type: "image" },
+      meta: { file_name: a.fileName, mime_type: a.mimeType, size_bytes: a.size, attachment_type: image ? "image" : "file" },
       local: { data_url: a.dataUrl },
     };
   });
